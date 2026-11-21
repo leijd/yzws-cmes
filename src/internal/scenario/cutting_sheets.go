@@ -1,9 +1,11 @@
 package scenario
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -672,15 +674,69 @@ func registerCuttingSheets(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		if bed.WorkOrderID == "" {
-			return httpapi.Error(http.StatusBadRequest, "WORK_ORDER_REQUIRED", "发布到工单前请先为该床次关联工单编号")
-		}
 		/* 既有 cutting_order.cut_qty 有 CHECK(>0)：发布前显式校验，避免数据库 500 */
 		if bed.CutQty <= 0 {
 			return httpapi.Error(http.StatusBadRequest, "CUTTING_CUT_QTY_REQUIRED",
 				"本床裁片数须大于 0，请在床次行填写裁片数后再发布")
 		}
 		ctx := r.Context()
+		if bed.WorkOrderID == "" {
+			/* 裁床单先于生产工单存在：发布时直接生成未归属工单的扎号，关联时再回填工单号。 */
+			tx, err := api.DB.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+			bundleCount, ticketCount, err := GenerateBundlesForWorkOrder(ctx, tx, p, api.Config.NodeID, "", []string{in.BedID})
+			if err != nil {
+				return err
+			}
+			var linkedWorkOrder string
+			err = tx.QueryRow(ctx, `SELECT w.work_order_id FROM work_order_cutting_sheet w WHERE w.tenant_id=$1 AND w.cutting_sheet_id=$2 ORDER BY w.created_at LIMIT 1`, p.TenantID, r.PathValue("id")).Scan(&linkedWorkOrder)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				log.Printf("publish cutting sheet: lookup linked work order failed: %v", err)
+				return err
+			}
+			if err == nil {
+				log.Printf("publish cutting sheet: linked work order=%s, generated bundles=%d, tickets=%d", linkedWorkOrder, bundleCount, ticketCount)
+				rows, qerr := tx.Query(ctx, `UPDATE bundle b SET work_order_id=$3
+					WHERE b.tenant_id=$1 AND b.work_order_id IS NULL
+					  AND b.bed_no=(SELECT bed_no FROM cutting_bed WHERE tenant_id=$1 AND id=$2)
+					RETURNING b.id`, p.TenantID, in.BedID, linkedWorkOrder)
+				if qerr != nil {
+					log.Printf("publish cutting sheet: assign bundles failed: %v", qerr)
+					return qerr
+				}
+				assigned := []string{}
+				for rows.Next() {
+					var bundleID string
+					if err = rows.Scan(&bundleID); err != nil {
+						rows.Close()
+						return err
+					}
+					assigned = append(assigned, bundleID)
+				}
+				rows.Close()
+				if err = RegenerateTicketCodesForWorkOrder(ctx, tx, p, linkedWorkOrder, assigned); err != nil {
+					log.Printf("publish cutting sheet: regenerate ticket codes failed: %v", err)
+					return err
+				}
+			}
+			now := platformNow()
+			if _, err = tx.Exec(ctx, `UPDATE cutting_bed SET status='published',updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$1 AND id=$2`, p.TenantID, in.BedID, now, p.UserID, api.Config.NodeID); err != nil {
+				return err
+			}
+			if _, err = tx.Exec(ctx, `UPDATE cutting_sheet SET status='published',updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id"), now, p.UserID, api.Config.NodeID); err != nil {
+				return err
+			}
+			if err = httpapi.Audit(ctx, tx, p, api.Config.NodeID, "publish_cutting_sheet", "cutting_sheet", r.PathValue("id"), nil, map[string]any{"bed_id": in.BedID, "published": bundleCount, "tickets": ticketCount}, ""); err != nil {
+				return err
+			}
+			if err = tx.Commit(ctx); err != nil {
+				return err
+			}
+			return httpapi.JSON(w, http.StatusOK, map[string]any{"published": true, "bundles": bundleCount, "tickets": ticketCount})
+		}
 		tx, err := api.DB.Begin(ctx)
 		if err != nil {
 			return err
@@ -766,11 +822,10 @@ func registerCuttingSheets(api *httpapi.API) {
 				if firstTicketID == "" {
 					firstTicketID = ticketID
 				}
-				codeSource := strings.ToUpper(strings.ReplaceAll(d.bundleNo+bundleID+ticketID, "-", ""))
-				if len(codeSource) > 20 {
-					codeSource = codeSource[:20]
+				publicCode, err := nextTicketPublicCode(ctx, tx, p.TenantID, bed.WorkOrderID, d.color, d.bundleNo, partName, pi+1)
+				if err != nil {
+					return err
 				}
-				publicCode := "T" + codeSource
 				if _, err := tx.Exec(ctx, `INSERT INTO ticket(tenant_id,id,bundle_id,bundle_part_id,part_code,part_name,public_code,
 					signature_key_id,payload_hash,status,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,'scene',md5($8),'active',$9)`,
 					p.TenantID, ticketID, bundleID, partID, partCode, partName, publicCode, d.bundleNo, now); err != nil {
@@ -800,6 +855,233 @@ func registerCuttingSheets(api *httpapi.API) {
 		}
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"published": true, "bundles": len(list), "tickets": ticketCount})
 	})
+}
+
+/* 菲票码：制衣厂标识-工单号-颜色-扎号-部位。 */
+func cleanTicketCodePart(value string) string {
+	value = strings.TrimSpace(value)
+	replacer := strings.NewReplacer(" ", "", "\t", "", "/", "-", "\\", "-", "|", "-", "_", "-")
+	return replacer.Replace(value)
+}
+
+func ticketCodeHeader(ctx context.Context, tx pgx.Tx, tenantID, workOrderID string) (string, string, error) {
+	var factory, workOrder string
+	log.Printf("ticketCodeHeader: query tenant short_code tenant=%s", tenantID)
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(short_code,''),id) FROM tenant WHERE id=$1`, tenantID).Scan(&factory); err != nil {
+		return "", "", err
+	}
+	workOrder = "UNASSIGNED"
+	if workOrderID != "" {
+		log.Printf("ticketCodeHeader: query work order code workOrder=%s", workOrderID)
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(work_order_code,''),id) FROM work_order WHERE tenant_id=$1 AND id=$2`, tenantID, workOrderID).Scan(&workOrder); err != nil {
+			return "", "", err
+		}
+	}
+	return cleanTicketCodePart(factory), cleanTicketCodePart(workOrder), nil
+}
+
+func buildTicketPublicCode(factory, workOrder, color, bundleNo, part string) string {
+	return strings.Join([]string{
+		cleanTicketCodePart(factory),
+		cleanTicketCodePart(workOrder),
+		cleanTicketCodePart(color),
+		cleanTicketCodePart(bundleNo),
+		cleanTicketCodePart(part),
+	}, "-")
+}
+
+/* nextTicketPublicCode 生成全局唯一的业务菲票码，带数据库查重。 */
+func nextTicketPublicCode(ctx context.Context, tx pgx.Tx, tenantID, workOrderID, color, bundleNo, part string, partIndex int) (string, error) {
+	log.Printf("nextTicketPublicCode: tenant=%s workOrder=%s color=%s bundleNo=%s part=%s partIndex=%d", tenantID, workOrderID, color, bundleNo, part, partIndex)
+	factory, workOrder, err := ticketCodeHeader(ctx, tx, tenantID, workOrderID)
+	if err != nil {
+		return "", err
+	}
+	base := buildTicketPublicCode(factory, workOrder, color, bundleNo, fmt.Sprintf("P%d-%s", partIndex, part))
+	candidate := base
+	for suffix := 2; ; suffix++ {
+		var exists int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM ticket WHERE tenant_id=$1 AND public_code=$2`, tenantID, candidate).Scan(&exists); err != nil {
+			return "", err
+		}
+		if exists == 0 {
+			return candidate, nil
+		}
+		candidate = fmt.Sprintf("%s-%d", base, suffix)
+	}
+}
+
+/* RegenerateTicketCodesForWorkOrder 在工单关联建立后，把未归属时生成的菲票码换成带工单号的正式码。 */
+func RegenerateTicketCodesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Principal, workOrderID string, bundleIDs []string) error {
+	if workOrderID == "" || len(bundleIDs) == 0 {
+		return nil
+	}
+	log.Printf("RegenerateTicketCodesForWorkOrder: workOrder=%s bundles=%d", workOrderID, len(bundleIDs))
+	factory, workOrder, err := ticketCodeHeader(ctx, tx, p.TenantID, workOrderID)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `SELECT t.id,b.color,b.bundle_no,t.part_code,t.part_name
+		FROM ticket t JOIN bundle b ON b.tenant_id=t.tenant_id AND b.id=t.bundle_id
+		WHERE t.tenant_id=$1 AND b.id = ANY($2::text[])`, p.TenantID, bundleIDs)
+	if err != nil {
+		return err
+	}
+	type ticketRow struct{ id, color, bundleNo, partCode, partName string }
+	list := []ticketRow{}
+	for rows.Next() {
+		var item ticketRow
+		if err := rows.Scan(&item.id, &item.color, &item.bundleNo, &item.partCode, &item.partName); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, item)
+	}
+	rows.Close()
+	for _, item := range list {
+		base := buildTicketPublicCode(factory, workOrder, item.color, item.bundleNo, item.partCode+"-"+item.partName)
+		candidate := base
+		for suffix := 2; ; suffix++ {
+			var exists int
+			if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM ticket WHERE tenant_id=$1 AND public_code=$2 AND id<>$3`, p.TenantID, candidate, item.id).Scan(&exists); err != nil {
+				return err
+			}
+			if exists == 0 {
+				break
+			}
+			candidate = fmt.Sprintf("%s-%d", base, suffix)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ticket SET public_code=$3 WHERE tenant_id=$1 AND id=$2`, p.TenantID, item.id, candidate); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+/* GenerateBundlesForWorkOrder 为已关联生产工单的裁床床次生成扎号与菲票。
+ * 裁床单可以先发布、后关联工单；关联建立时调用本函数即可补齐 bundle。 */
+func GenerateBundlesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Principal, nodeID, workOrderID string, bedIDs []string) (int64, int64, error) {
+	if len(bedIDs) == 0 {
+		return 0, 0, nil
+	}
+	log.Printf("GenerateBundlesForWorkOrder: tenant=%s workOrder=%s beds=%d", p.TenantID, workOrderID, len(bedIDs))
+	if workOrderID != "" {
+		var woStatus string
+		if err := tx.QueryRow(ctx, `SELECT status FROM work_order WHERE tenant_id=$1 AND id=$2`, p.TenantID, workOrderID).Scan(&woStatus); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return 0, 0, httpapi.Error(http.StatusNotFound, "NOT_FOUND", "关联工单不存在")
+			}
+			return 0, 0, err
+		}
+	}
+	log.Printf("GenerateBundlesForWorkOrder: query bundle details beds=%v", bedIDs)
+	rows, err := tx.Query(ctx, `SELECT d.id,d.size,d.bundle_no,d.piece_qty,d.color,COALESCE(d.bed_no,''),COALESCE(d.parts::text,'[]'),
+		COALESCE(b.marker_no,''),b.fabric_layers,b.cut_qty,COALESCE(b.bundle_range,''),COALESCE(b.size_ratio::text,'[]')
+		FROM cutting_bundle_detail d JOIN cutting_bed b ON b.tenant_id=d.tenant_id AND b.id=d.bed_id
+		WHERE d.tenant_id=$1 AND d.bundle_id IS NULL AND d.bed_id = ANY($2::text[])
+		ORDER BY d.sort_no,d.id`, p.TenantID, bedIDs)
+	if err != nil {
+		return 0, 0, err
+	}
+	type drow struct {
+		id, size, bundleNo, color, bedNo, markerNo, bundleRange, sizeRatio string
+		qty, fabricLayers, cutQty                                          int64
+		parts                                                              []string
+	}
+	list := []drow{}
+	for rows.Next() {
+		var d drow
+		var partsRaw string
+		if err := rows.Scan(&d.id, &d.size, &d.bundleNo, &d.qty, &d.color, &d.bedNo, &partsRaw, &d.markerNo, &d.fabricLayers, &d.cutQty, &d.bundleRange, &d.sizeRatio); err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		d.parts = parseParts(partsRaw)
+		list = append(list, d)
+	}
+	rows.Close()
+	log.Printf("GenerateBundlesForWorkOrder: details=%d", len(list))
+	now := platformNow()
+	ticketCount := int64(0)
+	for _, d := range list {
+		var cuttingOrderID string
+		log.Printf("GenerateBundlesForWorkOrder: ensure cutting_order bedNo=%s workOrder=%s", d.bedNo, workOrderID)
+		err := tx.QueryRow(ctx, `SELECT id FROM cutting_order WHERE tenant_id=$1 AND bed_no=$3::text AND (($2::text='' AND work_order_id IS NULL) OR work_order_id=$2::text)`, p.TenantID, workOrderID, d.bedNo).Scan(&cuttingOrderID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return 0, 0, err
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			cuttingOrderID = platformNewID()
+			cuttingNo := "CB-" + d.bedNo + "-" + workOrderID
+			if workOrderID == "" {
+				cuttingNo = "CB-" + d.bedNo + "-UNASSIGNED-" + d.id
+			}
+			log.Printf("GenerateBundlesForWorkOrder: insert cutting_order cuttingNo=%s workOrder=%s", cuttingNo, workOrderID)
+			if _, err := tx.Exec(ctx, `INSERT INTO cutting_order(tenant_id,id,cutting_no,work_order_id,cutting_date,bed_no,marker_no,
+				fabric_layers,cut_qty,bundle_range,size_ratio,status,created_at,created_by,created_node,updated_at,updated_by,updated_node)
+				VALUES($1::text,$2::text,$3::text,NULLIF($4::text,''),$5,$6::text,NULLIF($7::text,''),$8,$9,NULLIF($10::text,''),$11::jsonb,'draft',$12,$13::text,$14::text,$12,$13::text,$14::text)`,
+				p.TenantID, cuttingOrderID, cuttingNo, workOrderID, now, d.bedNo, d.markerNo,
+				d.fabricLayers, d.cutQty, d.bundleRange, d.sizeRatio, now, p.UserID, nodeID); err != nil {
+				log.Printf("GenerateBundlesForWorkOrder: insert cutting_order failed: %v", err)
+				return 0, 0, err
+			}
+		}
+		detailID := platformNewID()
+		log.Printf("GenerateBundlesForWorkOrder: insert cutting_detail detail=%s order=%s", detailID, cuttingOrderID)
+		if _, err := tx.Exec(ctx, `INSERT INTO cutting_detail(tenant_id,id,cutting_order_id,color,size,bundle_count,piece_qty,sort_no)
+			VALUES($1::text,$2::text,$3::text,$4::text,$5::text,1,$6,1)`, p.TenantID, detailID, cuttingOrderID, d.color, d.size, d.qty); err != nil {
+			log.Printf("GenerateBundlesForWorkOrder: insert cutting_detail failed: %v", err)
+			return 0, 0, err
+		}
+		bundleNo := d.bundleNo
+		bundleID := platformNewID()
+		log.Printf("GenerateBundlesForWorkOrder: insert bundle bundleNo=%s", bundleNo)
+		if _, err := tx.Exec(ctx, `INSERT INTO bundle(tenant_id,id,work_order_id,cutting_detail_id,bundle_no,bed_no,color,size,
+			original_qty,current_qty,status,created_at) VALUES($1::text,$2::text,NULLIF($3::text,''),$4::text,$5::text,$6::text,$7::text,$8::text,$9,$9,'active',$10)`,
+			p.TenantID, bundleID, workOrderID, detailID, bundleNo, d.bedNo, d.color, d.size, d.qty, now); err != nil {
+			log.Printf("GenerateBundlesForWorkOrder: insert bundle failed: %v", err)
+			return 0, 0, err
+		}
+		log.Printf("GenerateBundlesForWorkOrder: create bundle bundleNo=%s color=%s size=%s qty=%d", bundleNo, d.color, d.size, d.qty)
+		parts := d.parts
+		if len(parts) == 0 {
+			parts = []string{"整件"}
+		}
+		firstTicketID := ""
+		for pi, partName := range parts {
+			partCode := fmt.Sprintf("P%d", pi+1)
+			partName = strings.TrimSpace(partName)
+			if len(parts) == 1 && partName == "整件" {
+				partCode = "whole"
+			}
+			partID := platformNewID()
+			if _, err := tx.Exec(ctx, `INSERT INTO bundle_part(tenant_id,id,bundle_id,part_code,part_name,sort_no,qty,status,
+				created_at,created_by,created_node,updated_at,updated_by,updated_node)
+				VALUES($1,$2,$3,$4,$5,$6,$7,'active',$8,$9,$10,$8,$9,$10)`,
+				p.TenantID, partID, bundleID, partCode, partName, pi+1, d.qty, now, p.UserID, nodeID); err != nil {
+				return 0, 0, err
+			}
+			ticketID := platformNewID()
+			if firstTicketID == "" {
+				firstTicketID = ticketID
+			}
+			publicCode, err := nextTicketPublicCode(ctx, tx, p.TenantID, workOrderID, d.color, bundleNo, partName, pi+1)
+			if err != nil {
+				return 0, 0, err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO ticket(tenant_id,id,bundle_id,bundle_part_id,part_code,part_name,public_code,
+				signature_key_id,payload_hash,status,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,'scene',md5($8),'active',$9)`,
+				p.TenantID, ticketID, bundleID, partID, partCode, partName, publicCode, d.bundleNo, now); err != nil {
+				return 0, 0, err
+			}
+			ticketCount++
+		}
+		if _, err := tx.Exec(ctx, `UPDATE cutting_bundle_detail SET bundle_id=$3,ticket_id=$4,updated_at=$5,updated_by=$6,updated_node=$7
+			WHERE tenant_id=$1 AND id=$2`, p.TenantID, d.id, bundleID, firstTicketID, now, p.UserID, nodeID); err != nil {
+			return 0, 0, err
+		}
+	}
+	return int64(len(list)), ticketCount, nil
 }
 
 /* ---------- 助手 ---------- */

@@ -9,6 +9,7 @@ import (
 	"clothp/internal/auth"
 	"clothp/internal/httpapi"
 	"clothp/internal/platform"
+	"clothp/internal/scenario"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -107,6 +108,32 @@ func registerWorkOrderResources(api *httpapi.API) {
 				VALUES($1,$2,$3,$4,$5)`, p.TenantID, workOrderID, sheetID, now, p.UserID); err != nil {
 				return err
 			}
+		}
+		/* 工单勾选裁床单只建立关联：把裁床发布时生成的未归属扎号回填到当前工单，并重生成带工单号的菲票码。 */
+		rows, err := tx.Query(r.Context(), `UPDATE bundle b SET work_order_id=$3
+			WHERE b.tenant_id=$1 AND b.work_order_id IS NULL AND EXISTS (
+				SELECT 1 FROM work_order_cutting_sheet w
+				JOIN cutting_sheet cs ON cs.tenant_id=w.tenant_id AND cs.id=w.cutting_sheet_id
+				JOIN cutting_bed bed ON bed.tenant_id=cs.tenant_id AND bed.sheet_id=cs.id
+				WHERE w.tenant_id=$1 AND w.work_order_id=$2 AND bed.bed_no=b.bed_no
+				  AND cs.status='published' AND bed.status='published'
+			)
+			RETURNING b.id`, p.TenantID, workOrderID, workOrderID)
+		if err != nil {
+			return err
+		}
+		assigned := []string{}
+		for rows.Next() {
+			var bundleID string
+			if err := rows.Scan(&bundleID); err != nil {
+				rows.Close()
+				return err
+			}
+			assigned = append(assigned, bundleID)
+		}
+		rows.Close()
+		if err := scenario.RegenerateTicketCodesForWorkOrder(r.Context(), tx, p, workOrderID, assigned); err != nil {
+			return err
 		}
 		response := map[string]any{"work_order_id": workOrderID, "cutting_sheet_ids": ids, "count": len(ids)}
 		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "update_work_order_cutting_sheets", "work_order", workOrderID, nil, response, ""); err != nil {

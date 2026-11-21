@@ -39,6 +39,7 @@ interface Task {
   available_qty?: number
   previous_ready?: boolean
   has_previous?: boolean
+  in_process_scope?: boolean
 }
 
 interface ResolveResult {
@@ -118,7 +119,7 @@ async function load() {
 async function loadContext() {
   try {
     context.value = await api<ResolveResult>(`/scan/resolve?payload=${encodeURIComponent(code)}`)
-    const available = (context.value.tasks || []).filter(t => t.previous_ready !== false)
+    const available = (context.value.tasks || []).filter(t => t.previous_ready !== false && t.in_process_scope !== false)
     if (!selectedTaskID.value && available.length) {
       selectedTaskID.value = available[0].task_id
       onTaskChange()
@@ -130,6 +131,7 @@ async function loadContext() {
 }
 
 function onTaskChange() {
+  if (selectedTask.value?.in_process_scope === false) { error.value = '该工序不在您的工序范围内，不能选择'; return }
   if (selectedTask.value?.previous_ready === false) { error.value = '前道工序尚未报工，不能选择该工序'; return }
   goodQty.value = null
   defectQty.value = null
@@ -144,13 +146,14 @@ async function submitReport() {
   const good = Number(goodQty.value || 0)
   const defect = Number(defectQty.value || 0)
   if (!selectedTask.value) { error.value = '请选择工序'; return }
+  if (selectedTask.value.in_process_scope === false) { error.value = '该工序不在您的工序范围内，不能报工'; return }
   if (selectedTask.value.previous_ready === false) { error.value = '前道工序尚未报工或审批，当前工序不能报工'; return }
   if (good + defect <= 0) { error.value = '请填写合格数或次品数'; return }
   if (selectedTask.value.has_previous && good + defect > reportLimit.value) { error.value = `最多可报 ${reportLimit.value} 件（按上游最小分支）`; return }
   submitting.value = true
   error.value = ''
   try {
-    const result = await command<{ review_status?: string }>('/work-reports', {
+    const result = await command<{ review_status?: string; next_steps?: { name: string }[] }>('/work-reports', {
       task_id: selectedTask.value.task_id,
       bundle_id: label.value?.bundle_id,
       good_qty: good,
@@ -159,7 +162,8 @@ async function submitReport() {
       occurred_at: Date.now() * 1000,
       remark: remark.value || null,
     })
-    notice.value = `报工成功${result.review_status === 'pending' ? '，等待审核' : ''}`
+    const stepNames = (result.next_steps || []).map(step => step.name).filter(Boolean)
+    notice.value = `报工成功${result.review_status === 'pending' ? '，等待审核' : ''}${stepNames.length ? `；流程待办已提醒下一步节点：${stepNames.join('、')}` : ''}`
     goodQty.value = null
     defectQty.value = null
     remark.value = ''
@@ -245,12 +249,13 @@ onMounted(load)
             v-for="task in tasks"
             :key="task.task_id"
             class="scan-task"
-            :class="{ active: selectedTaskID === task.task_id, locked: task.previous_ready === false }"
+            :class="{ active: selectedTaskID === task.task_id, locked: task.previous_ready === false || task.in_process_scope === false }"
             @click="selectedTaskID = task.task_id; onTaskChange()"
           >
             <span>{{ task.sequence_no }}. {{ task.process_name }}</span>
             <small>已报 {{ task.reported_qty }} / 计划 {{ task.planned_qty }}<template v-if="task.has_previous"> · 上游可用 {{ task.available_qty }}</template></small>
-            <small v-if="task.previous_ready === false" class="scan-warn">前道工序尚未报工</small>
+            <small v-if="task.in_process_scope === false" class="scan-warn">不在您的工序范围内</small>
+            <small v-else-if="task.previous_ready === false" class="scan-warn">前道工序尚未报工</small>
           </button>
           <div v-if="!tasks.length" class="scan-tip">该工单暂无工序任务。</div>
         </div>
@@ -262,8 +267,9 @@ onMounted(load)
         <div class="scan-form-row"><label>次品数</label><input v-model.number="defectQty" type="number" min="0" placeholder="0"></div>
         <div class="scan-form-row"><label>备注</label><input v-model.trim="remark" placeholder="选填"></div>
         <div class="scan-tip">本工序剩余可报 {{ reportLimit }} 件；同一扎同一工序只能报工一次。</div>
-        <div v-if="selectedTask.previous_ready === false" class="scan-tip scan-warn">前道工序尚未报工或审批，当前工序不能报工。</div>
-        <button class="scan-primary" :disabled="submitting || !canReport || selectedTask.previous_ready === false" @click="submitReport">{{ submitting ? '提交中…' : '提交报工' }}</button>
+        <div v-if="selectedTask.in_process_scope === false" class="scan-tip scan-warn">该工序不在您的工序范围内，不能报工。</div>
+        <div v-else-if="selectedTask.previous_ready === false" class="scan-tip scan-warn">前道工序尚未报工或审批，当前工序不能报工。</div>
+        <button class="scan-primary" :disabled="submitting || !canReport || selectedTask.previous_ready === false || selectedTask.in_process_scope === false" @click="submitReport">{{ submitting ? '提交中…' : '提交报工' }}</button>
       </section>
 
       <section v-if="selectedTask && canDispatch && mode === 'dispatch'" class="scan-card">

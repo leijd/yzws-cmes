@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { api } from '../api'
+import { api, command } from '../api'
+import { usePermissions } from '../permissions'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageState from '../components/PageState.vue'
 import FilterSelect from '../components/FilterSelect.vue'
@@ -9,6 +10,10 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const notice = ref('')
+const { has } = usePermissions()
+const canWorkOrderWrite = computed(() => has('work_order:write'))
+const canWorkOrderRelease = computed(() => has('work_order:release'))
+const canTaskAssign = computed(() => has('task:assign'))
 
 /* ===== 生产工单列表 + 查询 ===== */
 const workOrders = ref<any[]>([])
@@ -23,18 +28,40 @@ const detailParticipants = ref<any[]>([])
 
 const woKeyword = ref('')
 const woFilter = ref('')
+const orderPage = ref(1)
+const orderPageSize = ref(10)
 const filteredOrders = computed(() => {
   const kw = woFilter.value.trim().toLowerCase()
   if (!kw) return workOrders.value
   return workOrders.value.filter(o => [o.work_order_code, o.project_code, o.product_name].some(v => String(v || '').toLowerCase().includes(kw)))
 })
-function applySearch() { woFilter.value = woKeyword.value }
+const pagedOrders = computed(() => {
+  const start = (orderPage.value - 1) * orderPageSize.value
+  return filteredOrders.value.slice(start, start + orderPageSize.value)
+})
+const orderPageCount = computed(() => Math.max(1, Math.ceil(filteredOrders.value.length / orderPageSize.value)))
+function applySearch() { woFilter.value = woKeyword.value; orderPage.value = 1 }
+function changeOrderPage(delta: number) { orderPage.value = Math.min(orderPageCount.value, Math.max(1, orderPage.value + delta)) }
+function onOrderPageSizeChange() { orderPage.value = 1 }
 
 const workOrderStatusText: Record<string, string> = { pending_release: '待下发', in_production: '生产中', paused: '已暂停', completed: '已完成', cancelled: '已取消', draft: '草稿' }
 
 async function load() {
   loading.value = true; error.value = ''
-  try { workOrders.value = (await api<{ items: any[] }>('/work-orders', {}, { silent: true })).items } catch { workOrders.value = [] }
+  try {
+    const all: any[] = []
+    let cursor = ''
+    for (;;) {
+      const query = new URLSearchParams({ limit: '100' })
+      if (cursor) query.set('cursor', cursor)
+      const res = await api<{ items: any[]; next_cursor?: string | null; has_more?: boolean }>(`/work-orders?${query}`, {}, { silent: true })
+      all.push(...res.items)
+      if (!res.has_more || !res.next_cursor || res.next_cursor === cursor) break
+      cursor = res.next_cursor
+    }
+    workOrders.value = all
+    orderPage.value = 1
+  } catch { workOrders.value = [] }
   loading.value = false
 }
 async function ensureBasics() {
@@ -151,6 +178,14 @@ async function removeOrder(item: any) {
   error.value = ''
   try { await api(`/work-orders/${item.id}`, { method: 'DELETE' }); notice.value = '工单已删除'; await load() } catch (e) { error.value = (e as Error).message }
 }
+async function releaseOrder(item: any) {
+  if (!window.confirm(`确认下发工单 ${item.work_order_code}？系统将冻结工序快照并生成全部生产任务。`)) return
+  error.value = ''
+  try {
+    const result = await command<{ tasks: any[] }>(`/work-orders/${item.id}/release`, { version: item.version, remark: '裁床复核完成' })
+    notice.value = `工单下发成功，已生成 ${result.tasks.length} 道工序任务`; await load()
+  } catch (e) { error.value = (e as Error).message }
+}
 
 /* ===== 工单明细：裁床单与生产线参与者 ===== */
 const detailOrder = ref<any>(null)
@@ -242,13 +277,22 @@ async function submitDispatch() {
 onMounted(load)
 </script>
 <template>
-  <div class="page-header"><div><h1>生产工单管理</h1><p>列出全部生产工单；按订单订单号安排车间/生产线并分配裁床单，生产线员工全部参与工单并按工序派工</p></div><div class="header-actions"><button class="button" @click="openCreateWorkOrder">+ 新建生产工单</button><button class="button secondary" @click="load">刷新</button></div></div>
+  <div class="tasks-page">
+  <div class="page-header"><div><h1>生产工单管理</h1><p>列出全部生产工单；按订单订单号安排车间/生产线并分配裁床单，生产线员工全部参与工单并按工序派工</p></div><div class="header-actions"><button v-if="canWorkOrderWrite" class="button" @click="openCreateWorkOrder">+ 新建生产工单</button><button class="button secondary" @click="load">刷新</button></div></div>
   <div v-if="error && !woModal" class="notice error">{{ error }}</div><div v-if="notice" class="notice success">{{ notice }}</div>
 
   <section class="panel">
     <div class="toolbar"><input v-model="woKeyword" class="search-input" placeholder="搜索工单编号、订单号或产品" @keyup.enter="applySearch"><button class="button secondary" @click="applySearch">检索</button></div>
     <PageState :loading="loading" />
-    <div v-if="!loading" class="table-wrap"><table><thead><tr><th>工单编号</th><th>订单号</th><th>产品</th><th>计划数</th><th>完成入库</th><th>状态</th><th>生产线</th><th>裁床单</th><th>操作</th></tr></thead><tbody><tr v-for="item in filteredOrders" :key="item.id"><td><strong>{{ item.work_order_code }}</strong></td><td>{{ item.project_code || '—' }}</td><td>{{ item.product_name }}</td><td>{{ item.planned_product_qty }}</td><td>{{ item.approved_good_qty }}</td><td><span class="status" :class="item.status">{{ workOrderStatusText[item.status] || item.status }}</span></td><td>{{ item.line_name || '—' }}</td><td>{{ item.sheet_count || 0 }}</td><td><button class="button link" @click="openEditOrder(item)">编辑</button><button class="button link text-danger" @click="removeOrder(item)">删除</button><button class="button link" @click="openDetail(item)">明细</button></td></tr></tbody></table><PageState :empty="!filteredOrders.length" /></div>
+    <div v-if="!loading" class="tasks-table-block">
+      <div class="table-wrap orders-table-wrap"><table><thead><tr><th>工单编号</th><th>订单号</th><th>产品</th><th>计划数</th><th>完成入库</th><th>状态</th><th>生产线</th><th>裁床单</th><th>操作</th></tr></thead><tbody><tr v-for="item in pagedOrders" :key="item.id"><td><strong>{{ item.work_order_code }}</strong></td><td>{{ item.project_code || '—' }}</td><td>{{ item.product_name }}</td><td>{{ item.planned_product_qty }}</td><td>{{ item.approved_good_qty }}</td><td><span class="status" :class="item.status">{{ workOrderStatusText[item.status] || item.status }}</span></td><td>{{ item.line_name || '—' }}</td><td>{{ item.sheet_count || 0 }}</td><td><button v-if="canWorkOrderRelease && item.status === 'pending_release'" class="button link" @click="releaseOrder(item)">下发</button><button v-if="canWorkOrderWrite" class="button link" @click="openEditOrder(item)">编辑</button><button v-if="canWorkOrderWrite" class="button link text-danger" @click="removeOrder(item)">删除</button><button class="button link" @click="openDetail(item)">明细</button></td></tr></tbody></table><PageState :empty="!filteredOrders.length" /></div>
+      <div v-if="filteredOrders.length" class="table-pager">
+        <span class="pager-info">共 {{ filteredOrders.length }} 条 · 第 {{ orderPage }} / {{ orderPageCount }} 页</span>
+        <select v-model.number="orderPageSize" class="pager-size" @change="onOrderPageSizeChange"><option :value="5">5 条/页</option><option :value="10">10 条/页</option><option :value="20">20 条/页</option><option :value="50">50 条/页</option></select>
+        <button class="button secondary" :disabled="orderPage <= 1" @click="changeOrderPage(-1)">上一页</button>
+        <button class="button secondary" :disabled="orderPage >= orderPageCount" @click="changeOrderPage(1)">下一页</button>
+      </div>
+    </div>
   </section>
 
   <!-- 新建生产工单：80vw × 90vh，表单固定、员工区固定、裁床单区占满剩余高度 -->
@@ -314,7 +358,7 @@ onMounted(load)
     <div v-if="error" class="notice error">{{ error }}</div>
     <div class="quantity-summary"><span>订单号<strong>{{ projects.find(p => p.id === detailOrder.project_id)?.project_code || detailOrder.project_id || '—' }}</strong></span><span>计划数<strong>{{ detailOrder.planned_product_qty }}</strong></span><span>状态<strong>{{ workOrderStatusText[detailOrder.status] || detailOrder.status }}</strong></span><span>生产线<strong>{{ lines.find(l => l.id === detailOrder.line_org_unit_id)?.name || '—' }}</strong></span></div>
     <div class="resource-section">
-      <div class="resource-head"><strong>已分配裁床单</strong><button v-if="detailOrder.status === 'in_production'" class="button" @click="openDispatch">按工序派工</button></div>
+      <div class="resource-head"><strong>已分配裁床单</strong><button v-if="canTaskAssign && detailOrder.status === 'in_production'" class="button" @click="openDispatch">按工序派工</button></div>
       <div class="table-wrap"><table><thead><tr><th>裁床单号</th><th>款号</th><th>颜色</th><th>件数</th></tr></thead><tbody>
         <tr v-for="s in detailSheets" :key="s.id"><td><strong>{{ s.cutting_no }}</strong></td><td>{{ s.style_no || '—' }}</td><td>{{ s.color || '—' }}</td><td>{{ s.piece_qty }}</td></tr>
       </tbody></table><PageState :empty="!detailSheets.length" /></div>
@@ -345,8 +389,18 @@ onMounted(load)
     <div v-else-if="dispatchTask" class="notice">模式 B：按数量派工，无需选择扎。</div>
     <template #footer><button class="button secondary" @click="woModal = 'detail'">返回明细</button><button class="button" :disabled="saving" @click="submitDispatch">确认派工</button></template>
   </ModalDialog>
+  </div>
 </template>
 <style scoped>
+.tasks-page{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+.tasks-page .panel{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+.tasks-page .panel .toolbar{flex:0 0 auto}
+.tasks-table-block{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+.tasks-page .orders-table-wrap{flex:1 1 auto;min-height:0;max-height:none}
+.table-pager{flex:0 0 auto;display:flex;gap:10px;align-items:center;justify-content:flex-end;padding:10px 16px;border-top:1px solid var(--border);background:rgba(255,255,255,.6)}
+.pager-info{margin-right:auto;color:#667085;font-size:12px}
+.pager-size{padding:6px 9px;min-width:auto}
+.table-pager .button{padding:6px 12px;min-width:auto}
 .toolbar{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
 .resource-section{margin-top:14px;border-top:1px solid var(--border);padding-top:12px}
 .resource-head{display:flex;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap}

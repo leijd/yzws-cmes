@@ -311,6 +311,11 @@ async function release(item: any) {
       </div>
     </div>
   </section>
+  <section class="panel" style="margin-top:16px">
+    <div class="panel-header"><h2>裁床单</h2><span class="text-muted">工单下发前需先确认裁床，确认后生成扎与菲票</span></div>
+    <PageState :loading="loading" />
+    <div v-if="!loading" class="table-wrap"><table><thead><tr><th>裁床单号</th><th>生产工单</th><th>裁片数</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="item in data['cutting-orders']" :key="item.id"><td><strong>{{ item.cutting_no }}</strong></td><td>{{ data['work-orders'].find((o: any) => o.id === item.work_order_id)?.work_order_code || '—' }}</td><td>{{ item.cut_qty }}</td><td><span class="status" :class="item.status">{{ statusText[item.status] || item.status }}</span></td><td><button v-if="canCuttingWrite && item.status === 'draft'" class="button link" @click="confirmCutting(item)">确认裁床</button><span v-else class="text-muted">—</span></td></tr></tbody></table><PageState :empty="!data['cutting-orders'].length" /></div>
+  </section>
   <ModalDialog v-if="modal === 'project'" title="新建订单项目" wide width="min(1360px, 96vw)" @close="modal = ''">
     <div class="adjust-wrap">
       <div class="adjust-form">

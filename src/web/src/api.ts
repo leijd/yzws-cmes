@@ -87,5 +87,5 @@ export const statusText: Record<string, string> = {
   draft: '草稿', active: '启用', disabled: '停用', pending_release: '待下发',
   in_production: '生产中', paused: '暂停中', completed: '已完工', cancelled: '已取消',
   unassigned: '待派工', assigned: '已派工', in_progress: '进行中', pending: '待审批',
-  approved: '已通过', rejected: '已驳回', confirmed: '已确认', normal: '正常', reversal: '冲销',
+  approved: '已通过', rejected: '已驳回', withdrawn: '已撤销', confirmed: '已确认', normal: '正常', reversal: '冲销',
 }

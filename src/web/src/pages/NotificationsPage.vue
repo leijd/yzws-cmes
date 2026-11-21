@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { api, formatTime } from '../api'
 import PageState from '../components/PageState.vue'
 import ModalDialog from '../components/ModalDialog.vue'
@@ -17,11 +18,22 @@ const readFilter = ref<'all' | 'unread'>('all')
 /* 提醒详情：点消息标题弹窗显示提醒信息；敏感信息授权申请再点「详细」展示请求信息并审批 */
 const { has } = usePermissions()
 const canReview = computed(() => has('identity:write'))
+const router = useRouter()
 const reminderItem = ref<any>(null)
 const detailRequestId = ref('')
 const typeLabels: Record<string, string> = {
   sensitive_view_request: '敏感信息授权申请',
   sensitive_view_request_result: '授权申请结果',
+  report_pending_review: '待审核报工',
+  material_issue_pending_confirm: '待确认领料',
+  material_issue_confirmed: '领料已确认',
+}
+/* 提醒类型 → 业务页面：点「详细」直接跳到对应处理页面（与顶栏提醒弹窗一致） */
+const reminderRoutes: Record<string, string> = {
+  report_pending_review: '/reports/D06?tab=review',
+  material_issue_pending_confirm: '/materials/outbound',
+  material_issue_confirmed: '/materials/outbound',
+  project_confirmed_pending_receipt: '/materials/receipts',
 }
 async function openReminder(item: any) {
   reminderItem.value = item
@@ -30,6 +42,8 @@ async function openReminder(item: any) {
 async function openDetail(item: any) {
   reminderItem.value = null
   if (!item.read) await markRead(item)
+  const target = reminderRoutes[item.type]
+  if (target) { void router.push(target); return }
   if (item.type === 'sensitive_view_request') detailRequestId.value = item.owner_id || ''
   else reminderItem.value = item
 }

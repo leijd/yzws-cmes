@@ -479,11 +479,29 @@ func registerOrders(api *httpapi.API) {
 			return err
 		}
 		defer tx.Rollback(r.Context())
-		var productID string
+		/* 订单项目允许按产品名称自由文本落库（product_id 为 NULL），这里回查产品字典补齐。 */
+		var productIDPtr, productNamePtr *string
 		var currentVersion, orderQty, planned int64
-		err = tx.QueryRow(r.Context(), `SELECT p.product_id,p.order_qty,COALESCE((SELECT SUM(w.planned_product_qty) FROM work_order w WHERE w.tenant_id=p.tenant_id AND w.project_id=p.id AND w.status<>'cancelled'),0) FROM project p WHERE p.tenant_id=$1 AND p.id=$2`, p.TenantID, in.ProjectID).Scan(&productID, &orderQty, &planned)
+		err = tx.QueryRow(r.Context(), `SELECT p.product_id,p.product_name,p.order_qty,COALESCE((SELECT SUM(w.planned_product_qty) FROM work_order w WHERE w.tenant_id=p.tenant_id AND w.project_id=p.id AND w.status<>'cancelled'),0) FROM project p WHERE p.tenant_id=$1 AND p.id=$2`, p.TenantID, in.ProjectID).Scan(&productIDPtr, &productNamePtr, &orderQty, &planned)
 		if err != nil {
-			return httpapi.Error(400, "INVALID_PROJECT", "项目不存在")
+			if errors.Is(err, pgx.ErrNoRows) {
+				return httpapi.Error(400, "INVALID_PROJECT", "项目不存在")
+			}
+			return err
+		}
+		var productID string
+		if productIDPtr != nil && strings.TrimSpace(*productIDPtr) != "" {
+			productID = *productIDPtr
+		} else if productNamePtr != nil && strings.TrimSpace(*productNamePtr) != "" {
+			productName := strings.TrimSpace(*productNamePtr)
+			if err = tx.QueryRow(r.Context(), `SELECT id FROM product WHERE tenant_id=$1 AND name=$2 ORDER BY created_at LIMIT 1`, p.TenantID, productName).Scan(&productID); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return httpapi.Error(400, "PRODUCT_NOT_FOUND", "项目未关联产品，请先在产品工序中维护产品："+productName)
+				}
+				return err
+			}
+		} else {
+			return httpapi.Error(400, "PRODUCT_NOT_FOUND", "项目未关联产品，请先维护订单项目的产品")
 		}
 		if planned+in.PlannedProductQty > orderQty {
 			appErr := httpapi.Error(409, "QUANTITY_EXCEEDED", "同项目工单数量合计超过项目来料数")
@@ -1050,9 +1068,9 @@ func releaseWorkOrder(api *httpapi.API, w http.ResponseWriter, r *http.Request, 
 		return err
 	}
 	defer tx.Rollback(r.Context())
-	var status, productID, reviewStatus string
+	var status, productID string
 	var productVersion, planned, currentVersion int64
-	err = tx.QueryRow(r.Context(), "SELECT status,product_id,product_version,planned_product_qty,version,review_status FROM work_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&status, &productID, &productVersion, &planned, &currentVersion, &reviewStatus)
+	err = tx.QueryRow(r.Context(), "SELECT status,product_id,product_version,planned_product_qty,version FROM work_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&status, &productID, &productVersion, &planned, &currentVersion)
 	if err != nil {
 		return httpapi.Error(404, "NOT_FOUND", "工单不存在")
 	}
@@ -1062,12 +1080,16 @@ func releaseWorkOrder(api *httpapi.API, w http.ResponseWriter, r *http.Request, 
 	if status != "pending_release" {
 		return httpapi.Error(409, "WORK_ORDER_ALREADY_RELEASED", "当前工单不可下发")
 	}
-	if reviewStatus != "approved" {
-		return httpapi.Error(409, "WORK_ORDER_NOT_APPROVED", "工单尚未审核通过，不能下发")
-	}
-	var cuttingStatus string
-	if err = tx.QueryRow(r.Context(), "SELECT status FROM cutting_order WHERE tenant_id=$1 AND work_order_id=$2", p.TenantID, r.PathValue("id")).Scan(&cuttingStatus); err != nil || cuttingStatus != "confirmed" {
-		return httpapi.Error(409, "CUTTING_NOT_CONFIRMED", "裁床尚未确认")
+	/* 裁床资料有两种入口：已确认的裁床单（cutting_order）或工单已分配且已保存/发布的裁床单（cutting_sheet）。 */
+	var cuttingReady bool
+	err = tx.QueryRow(r.Context(), `SELECT EXISTS(
+		SELECT 1 FROM cutting_order WHERE tenant_id=$1 AND work_order_id=$2 AND status='confirmed'
+		UNION ALL
+		SELECT 1 FROM work_order_cutting_sheet w JOIN cutting_sheet s ON s.tenant_id=w.tenant_id AND s.id=w.cutting_sheet_id
+		WHERE w.tenant_id=$1 AND w.work_order_id=$2 AND s.status IN ('saved','published')
+	)`, p.TenantID, r.PathValue("id")).Scan(&cuttingReady)
+	if err != nil || !cuttingReady {
+		return httpapi.Error(409, "CUTTING_NOT_CONFIRMED", "裁床尚未确认，请先确认裁床单或裁床")
 	}
 	rows, err := tx.Query(r.Context(), `SELECT pp.id,pd.process_code,pd.name,pp.sequence_no,pp.unit_price::text,pp.report_ratio::text,pp.department_id,pp.standard_work_seconds,pp.is_parallel,pp.is_critical,pp.is_required,pp.defect_config FROM product_process pp JOIN process_definition pd ON pd.tenant_id=pp.tenant_id AND pd.id=pp.process_id WHERE pp.tenant_id=$1 AND pp.product_id=$2 AND pp.product_version=$3 ORDER BY pp.sequence_no`, p.TenantID, productID, productVersion)
 	if err != nil {

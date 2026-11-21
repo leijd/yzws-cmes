@@ -2,6 +2,7 @@ package orgapp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -707,6 +708,158 @@ func registerLines(api *httpapi.API) {
 			items = append(items, map[string]any{"id": id, "employee_no": no, "name": name, "person_type": ptype, "position": position, "status": status, "version": version})
 		}
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"items": items})
+	})
+
+	/* 分配产线员工：整体替换本线当前成员，同步 employee 主归属与 line_resource 成员清单。 */
+	api.Handle("PUT /api/v1/lines/{id}/members", "line:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		var in struct {
+			MemberEmployeeIDs []string `json:"member_employee_ids"`
+			Reason            string   `json:"reason"`
+		}
+		if err := httpapi.Decode(r, &in); err != nil {
+			return err
+		}
+		lineID := r.PathValue("id")
+		var workshopID, lineStatus, lineManager string
+		if err := api.DB.QueryRow(r.Context(), `SELECT COALESCE(parent_id,''),status,COALESCE(manager_employee_id,'') FROM org_unit WHERE tenant_id=$1 AND id=$2 AND org_type='line'`, p.TenantID, lineID).Scan(&workshopID, &lineStatus, &lineManager); err != nil {
+			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "产线不存在")
+		}
+		if lineStatus != "active" {
+			return httpapi.Error(http.StatusConflict, "ORG_DISABLED", "产线已停用，不能分配员工")
+		}
+		access, err := ComputeAccess(r.Context(), api.DB, p)
+		if err != nil {
+			return err
+		}
+		if !access.AllowLine(lineID, workshopID) {
+			recordDenied(r.Context(), api, p, "line", lineID, "超出本线数据范围")
+			return httpapi.Error(http.StatusForbidden, "FORBIDDEN", "只能管理本产线人员")
+		}
+		memberSet := map[string]bool{}
+		members := []string{}
+		for _, id := range in.MemberEmployeeIDs {
+			id = strings.TrimSpace(id)
+			if id == "" || memberSet[id] {
+				continue
+			}
+			memberSet[id] = true
+			members = append(members, id)
+		}
+		if len(members) > 0 {
+			var found int
+			if err := api.DB.QueryRow(r.Context(), `SELECT COUNT(*) FROM employee WHERE tenant_id=$1 AND status='active' AND id = ANY($2)`, p.TenantID, members).Scan(&found); err != nil {
+				return err
+			}
+			if found != len(members) {
+				return httpapi.Error(http.StatusBadRequest, "MEMBER_INVALID", "分配成员必须全部为本厂在职员工")
+			}
+		}
+		currentRows, err := api.DB.Query(r.Context(), `SELECT employee_id FROM employee_org_binding WHERE tenant_id=$1 AND line_org_id=$2 AND is_primary=TRUE AND valid_to IS NULL`, p.TenantID, lineID)
+		if err != nil {
+			return err
+		}
+		current := []string{}
+		for currentRows.Next() {
+			var employeeID string
+			if err := currentRows.Scan(&employeeID); err != nil {
+				currentRows.Close()
+				return err
+			}
+			current = append(current, employeeID)
+		}
+		currentRows.Close()
+		currentSet := map[string]bool{}
+		for _, id := range current {
+			currentSet[id] = true
+		}
+		type memberChange struct {
+			EmployeeID                 string
+			Version                    int64
+			OldWorkshop, OldLine, OldTeam, OldOrgUnit string
+			Add                        bool
+		}
+		changes := []memberChange{}
+		for _, id := range members {
+			if currentSet[id] {
+				continue
+			}
+			var c memberChange
+			c.EmployeeID, c.Add = id, true
+			if err := api.DB.QueryRow(r.Context(), `SELECT version,COALESCE(workshop_org_id,''),COALESCE(line_org_id,''),COALESCE(team_org_id,''),COALESCE(org_unit_id,'') FROM employee WHERE tenant_id=$1 AND id=$2`, p.TenantID, id).Scan(&c.Version, &c.OldWorkshop, &c.OldLine, &c.OldTeam, &c.OldOrgUnit); err != nil {
+				return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "人员不存在")
+			}
+			if c.OldLine != "" && c.OldLine != lineID {
+				var isManager bool
+				_ = api.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM org_unit WHERE tenant_id=$1 AND id=$2 AND manager_employee_id=$3)`, p.TenantID, c.OldLine, id).Scan(&isManager)
+				if isManager {
+					return httpapi.Error(http.StatusConflict, "LINE_MANAGER_REQUIRED", "该员工是原产线线长，请先指定继任线长再分配")
+				}
+			}
+			changes = append(changes, c)
+		}
+		for _, id := range current {
+			if memberSet[id] {
+				continue
+			}
+			if id == lineManager {
+				return httpapi.Error(http.StatusConflict, "LINE_MANAGER_REQUIRED", "不能移除本产线现任线长")
+			}
+			var c memberChange
+			c.EmployeeID = id
+			if err := api.DB.QueryRow(r.Context(), `SELECT version,COALESCE(workshop_org_id,''),COALESCE(line_org_id,''),COALESCE(team_org_id,''),COALESCE(org_unit_id,'') FROM employee WHERE tenant_id=$1 AND id=$2`, p.TenantID, id).Scan(&c.Version, &c.OldWorkshop, &c.OldLine, &c.OldTeam, &c.OldOrgUnit); err != nil {
+				return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "人员不存在")
+			}
+			changes = append(changes, c)
+		}
+		membersJSON, _ := json.Marshal(members)
+		now := platform.Now()
+		reason := strings.TrimSpace(in.Reason)
+		if reason == "" {
+			reason = "产线分配"
+		}
+		err = withDualTx(r.Context(), api, p.TenantID, "line", lineID, func(tx *dualwrite.Tx) error {
+			for _, c := range changes {
+				newWorkshop, newLine, newTeam := "", "", ""
+				if c.Add {
+					newWorkshop, newLine = workshopID, lineID
+				}
+				newOrgUnit := newTeam
+				if newOrgUnit == "" {
+					newOrgUnit = newLine
+				}
+				if err := execBoth(r.Context(), tx, `UPDATE employee_org_binding SET valid_to=$3 WHERE tenant_id=$1 AND employee_id=$2 AND is_primary=TRUE AND valid_to IS NULL`, p.TenantID, c.EmployeeID, now); err != nil {
+					return err
+				}
+				if newWorkshop != "" || newLine != "" {
+					if err := execBoth(r.Context(), tx, `INSERT INTO employee_org_binding(tenant_id,id,employee_id,workshop_org_id,line_org_id,team_org_id,is_primary,valid_from,change_reason,created_at,created_by,created_node)
+						VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),TRUE,$7,$8,$7,$9,$10)`, p.TenantID, platform.ID(), c.EmployeeID, newWorkshop, newLine, newTeam, now, reason, p.UserID, api.Config.NodeID); err != nil {
+						return err
+					}
+				}
+				if err := execBoth(r.Context(), tx, `UPDATE employee SET workshop_org_id=NULLIF($3,''),line_org_id=NULLIF($4,''),team_org_id=NULLIF($5,''),org_unit_id=NULLIF($6,''),version=version+1,updated_at=$7,updated_by=$8,updated_node=$9 WHERE tenant_id=$1 AND id=$2`, p.TenantID, c.EmployeeID, newWorkshop, newLine, newTeam, newOrgUnit, now, p.UserID, api.Config.NodeID); err != nil {
+					return err
+				}
+			}
+			var hasResource bool
+			if err := api.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM line_resource WHERE tenant_id=$1 AND line_org_id=$2 AND status='active')`, p.TenantID, lineID).Scan(&hasResource); err != nil {
+				return err
+			}
+			if hasResource {
+				if err := execBoth(r.Context(), tx, `UPDATE line_resource SET member_employee_ids=$3,updated_at=$4,updated_by=$5,updated_node=$6,version=version+1 WHERE tenant_id=$1 AND line_org_id=$2 AND status='active'`, p.TenantID, lineID, membersJSON, now, p.UserID, api.Config.NodeID); err != nil {
+					return err
+				}
+			} else {
+				if err := execBoth(r.Context(), tx, `INSERT INTO line_resource(tenant_id,id,line_org_id,config_type,work_order_id,manager_employee_id,member_employee_ids,equipment_ids,process_standard_id,quality_ref,delivery_ref,valid_from,status,remark,created_at,created_by,created_node,updated_at,updated_by,updated_node,version)
+					VALUES($1,$2,$3,'fixed',NULL,NULLIF($4,''),$5,'[]',NULL,'{}','{}',$6,'active',NULL,$6,$7,$8,$6,$7,$8,1)`, p.TenantID, platform.ID(), lineID, lineManager, membersJSON, now, p.UserID, api.Config.NodeID); err != nil {
+					return err
+				}
+			}
+			return httpapi.Audit(r.Context(), tx.Plain(), p, api.Config.NodeID, "assign_line_members", "line", lineID, nil, map[string]any{"member_employee_ids": members, "reason": reason}, "")
+		})
+		if err != nil {
+			return err
+		}
+		return httpapi.JSON(w, http.StatusOK, map[string]any{"saved": true, "count": len(members)})
 	})
 }
 

@@ -3,6 +3,7 @@ package production
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -69,13 +70,13 @@ func registerReports(api *httpapi.API) {
 		}
 		return httpapi.JSON(w, 200, item)
 	})
-	api.Handle("POST /api/v1/report-reviews/{report_id}/approve", "review:approve", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	api.Handle("POST /api/v1/report-reviews/{report_id}/approve", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return reviewReport(api, w, r, p, "approve")
 	})
-	api.Handle("POST /api/v1/report-reviews/{report_id}/reject", "review:approve", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	api.Handle("POST /api/v1/report-reviews/{report_id}/reject", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return reviewReport(api, w, r, p, "reject")
 	})
-	api.Handle("POST /api/v1/report-reviews/{report_id}/correct-approve", "review:correct", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	api.Handle("POST /api/v1/report-reviews/{report_id}/correct-approve", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return reviewReport(api, w, r, p, "correct_approve")
 	})
 	api.Handle("POST /api/v1/work-reports/{id}/withdraw", "report:create", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -109,7 +110,7 @@ func registerReports(api *httpapi.API) {
 
 // checkPreviousProcess 按工序拓扑校验：后道工序不能在直接前驱报工前报工；
 // 并行汇合点可用量取所有汇入分支的最小值，而不是合计。
-func checkPreviousProcess(ctx context.Context, tx pgx.Tx, api *httpapi.API, tenantID, taskID string, extra int64) error {
+func checkPreviousProcess(ctx context.Context, tx pgx.Tx, api *httpapi.API, tenantID, taskID, bundleID string, extra int64) error {
 	/* 当前工序快照：取 work_order_id / product_process_id / sequence_no / prev_ids */
 	var workOrderID, ppID string
 	var sequenceNo int
@@ -124,7 +125,8 @@ func checkPreviousProcess(ctx context.Context, tx pgx.Tx, api *httpapi.API, tena
 	branchQty := map[string]int64{}
 	hasPrevious := len(prevIDs) > 0
 	if hasPrevious {
-		/* 拓扑模式：逐条汇入分支统计；并行汇合取最小值，任一分支未报工则后道工序不可报 */
+		/* 拓扑模式：逐条汇入分支统计；并行汇合取最小值。
+		 * 有扎号时，要求每个直接前驱工序都已报过同一个扎号；无扎号时退化为总量判断。 */
 		rows, err := tx.Query(ctx, `SELECT p.ppid,COALESCE(SUM(t.approved_good_qty),0)
 			FROM unnest($3::text[]) AS p(ppid)
 			LEFT JOIN production_task t ON t.tenant_id=$1 AND t.work_order_id=$2 AND t.product_process_id=p.ppid
@@ -145,7 +147,25 @@ func checkPreviousProcess(ctx context.Context, tx pgx.Tx, api *httpapi.API, tena
 			if available < 0 || qty < available {
 				available = qty
 			}
-			if qty <= 0 {
+			ready := qty > 0
+			if bundleID != "" {
+				ready = false
+				var prevTaskID string
+				err := tx.QueryRow(ctx, `SELECT id FROM production_task WHERE tenant_id=$1 AND work_order_id=$2 AND product_process_id=$3 ORDER BY created_at LIMIT 1`, tenantID, workOrderID, prevID).Scan(&prevTaskID)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					rows.Close()
+					return err
+				}
+				if err == nil {
+					used, err := bundleUsage(ctx, tx, tenantID, prevTaskID, bundleID, "")
+					if err != nil {
+						rows.Close()
+						return err
+					}
+					ready = used > 0
+				}
+			}
+			if !ready {
 				unready = append(unready, prevID)
 			}
 		}
@@ -158,8 +178,8 @@ func checkPreviousProcess(ctx context.Context, tx pgx.Tx, api *httpapi.API, tena
 			available = 0
 		}
 		if len(unready) > 0 {
-			appErr := httpapi.Error(400, "PREVIOUS_PROCESS_NOT_REPORTED", "前道工序尚未报工或审批，当前工序不能报工")
-			appErr.Details = map[string]any{"previous_process_ids": unready, "branch_qty": branchQty}
+			appErr := httpapi.Error(400, "PREVIOUS_PROCESS_NOT_REPORTED", "前道工序尚未报过该扎号，当前工序不能报此扎")
+			appErr.Details = map[string]any{"previous_process_ids": unready, "branch_qty": branchQty, "bundle_id": bundleID}
 			return appErr
 		}
 	} else {
@@ -203,10 +223,42 @@ func listReports(api *httpapi.API, w http.ResponseWriter, r *http.Request, p aut
 	if err != nil {
 		return err
 	}
+	if !access.All && !access.SelfOnly && len(access.WorkshopIDs)+len(access.LineIDs)+len(access.TeamIDs) == 0 {
+		/* 无业务角色（如仅任产线线长未授角色）：按线长身份给所辖产线范围，
+		 * 使其能在待审批列表处理本线报工（与 can_review 口径一致） */
+		lineRows, err := api.DB.Query(r.Context(), `SELECT DISTINCT line_org_id FROM line_resource
+			WHERE tenant_id=$1 AND status='active' AND manager_employee_id=$2
+			UNION
+			SELECT DISTINCT id FROM org_unit
+			WHERE tenant_id=$1 AND org_type='line' AND status='active' AND manager_employee_id=$2`, p.TenantID, p.EmployeeID)
+		if err != nil {
+			return err
+		}
+		managed := []string{}
+		for lineRows.Next() {
+			var lineID string
+			if err := lineRows.Scan(&lineID); err != nil {
+				lineRows.Close()
+				return err
+			}
+			managed = append(managed, lineID)
+		}
+		lineRows.Close()
+		if len(managed) > 0 {
+			access = &orgapp.Access{LineIDs: managed}
+		}
+	}
 	scopeCond, scopeArgs := access.OrgScopeSQL("e", len(args)+1)
 	args = append(args, scopeArgs...)
 	where += scopeCond
-	rows, err := api.DB.Query(r.Context(), `SELECT wr.id,wr.task_id,s.process_name,e.name,wr.good_qty,wr.defect_qty,wr.unit_price::text,wr.review_status,wr.report_kind,wr.occurred_at,COALESCE(pe.amount::text,''),wr.idempotency_key FROM work_report wr JOIN production_task t ON t.tenant_id=wr.tenant_id AND t.id=wr.task_id JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id JOIN employee e ON e.tenant_id=wr.tenant_id AND e.id=wr.employee_id LEFT JOIN piecework_entry pe ON pe.tenant_id=wr.tenant_id AND pe.report_id=wr.id AND pe.entry_kind='confirmed' WHERE `+where+" ORDER BY wr.occurred_at DESC,wr.id LIMIT 200", args...)
+	args = append(args, p.EmployeeID)
+	canReviewField := fmt.Sprintf(`EXISTS(
+		SELECT 1 FROM line_resource lr
+		WHERE lr.tenant_id=wr.tenant_id AND lr.status='active'
+		  AND lr.manager_employee_id=$%d
+		  AND lr.member_employee_ids @> jsonb_build_array(wr.employee_id::text)
+	) AS can_review`, len(args))
+	rows, err := api.DB.Query(r.Context(), `SELECT wr.id,wr.task_id,s.process_name,e.name,wr.good_qty,wr.defect_qty,wr.unit_price::text,wr.review_status,wr.report_kind,wr.occurred_at,COALESCE(pe.amount::text,''),wr.idempotency_key,`+canReviewField+` FROM work_report wr JOIN production_task t ON t.tenant_id=wr.tenant_id AND t.id=wr.task_id JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id JOIN employee e ON e.tenant_id=wr.tenant_id AND e.id=wr.employee_id LEFT JOIN piecework_entry pe ON pe.tenant_id=wr.tenant_id AND pe.report_id=wr.id AND pe.entry_kind='confirmed' WHERE `+where+" ORDER BY wr.occurred_at DESC,wr.id LIMIT 200", args...)
 	if err != nil {
 		return err
 	}
@@ -216,16 +268,67 @@ func listReports(api *httpapi.API, w http.ResponseWriter, r *http.Request, p aut
 		var id, task, process, employee, price, status, kind, key string
 		var good, defect, occurred int64
 		var amount string
-		if err := rows.Scan(&id, &task, &process, &employee, &good, &defect, &price, &status, &kind, &occurred, &amount, &key); err != nil {
+		var canReview bool
+		if err := rows.Scan(&id, &task, &process, &employee, &good, &defect, &price, &status, &kind, &occurred, &amount, &key, &canReview); err != nil {
 			return err
 		}
 		var amountValue any
 		if amount != "" {
 			amountValue = amount
 		}
-		items = append(items, map[string]any{"id": id, "task_id": task, "process_name": process, "employee_name": employee, "good_qty": good, "defect_qty": defect, "unit_price": price, "review_status": status, "report_kind": kind, "occurred_at": occurred, "piecework_amount": amountValue, "idempotency_key": key})
+		items = append(items, map[string]any{"id": id, "task_id": task, "process_name": process, "employee_name": employee, "good_qty": good, "defect_qty": defect, "unit_price": price, "review_status": status, "report_kind": kind, "occurred_at": occurred, "piecework_amount": amountValue, "idempotency_key": key, "can_review": canReview})
 	}
 	return httpapi.JSON(w, 200, map[string]any{"items": items, "has_more": false})
+}
+
+/* 报工审批范围（设计 5.7 + 产线线长规则）：报工员工所在产线的线长
+ * （line_resource.manager_employee_id 且成员在勾选名单内）可直接审批；
+ * 否则需要对应审核权限（approve/reject=review:approve，纠错=review:correct）
+ * 且报工员工在本人组织数据范围内。 */
+func ensureReportReviewerScope(ctx context.Context, api *httpapi.API, tx pgx.Tx, p auth.Principal, action, employeeID string) error {
+	if p.EmployeeID == "" {
+		return httpapi.Error(http.StatusForbidden, "NOT_LINE_MANAGER", "当前账号未绑定员工，不能审批报工")
+	}
+	memberJSON, err := json.Marshal([]string{employeeID})
+	if err != nil {
+		return err
+	}
+	var lineManager bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM line_resource lr
+		WHERE lr.tenant_id=$1 AND lr.status='active'
+		  AND lr.manager_employee_id=$2
+		  AND lr.member_employee_ids @> $3::jsonb
+	)`, p.TenantID, p.EmployeeID, string(memberJSON)).Scan(&lineManager)
+	if err != nil {
+		return err
+	}
+	if lineManager {
+		return nil
+	}
+	needPerm := "review:approve"
+	if action == "correct_approve" {
+		needPerm = "review:correct"
+	}
+	if !p.Permissions[needPerm] {
+		return httpapi.Error(http.StatusForbidden, "NOT_LINE_MANAGER", "仅该员工所在产线的线长或具有审核权限的管理人员可审批此报工")
+	}
+	/* 管理账号路径：报工员工须在本人组织数据范围内（同详情接口口径，设计 5.7 第 5 条） */
+	access, err := orgapp.ComputeAccess(ctx, api.DB, p)
+	if err != nil {
+		return err
+	}
+	if !access.All || access.Deny != nil {
+		var workshopID, lineID, teamID *string
+		if employeeID != "" {
+			_ = api.DB.QueryRow(ctx, `SELECT workshop_org_id,line_org_id,team_org_id FROM employee WHERE tenant_id=$1 AND id=$2`, p.TenantID, employeeID).Scan(&workshopID, &lineID, &teamID)
+		}
+		if !access.AllowEmployeeOrg(workshopID, lineID, teamID, employeeID) {
+			api.RecordDenied(ctx, p, "work_report", employeeID, "超出组织数据范围审批报工")
+			return httpapi.Error(http.StatusForbidden, "FORBIDDEN", "无权审批该员工报工（超出组织数据范围）")
+		}
+	}
+	return nil
 }
 
 func reviewReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal, action string) error {
@@ -253,10 +356,13 @@ func reviewReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 		return err
 	}
 	defer tx.Rollback(r.Context())
-	var taskID, employeeID, price, status, kind string
+	var taskID, employeeID, price, status, kind, reportBundleID string
 	var good, defect, occurred int64
 	if err = tx.QueryRow(r.Context(), "SELECT task_id,employee_id,unit_price::text,review_status,report_kind,good_qty,defect_qty,occurred_at FROM work_report WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, reportID).Scan(&taskID, &employeeID, &price, &status, &kind, &good, &defect, &occurred); err != nil {
 		return httpapi.Error(404, "NOT_FOUND", "报工不存在")
+	}
+	if err = tx.QueryRow(r.Context(), "SELECT COALESCE(bundle_id,'') FROM work_report WHERE tenant_id=$1 AND id=$2", p.TenantID, reportID).Scan(&reportBundleID); err != nil {
+		return err
 	}
 	if status != "pending" || kind == "reversal" {
 		return httpapi.Error(409, "INVALID_STATE", "仅待审批的正常报工可执行此操作")
@@ -282,13 +388,18 @@ func reviewReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 			return httpapi.Error(400, "INVALID_DECIMAL", "工价格式不正确")
 		}
 	}
+	if action == "approve" || action == "reject" || action == "correct_approve" {
+		if err := ensureReportReviewerScope(r.Context(), api, tx, p, action, employeeID); err != nil {
+			return err
+		}
+	}
 	var planned, reported, pending int64
 	if err = tx.QueryRow(r.Context(), "SELECT planned_qty,reported_qty,pending_qty FROM production_task WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, taskID).Scan(&planned, &reported, &pending); err != nil {
 		return err
 	}
 	switch action {
 	case "approve":
-		if err = checkPreviousProcess(r.Context(), tx, api, p.TenantID, taskID, 0); err != nil {
+		if err = checkPreviousProcess(r.Context(), tx, api, p.TenantID, taskID, reportBundleID, 0); err != nil {
 			return err
 		}
 		if _, err = tx.Exec(r.Context(), "UPDATE production_task SET pending_qty=pending_qty-$1,approved_good_qty=approved_good_qty+$2,version=version+1,updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$6 AND id=$7", good+defect, good, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, taskID); err != nil {
@@ -313,7 +424,7 @@ func reviewReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 			return httpapi.Error(400, "QUANTITY_EXCEEDED", "纠错后的累计报工超过任务计划量")
 		}
 		if delta > 0 {
-			if err = checkPreviousProcess(r.Context(), tx, api, p.TenantID, taskID, delta); err != nil {
+			if err = checkPreviousProcess(r.Context(), tx, api, p.TenantID, taskID, reportBundleID, delta); err != nil {
 				return err
 			}
 		}
@@ -328,8 +439,11 @@ func reviewReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 		}
 	}
 	newStatus := "approved"
-	if action == "reject" || action == "withdraw" {
+	if action == "reject" {
 		newStatus = "rejected"
+	}
+	if action == "withdraw" {
+		newStatus = "withdrawn"
 	}
 	if action != "correct_approve" {
 		if _, err = tx.Exec(r.Context(), "UPDATE work_report SET review_status=$1 WHERE tenant_id=$2 AND id=$3", newStatus, p.TenantID, reportID); err != nil {

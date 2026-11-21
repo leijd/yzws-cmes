@@ -23,6 +23,7 @@ const route = useRoute()
 const items = ref<Line[]>([])
 const workshops = ref<WorkshopOption[]>([])
 const managers = ref<{ id: string; employee_no: string; name: string }[]>([])
+const employees = ref<Member[]>([])
 const loading = ref(false)
 const error = ref('')
 const filterWorkshop = ref(String(route.query.workshop_id || ''))
@@ -35,6 +36,7 @@ const editing = ref<Line | null>(null)
 const form = reactive({
   workshop_id: '', code: '', name: '', manager_employee_id: '', line_nature: 'fixed',
   default_process_segment: '', status: 'active', remark: '', version: 0,
+  member_employee_ids: [] as string[],
 })
 
 const membersOpen = ref(false)
@@ -67,11 +69,29 @@ async function loadManagers() {
   } catch { managers.value = [] }
 }
 
+async function loadEmployees() {
+  try {
+    const r = await api<{ items: Member[] }>('/people?status=active', {}, { silent: true })
+    employees.value = r.items || []
+  } catch { employees.value = [] }
+}
+
+async function loadLineMembers(lineID: string) {
+  try {
+    const r = await api<{ items: Member[] }>(`/lines/${lineID}/members`, {}, { silent: true })
+    form.member_employee_ids = (r.items || []).map(m => m.id)
+  } catch {
+    form.member_employee_ids = []
+    toastError('产线现有成员加载失败，勾选名单可能不准确，请刷新后重试')
+  }
+}
+
 function openCreate() {
   editing.value = null
   Object.assign(form, {
     workshop_id: filterWorkshop.value, code: '', name: '', manager_employee_id: '',
     line_nature: 'fixed', default_process_segment: '', status: 'active', remark: '', version: 0,
+    member_employee_ids: [],
   })
   codeError.value = ''
   modalOpen.value = true
@@ -82,10 +102,11 @@ function openEdit(l: Line) {
   Object.assign(form, {
     workshop_id: l.workshop_id, code: l.code, name: l.name, manager_employee_id: l.manager_employee_id || '',
     line_nature: l.line_nature, default_process_segment: l.default_process_segment || '',
-    status: l.status, remark: '', version: l.version,
+    status: l.status, remark: '', version: l.version, member_employee_ids: [],
   })
   codeError.value = ''
   modalOpen.value = true
+  void loadLineMembers(l.id)
 }
 
 async function save() {
@@ -94,6 +115,11 @@ async function save() {
   saving.value = true
   try {
     if (editing.value) {
+      /* 成员分配先保存：线长/名称等字段可能因版本冲突失败，避免连带成员保存被跳过 */
+      await api(`/lines/${editing.value.id}/members`, {
+        method: 'PUT',
+        body: JSON.stringify({ member_employee_ids: form.member_employee_ids, reason: '产线编辑分配' }),
+      })
       await api(`/lines/${editing.value.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
@@ -102,7 +128,7 @@ async function save() {
           line_nature: form.line_nature, version: form.version,
         }),
       })
-      toastSuccess('产线已保存')
+      toastSuccess('产线及成员已保存')
     } else {
       await api('/lines', {
         method: 'POST',
@@ -152,7 +178,7 @@ async function showMembers(l: Line) {
   } catch (e) { membersError.value = (e as Error).message || '无权查看' }
 }
 
-onMounted(() => { void load(); void loadWorkshops(); void loadManagers() })
+onMounted(() => { void load(); void loadWorkshops(); void loadManagers(); void loadEmployees() })
 </script>
 
 <template>
@@ -222,6 +248,16 @@ onMounted(() => { void load(); void loadWorkshops(); void loadManagers() })
           <option v-for="m in managers" :key="m.id" :value="m.id">{{ m.name }}（{{ m.employee_no }}）</option>
         </select>
       </div>
+      <div v-if="editing" class="field full">
+        <label>分配员工（保存到本产线）</label>
+        <div class="check-list member-select">
+          <label v-for="e in employees" :key="e.id" class="check-item">
+            <input type="checkbox" :value="e.id" v-model="form.member_employee_ids">
+            {{ e.employee_no }} · {{ e.name }}<em v-if="e.id === form.manager_employee_id">线长</em>
+          </label>
+        </div>
+        <small class="text-muted">勾选后，该线长可审批这些员工的报工；未勾选且原属本线的员工会被移出。</small>
+      </div>
       <div v-if="editing" class="field">
         <label>状态</label>
         <select v-model="form.status">
@@ -272,4 +308,8 @@ onMounted(() => { void load(); void loadWorkshops(); void loadManagers() })
 .row-actions .button.link{padding:2px 8px}
 .field-error{color:#d92d20;font-size:12px}
 .danger{color:#d92d20}
+.member-select{max-height:220px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;padding:8px;background:#fff;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px}
+.member-select .check-item{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px}
+.member-select .check-item:hover{background:#f8fafc}
+.member-select em{font-style:normal;color:#2563eb;font-size:12px;margin-left:auto}
 </style>

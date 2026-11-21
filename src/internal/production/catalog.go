@@ -40,6 +40,7 @@ func Register(api *httpapi.API) {
 	registerShipmentReturns(api)
 	registerRework(api)
 	registerTickets(api)
+	registerReportOptions(api)
 	registerNotifications(api)
 	registerImportExport(api)
 	registerBackupSync(api)

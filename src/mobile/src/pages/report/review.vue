@@ -1,9 +1,13 @@
 <template>
   <BrandNavBar title="报工审批" />
   <view class="page">
-    <view v-if="!loading && !items.length" class="empty">没有待审批的报工</view>
+    <view class="search-bar">
+      <input class="input" v-model.trim="keyword" placeholder="搜索员工 / 工序 / 报工单号" confirm-type="search" />
+    </view>
 
-    <view v-for="item in items" :key="item.id" class="card">
+    <view v-if="!loading && !filteredItems.length" class="empty">没有待审批的报工</view>
+
+    <view v-for="item in filteredItems" :key="item.id" class="card">
       <view class="row between">
         <text class="process">{{ item.process_name }}</text>
         <text class="qty">合格 {{ item.good_qty }} / 次品 {{ item.defect_qty }}</text>
@@ -11,6 +15,10 @@
       <view class="row">
         <text class="label">员工</text>
         <text class="value">{{ item.employee_name }}</text>
+      </view>
+      <view v-if="item.bundle_no" class="row">
+        <text class="label">扎号</text>
+        <text class="value">{{ item.bundle_no }}</text>
       </view>
       <view class="row">
         <text class="label">时间</text>
@@ -20,16 +28,17 @@
         <text class="label">计件金额</text>
         <text class="value amount">¥ {{ item.piecework_amount }}</text>
       </view>
-      <view class="actions">
+      <view v-if="item.can_review" class="actions">
         <button class="reject" size="mini" @click="reject(item.id)">驳回</button>
         <button class="approve" size="mini" @click="approve(item.id)">通过</button>
       </view>
+      <view v-else class="hint">仅该员工所属产线的线长可审批此报工</view>
     </view>
   </view>
 </template>
 
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { onShow } from "@dcloudio/uni-app";
 import { request } from "../../utils/request";
 import { formatDateTime } from "../../utils/format";
@@ -38,13 +47,25 @@ interface ReportItem {
   id: string;
   process_name: string;
   employee_name: string;
+  bundle_no?: string;
   good_qty: number;
   defect_qty: number;
   occurred_at: number;
   piecework_amount?: string | null;
+  can_review?: boolean;
 }
 
 const items = ref<ReportItem[]>([]);
+const keyword = ref("");
+const filteredItems = computed(() => {
+  const value = keyword.value.trim().toLowerCase();
+  if (!value) return items.value;
+  return items.value.filter((item) =>
+    [item.id, item.employee_name, item.process_name, item.bundle_no].some((field) =>
+      String(field || "").toLowerCase().includes(value)
+    )
+  );
+});
 const loading = ref(false);
 
 async function load() {
@@ -171,5 +192,11 @@ onShow(() => {
   background: #fff;
   color: #e53e3e;
   border: 1px solid #feb2b2;
+}
+.hint {
+  margin-top: 16rpx;
+  font-size: 22rpx;
+  color: #c05621;
+  text-align: right;
 }
 </style>

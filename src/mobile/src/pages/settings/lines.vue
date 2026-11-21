@@ -28,8 +28,9 @@
           <text class="muted">编码 {{ l.code }} · {{ l.workshop_name }} · {{ natureText(l.line_nature) }}</text>
         </view>
       </view>
-      <view class="row gap8" style="margin-top: 16rpx">
-        <text class="muted">在职 {{ l.employee_count }} 人</text>
+      <view class="row gap8 wrap" style="margin-top: 16rpx">
+        <text class="muted">线长 {{ managerName(l.manager_employee_id) }}</text>
+        <text class="muted">· 在职 {{ l.employee_count }} 人</text>
         <text v-if="l.default_process_segment" class="muted">· 默认工序段 {{ l.default_process_segment }}</text>
       </view>
       <view class="actions">
@@ -66,6 +67,32 @@
         <view class="field">
           <text class="field-label">默认工序段</text>
           <input class="input" v-model.trim="form.default_process_segment" placeholder="如 车缝（可选）" />
+        </view>
+        <view class="field">
+          <text class="field-label">线长</text>
+          <picker :range="managerNames" :value="managerIndex" @change="onManagerChange">
+            <view class="picker-box">{{ managerNames[managerIndex] || "不指定" }}</view>
+          </picker>
+        </view>
+        <view v-if="form.id" class="field">
+          <text class="field-label">分配员工（勾选后本线线长可审批其报工）</text>
+          <scroll-view scroll-y class="member-check-list">
+            <view
+              v-for="e in employees"
+              :key="e.id"
+              class="member-check"
+              @click="toggleFormMember(e.id)"
+            >
+              <view class="check" :class="{ on: form.member_employee_ids.includes(e.id) }">
+                {{ form.member_employee_ids.includes(e.id) ? "✓" : "" }}
+              </view>
+              <view class="grow">
+                <text class="member-name">{{ e.name }}</text>
+                <text class="muted">{{ e.employee_no }} · {{ e.workshop_name || "—" }} / {{ e.line_name || "—" }}</text>
+              </view>
+              <text v-if="e.id === form.manager_employee_id" class="tag tag-blue">线长</text>
+            </view>
+          </scroll-view>
         </view>
         <view v-if="formError" class="error-text">{{ formError }}</view>
         <button class="btn btn-solid btn-block" :disabled="saving" @click="save">
@@ -145,6 +172,7 @@ interface Line {
   workshop_name: string;
   line_nature: string;
   default_process_segment?: string;
+  manager_employee_id?: string | null;
   version: number;
   employee_count: number;
 }
@@ -186,6 +214,11 @@ const workshops = ref<WorkshopOption[]>([]);
 const workshopNames = computed(() => workshops.value.map((w) => w.name));
 const workshopIndex = ref(0);
 
+const managers = ref<{ id: string; employee_no: string; name: string }[]>([]);
+const managerNames = computed(() => ["不指定", ...managers.value.map((m) => `${m.name}（${m.employee_no}）`)]);
+const managerIndex = ref(0);
+const employees = ref<PersonCandidate[]>([]);
+
 const editing = ref(false);
 const saving = ref(false);
 const formError = ref("");
@@ -199,8 +232,10 @@ const form = ref({
   name: "",
   line_nature: "fixed",
   default_process_segment: "",
+  manager_employee_id: "",
   remark: "",
   version: 0,
+  member_employee_ids: [] as string[],
 });
 
 const memberPanel = ref(false);
@@ -219,6 +254,22 @@ const workshopName = ref("");
 
 function natureText(s: string) {
   return s === "flexible" ? "柔性产线" : "固定产线";
+}
+
+function managerName(id?: string | null) {
+  return managers.value.find((m) => m.id === id)?.name || "—";
+}
+
+function onManagerChange(e: { detail: { value: number } }) {
+  const index = Number(e.detail.value);
+  managerIndex.value = index;
+  form.value.manager_employee_id = index > 0 ? managers.value[index - 1]?.id || "" : "";
+}
+
+function toggleFormMember(id: string) {
+  form.value.member_employee_ids = form.value.member_employee_ids.includes(id)
+    ? form.value.member_employee_ids.filter((item) => item !== id)
+    : [...form.value.member_employee_ids, id];
 }
 
 function onNatureChange(e: { detail: { value: number } }) {
@@ -256,10 +307,43 @@ async function loadWorkshops() {
   }
 }
 
+async function loadManagers() {
+  try {
+    const res = await request<{ items: { id: string; employee_no: string; name: string }[] }>("/people?person_type=manager&status=active", { silent: true });
+    managers.value = res.items || [];
+  } catch {
+    managers.value = [];
+  }
+}
+
+async function loadEmployees() {
+  try {
+    const res = await request<{ items: PersonCandidate[] }>("/people?status=active", { silent: true });
+    employees.value = res.items || [];
+  } catch {
+    employees.value = [];
+  }
+}
+
+async function loadLineMembers(lineID: string) {
+  try {
+    const res = await request<{ items: Member[] }>(`/lines/${lineID}/members`, { silent: true });
+    form.value.member_employee_ids = (res.items || []).map((m) => m.id);
+  } catch {
+    form.value.member_employee_ids = [];
+    uni.showToast({ title: "产线现有成员加载失败，请刷新后重试", icon: "none" });
+  }
+}
+
 function openCreate() {
-  form.value = { id: "", workshop_id: workshops.value[0]?.id || "", code: "", name: "", line_nature: "fixed", default_process_segment: "", remark: "", version: 0 };
+  form.value = {
+    id: "", workshop_id: workshops.value[0]?.id || "", code: "", name: "",
+    line_nature: "fixed", default_process_segment: "", manager_employee_id: "",
+    remark: "", version: 0, member_employee_ids: [],
+  };
   workshopIndex.value = 0;
   natureIndex.value = 0;
+  managerIndex.value = 0;
   formError.value = "";
   editing.value = true;
 }
@@ -272,12 +356,17 @@ function openEdit(l: Line) {
     name: l.name,
     line_nature: l.line_nature || "fixed",
     default_process_segment: l.default_process_segment || "",
+    manager_employee_id: l.manager_employee_id || "",
     remark: "",
     version: l.version,
+    member_employee_ids: [],
   };
   natureIndex.value = natureValues.indexOf(form.value.line_nature);
+  const managerIdx = managers.value.findIndex((m) => m.id === form.value.manager_employee_id);
+  managerIndex.value = managerIdx >= 0 ? managerIdx + 1 : 0;
   formError.value = "";
   editing.value = true;
+  void loadLineMembers(l.id);
 }
 
 async function save() {
@@ -293,10 +382,18 @@ async function save() {
   saving.value = true;
   try {
     if (form.value.id) {
+      await request(`/lines/${form.value.id}/members`, {
+        method: "PUT",
+        data: {
+          member_employee_ids: form.value.member_employee_ids,
+          reason: "移动端产线编辑分配",
+        },
+      });
       await request(`/lines/${form.value.id}`, {
         method: "PATCH",
         data: {
           name: form.value.name,
+          manager_employee_id: form.value.manager_employee_id || null,
           default_process_segment: form.value.default_process_segment,
           remark: form.value.remark,
           status: "active",
@@ -311,6 +408,7 @@ async function save() {
           workshop_id: form.value.workshop_id,
           code: form.value.code || undefined,
           name: form.value.name,
+          manager_employee_id: form.value.manager_employee_id || undefined,
           line_nature: form.value.line_nature,
           default_process_segment: form.value.default_process_segment,
           remark: form.value.remark,
@@ -318,7 +416,7 @@ async function save() {
         idempotency: true,
       });
     }
-    uni.showToast({ title: "已保存", icon: "none" });
+    uni.showToast({ title: "产线及成员已保存", icon: "none" });
     editing.value = false;
     reload();
   } catch (e) {
@@ -359,26 +457,21 @@ async function viewMembers(l: Line) {
   }
 }
 
-/* 调出：结束当前主归属并清空员工归属 */
-async function removeMember(m: Member) {
+/* 调出：整体替换本线成员名单，保持 line_resource.member_employee_ids 同步 */
+function removeMember(m: Member) {
   uni.showModal({
     title: "调出人员",
     content: `确定把「${m.name}」调出「${currentLine.value?.name || "本线"}」？`,
     success: async (res) => {
-      if (!res.confirm) return;
+      if (!res.confirm || !currentLine.value) return;
+      const nextIds = members.value.filter((item) => item.id !== m.id).map((item) => item.id);
       try {
-        await request(`/people/${encodeURIComponent(m.id)}/org-binding`, {
+        await request(`/lines/${currentLine.value.id}/members`, {
           method: "PUT",
-          data: {
-            workshop_org_id: "",
-            line_org_id: "",
-            team_org_id: "",
-            reason: `调出产线「${currentLine.value?.name || ""}」（移动端）`,
-            version: m.version,
-          },
+          data: { member_employee_ids: nextIds, reason: `调出产线「${currentLine.value.name}」（移动端）` },
         });
         uni.showToast({ title: `已调出 ${m.name}`, icon: "success" });
-        if (currentLine.value) await viewMembers(currentLine.value);
+        await viewMembers(currentLine.value);
         reload();
       } catch (e) {
         uni.showToast({ title: (e as Error).message || "调出失败", icon: "none" });
@@ -387,23 +480,17 @@ async function removeMember(m: Member) {
   });
 }
 
-/* 调入：加载全厂在职人员，排除已在本线者，多选批量加入 */
+/* 调入：加载全厂在职人员，排除已在本线者，整体提交新的成员名单 */
 async function openAssign() {
   const l = currentLine.value;
   if (!l) return;
   assignPanel.value = true;
   assignLoading.value = true;
   assignPicked.value = [];
-  try {
-    const res = await request<{ items: PersonCandidate[] }>("/people?status=active", { silent: true });
-    /* 排除已归属本线的人员；其余（含无归属、其他产线）均可调入 */
-    assignCandidates.value = (res.items || []).filter((p) => p.line_id !== l.id);
-  } catch (e) {
-    uni.showToast({ title: (e as Error).message || "加载失败", icon: "none" });
-    assignCandidates.value = [];
-  } finally {
-    assignLoading.value = false;
-  }
+  await loadEmployees();
+  const currentIds = new Set(members.value.map((m) => m.id));
+  assignCandidates.value = employees.value.filter((p) => !currentIds.has(p.id));
+  assignLoading.value = false;
 }
 
 function toggleAssign(id: string) {
@@ -416,33 +503,21 @@ async function doAssign() {
   const l = currentLine.value;
   if (!l || !assignPicked.value.length) return;
   assigning.value = true;
-  const targets = assignCandidates.value.filter((c) => assignPicked.value.includes(c.id));
-  const failures: string[] = [];
-  for (const p of targets) {
-    try {
-      await request(`/people/${encodeURIComponent(p.id)}/org-binding`, {
-        method: "PUT",
-        data: {
-          workshop_org_id: l.workshop_id,
-          line_org_id: l.id,
-          team_org_id: "",
-          reason: `调入产线「${l.name}」（移动端）`,
-          version: p.version,
-        },
-      });
-    } catch {
-      failures.push(p.name);
-    }
-  }
-  assigning.value = false;
-  if (failures.length) {
-    uni.showToast({ title: `成功 ${targets.length - failures.length} 人，失败 ${failures.length} 人`, icon: "none" });
-  } else {
-    uni.showToast({ title: `已调入 ${targets.length} 人`, icon: "success" });
+  const nextIds = [...new Set([...members.value.map((m) => m.id), ...assignPicked.value])];
+  try {
+    await request(`/lines/${l.id}/members`, {
+      method: "PUT",
+      data: { member_employee_ids: nextIds, reason: `调入产线「${l.name}」（移动端）` },
+    });
+    uni.showToast({ title: `已调入 ${assignPicked.value.length} 人`, icon: "success" });
     assignPanel.value = false;
+    await viewMembers(l);
+    reload();
+  } catch (e) {
+    uni.showToast({ title: (e as Error).message || "调入失败", icon: "none" });
+  } finally {
+    assigning.value = false;
   }
-  await viewMembers(l);
-  reload();
 }
 
 onLoad((query) => {
@@ -451,7 +526,7 @@ onLoad((query) => {
     form.value.workshop_id = q.workshop_id;
     workshopName.value = q.workshop_name ? decodeURIComponent(q.workshop_name) : "";
   }
-  loadWorkshops().then(reload);
+  void Promise.all([loadWorkshops(), loadManagers(), loadEmployees()]).then(reload);
 });
 </script>
 
@@ -486,4 +561,32 @@ onLoad((query) => {
 .person.picked { border: 2rpx solid #2f7cf6; }
 .check { width: 44rpx; height: 44rpx; border-radius: 50%; border: 2rpx solid #c4ccd8; color: #fff; font-size: 28rpx; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .person.picked .check { background: #2f7cf6; border-color: #2f7cf6; }
+.member-check-list {
+  max-height: 480rpx;
+  border: 1rpx solid #e2e8f0;
+  border-radius: 12rpx;
+  background: #fff;
+}
+.member-check {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  padding: 18rpx 20rpx;
+  border-bottom: 1rpx solid #f1f5f9;
+}
+.member-check:last-child { border-bottom: none; }
+.member-check .check {
+  width: 40rpx;
+  height: 40rpx;
+  border-radius: 8rpx;
+  border: 2rpx solid #c4ccd8;
+  color: #fff;
+  font-size: 24rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.member-check .check.on { background: #2563eb; border-color: #2563eb; }
+.member-name { font-size: 28rpx; color: #1e293b; display: block; }
 </style>

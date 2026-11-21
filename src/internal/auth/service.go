@@ -628,6 +628,18 @@ func (s *Service) loadPrincipal(ctx context.Context, tenantID, userID, sessionID
 	/* 写权限默认包含读权限：统一在加载层展开，路由校验、/me/permissions
 	 * 菜单和业务内判断共用同一份集合。 */
 	expandImpliedPermissions(principal.Permissions)
+	/* 产线线长自动获得报工审批权限：以生产线资源配置中的 manager_employee_id 为准，
+	 * 避免角色命名（组长/主管）不一致导致线长无法审核。 */
+	if principal.EmployeeID != "" {
+		var isLineManager bool
+		if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM line_resource WHERE tenant_id=$1 AND manager_employee_id=$2 AND status='active')`, tenantID, principal.EmployeeID).Scan(&isLineManager); err != nil {
+			return Principal{}, err
+		}
+		if isLineManager {
+			principal.Permissions["review:approve"] = true
+			principal.Permissions["report:read"] = true
+		}
+	}
 	return principal, nil
 }
 

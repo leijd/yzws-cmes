@@ -156,6 +156,17 @@ func reconcileTable(ctx context.Context, tx pgx.Tx, statement string) error {
 			columns[column] = true
 		}
 		for _, constraint := range inlineConstraints(column, definition) {
+			/* 基础迁移里的 CHECK 可能被后续迁移放宽（如报工状态新增 withdrawn）。
+			 * 只要该列已有任意 CHECK，就不再按旧基线补加，否则会用旧枚举覆盖新枚举并导致启动失败。 */
+			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(constraint)), "CHECK") {
+				hasCheck, err := hasColumnCheckConstraint(ctx, tx, table, column)
+				if err != nil {
+					return err
+				}
+				if hasCheck {
+					continue
+				}
+			}
 			if !constraints[normalizeConstraint(constraint)] {
 				log.Printf("schema repair: add inline constraint to %s.%s", table, column)
 				if _, err := tx.Exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD %s", table, constraint)); err != nil {
@@ -200,6 +211,21 @@ func existingConstraints(ctx context.Context, tx pgx.Tx, table string) (map[stri
 		result[normalizeConstraint(definition)] = true
 	}
 	return result, rows.Err()
+}
+
+/* hasColumnCheckConstraint 判断某列是否已有 CHECK 约束。
+ * 后续迁移可能放宽基础迁移中的枚举 CHECK，reconcile 不应再用旧定义覆盖。 */
+func hasColumnCheckConstraint(ctx context.Context, tx pgx.Tx, table, column string) (bool, error) {
+	var exists bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1
+		FROM pg_constraint c
+		JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+		WHERE c.conrelid = $1::regclass
+		  AND c.contype = 'c'
+		  AND a.attname = $2
+	)`, table, column).Scan(&exists)
+	return exists, err
 }
 
 func inlineConstraints(column, definition string) []string {

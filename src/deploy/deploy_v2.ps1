@@ -36,7 +36,9 @@ if ($doWeb) {
   Step '构建前端'
   Push-Location (Join-Path $Root 'web'); npm run build; Pop-Location
   if ($LASTEXITCODE -ne 0) { throw '前端构建失败' }
-  tar -czf (Join-Path $BuildDir 'web.tgz') -C (Join-Path $Root 'web\dist') .
+  Push-Location $Root
+  tar -czf 'deploy/build/web.tgz' -C 'web/dist' .
+  Pop-Location
   if ($LASTEXITCODE -ne 0) { throw '前端打包失败' }
 }
 if ($doBackend) {
@@ -48,10 +50,13 @@ if ($doBackend) {
 }
 
 Step '上传'
-$SshBase=@('-P',"$SshPort")
-ssh @SshBase "$ServerUser@$ServerHost" 'mkdir -p /tmp/clothp2-deploy'
-if ($doWeb) { scp @SshBase (Join-Path $BuildDir 'web.tgz') "${ServerUser}@${ServerHost}:/tmp/clothp2-deploy/web.tgz" }
-if ($doBackend) { scp @SshBase (Join-Path $BuildDir 'clothp-linux-amd64') "${ServerUser}@${ServerHost}:/tmp/clothp2-deploy/clothp-linux-amd64" }
+$SshArgs=@('-p',"$SshPort")
+$ScpArgs=@('-P',"$SshPort")
+ssh @SshArgs "$ServerUser@$ServerHost" 'mkdir -p /tmp/clothp2-deploy'
+if ($LASTEXITCODE -ne 0) { throw 'SSH 连接失败' }
+if ($doWeb) { scp @ScpArgs (Join-Path $BuildDir 'web.tgz') "${ServerUser}@${ServerHost}:/tmp/clothp2-deploy/web.tgz" }
+if ($doBackend) { scp @ScpArgs (Join-Path $BuildDir 'clothp-linux-amd64') "${ServerUser}@${ServerHost}:/tmp/clothp2-deploy/clothp-linux-amd64" }
+if ($LASTEXITCODE -ne 0) { throw 'SCP 上传失败' }
 
 $doWebInt = if ($doWeb) { '1' } else { '0' }
 $doBackendInt = if ($doBackend) { '1' } else { '0' }
@@ -85,6 +90,7 @@ curl -fsS "http://127.0.0.1:18389/" | grep -o 'index-[A-Za-z0-9_-]*\.js' | head 
 $Remote = $Remote.Replace('__APP__',$AppDir).Replace('__SVC__',$Service).Replace('__PORT__',"$Port").Replace('__TS__',$Stamp).Replace('__DOWEB__',$doWebInt).Replace('__DOBACKEND__',$doBackendInt)
 $Remote = $Remote.Replace("`r", '')
 $RemoteB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Remote))
-ssh @SshBase "$ServerUser@$ServerHost" "echo $RemoteB64 | base64 -d | bash -s"
-ssh @SshBase "$ServerUser@$ServerHost" 'rm -rf /tmp/clothp2-deploy'
+ssh @SshArgs "$ServerUser@$ServerHost" "echo $RemoteB64 | base64 -d | bash -s"
+if ($LASTEXITCODE -ne 0) { throw '远端部署失败' }
+ssh @SshArgs "$ServerUser@$ServerHost" 'rm -rf /tmp/clothp2-deploy'
 Write-Host "`n==> 完成" -ForegroundColor Green

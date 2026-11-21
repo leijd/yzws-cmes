@@ -16,6 +16,7 @@ export const reviewStatusText: Record<string, string> = {
   pending: "待审批",
   approved: "已通过",
   rejected: "已驳回",
+  withdrawn: "已撤销",
   corrected: "已纠错",
 };
 
@@ -63,6 +64,7 @@ export function statusTag(status: string): { text: string; cls: string } {
     canceled: { text: "已取消", cls: "tag-gray" },
     confirmed: { text: "已确认", cls: "tag-green" },
     rejected: { text: "已驳回", cls: "tag-red" },
+    withdrawn: { text: "已撤销", cls: "tag-purple" },
     voided: { text: "已作废", cls: "tag-gray" },
     paid: { text: "已发放", cls: "tag-green" },
     unpaid: { text: "未发放", cls: "tag-orange" },

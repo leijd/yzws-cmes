@@ -13,14 +13,26 @@
       </view>
     </view>
 
-    <view v-if="!loading && !items.length" class="empty">暂无报工记录</view>
+    <view class="search-bar">
+      <input class="input" v-model.trim="keyword" placeholder="搜索工序 / 工单 / 扎号 / 报工单号" confirm-type="search" />
+    </view>
 
-    <view v-for="item in items" :key="item.id" class="card">
+    <view v-if="!loading && !filteredItems.length" class="empty">暂无报工记录</view>
+
+    <view v-for="item in filteredItems" :key="item.id" class="card">
       <view class="row between">
         <text class="process">{{ item.process_name }}</text>
         <text class="status" :class="item.review_status">{{
           reviewStatusText[item.review_status] || item.review_status
         }}</text>
+      </view>
+      <view v-if="item.work_order_code" class="row">
+        <text class="label">工单</text>
+        <text class="value">{{ item.work_order_code }}</text>
+      </view>
+      <view v-if="item.bundle_no" class="row">
+        <text class="label">扎号</text>
+        <text class="value">{{ item.bundle_no }}</text>
       </view>
       <view class="row">
         <text class="label">数量</text>
@@ -36,12 +48,15 @@
         <text class="label">计件金额</text>
         <text class="value amount">¥ {{ item.piecework_amount }}</text>
       </view>
+      <view v-if="item.review_status === 'pending'" class="actions">
+        <button class="btn btn-outline btn-sm" @click="withdraw(item)">撤销</button>
+      </view>
     </view>
   </view>
 </template>
 
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { onShow } from "@dcloudio/uni-app";
 import { request } from "../../utils/request";
 import { auth } from "../../store/auth";
@@ -50,6 +65,8 @@ import { formatDateTime, reviewStatusText } from "../../utils/format";
 interface ReportItem {
   id: string;
   process_name: string;
+  work_order_code?: string;
+  bundle_no?: string;
   good_qty: number;
   defect_qty: number;
   review_status: string;
@@ -62,10 +79,21 @@ const tabs = [
   { label: "待审批", value: "pending" },
   { label: "已通过", value: "approved" },
   { label: "已驳回", value: "rejected" },
+  { label: "已撤销", value: "withdrawn" },
 ];
 
 const status = ref("");
+const keyword = ref("");
 const items = ref<ReportItem[]>([]);
+const filteredItems = computed(() => {
+  const value = keyword.value.trim().toLowerCase();
+  if (!value) return items.value;
+  return items.value.filter((item) =>
+    [item.id, item.process_name, item.work_order_code, item.bundle_no].some((field) =>
+      String(field || "").toLowerCase().includes(value)
+    )
+  );
+});
 const loading = ref(false);
 
 async function load() {
@@ -90,6 +118,33 @@ async function load() {
 function switchTab(value: string) {
   status.value = value;
   load();
+}
+
+function withdraw(item: ReportItem) {
+  uni.showModal({
+    title: "撤销报工",
+    editable: true,
+    placeholderText: "请输入撤销原因（必填）",
+    success: async (res) => {
+      if (!res.confirm) return;
+      const reason = (res.content || "").trim();
+      if (!reason) {
+        uni.showToast({ title: "撤销原因必填", icon: "none" });
+        return;
+      }
+      try {
+        await request(`/work-reports/${item.id}/withdraw`, {
+          method: "POST",
+          idempotency: true,
+          data: { version: 0, reason },
+        });
+        uni.showToast({ title: "报工已撤销", icon: "success" });
+        await load();
+      } catch {
+        // 错误信息 request 层已 toast
+      }
+    },
+  });
 }
 
 onShow(() => {
@@ -166,6 +221,9 @@ onShow(() => {
 }
 .status.rejected {
   color: #e53e3e;
+}
+.status.withdrawn {
+  color: #6941c6;
 }
 .label {
   color: #718096;

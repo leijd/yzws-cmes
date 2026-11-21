@@ -129,6 +129,10 @@ func workflowBadgeCount(r *http.Request, api *httpapi.API, p auth.Principal, kin
 			AND NOT EXISTS (SELECT 1 FROM material_receipt mr WHERE mr.tenant_id=pj.tenant_id AND mr.project_id=pj.id)`, p.TenantID).Scan(&count)
 	case "material_receipt_draft":
 		err = api.DB.QueryRow(r.Context(), "SELECT COUNT(*) FROM material_receipt WHERE tenant_id=$1 AND status='draft'", p.TenantID).Scan(&count)
+	case "report_pending_review":
+		if p.Permissions["review:approve"] {
+			err = api.DB.QueryRow(r.Context(), "SELECT COUNT(*) FROM work_report WHERE tenant_id=$1 AND review_status='pending' AND report_kind<>'reversal'", p.TenantID).Scan(&count)
+		}
 	case "none":
 		count = 0
 	default:

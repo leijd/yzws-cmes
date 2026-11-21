@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"clothp/internal/auth"
@@ -133,19 +134,6 @@ func createReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 		partID = &in.BundlePartID
 	}
 
-	if in.ReportKind == "normal" && in.BundleID != "" {
-		var existingID string
-		err = tx.QueryRow(r.Context(), `SELECT wr.id FROM work_report wr WHERE wr.tenant_id=$1 AND wr.task_id=$2 AND wr.bundle_id=$3 AND wr.report_kind='normal' AND wr.review_status IN ('pending','approved') AND NOT EXISTS (SELECT 1 FROM work_report rv WHERE rv.tenant_id=wr.tenant_id AND rv.original_report_id=wr.id AND rv.report_kind='reversal') LIMIT 1`, p.TenantID, in.TaskID, in.BundleID).Scan(&existingID)
-		if err == nil {
-			appErr := httpapi.Error(409, "DUPLICATE_BUNDLE_PROCESS", "该扎本道工序已有待审核或已通过的报工")
-			appErr.Details = map[string]any{"existing_report_id": existingID, "bundle_no": bundleNo}
-			return appErr
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-	}
-
 	if reportMode == "A" {
 		var assignedQty int64
 		err = tx.QueryRow(r.Context(), "SELECT planned_qty FROM task_bundle_assignment WHERE tenant_id=$1 AND task_id=$2 AND bundle_id=$3 AND employee_id=$4 AND status='active'", p.TenantID, in.TaskID, in.BundleID, worker).Scan(&assignedQty)
@@ -178,7 +166,7 @@ func createReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 			return appErr
 		}
 
-		sequenceRequired, err := boolFeatureSetting(r.Context(), tx, p.TenantID, "report", "bundle_sequence_required", true)
+		sequenceRequired, err := boolFeatureSetting(r.Context(), tx, p.TenantID, "report", "bundle_sequence_required", false)
 		if err != nil {
 			return err
 		}
@@ -208,7 +196,7 @@ func createReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 		}
 	}
 
-	if err = checkPreviousProcess(r.Context(), tx, api, p.TenantID, in.TaskID, total); err != nil {
+	if err = checkPreviousProcess(r.Context(), tx, api, p.TenantID, in.TaskID, in.BundleID, total); err != nil {
 		return err
 	}
 	autoApprove := false
@@ -265,6 +253,35 @@ func createReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 		response["estimated_piecework"] = amount.Mul(decimal.NewFromInt(in.GoodQty)).StringFixed(6)
 		response["auto_rule_version"] = 1
 	}
+	/* 下一步流程节点提醒（设计 C.7）：待审报工提醒审核节点相关人；自动审批通过则下一节点为线检 */
+	steps, err := loadReportNextSteps(r.Context(), tx, p.TenantID)
+	if err != nil {
+		return err
+	}
+	nextSteps := []map[string]any{}
+	if reviewStatus == "pending" {
+		notifySteps := steps
+		if len(notifySteps) == 0 {
+			notifySteps = []reportNextStep{{Name: "审核报工", MenuPath: "/reports/D06", PermissionCode: "review:approve"}}
+		}
+		var processName, employeeName string
+		_ = tx.QueryRow(r.Context(), `SELECT s.process_name FROM production_task t JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id WHERE t.tenant_id=$1 AND t.id=$2`, p.TenantID, in.TaskID).Scan(&processName)
+		_ = tx.QueryRow(r.Context(), "SELECT name FROM employee WHERE tenant_id=$1 AND id=$2", p.TenantID, worker).Scan(&employeeName)
+		body := "员工 " + employeeName + " 提交报工：" + processName
+		if bundleNo != "" {
+			body += "，扎号 " + bundleNo
+		}
+		body += "，数量 " + strconv.FormatInt(total, 10) + " 件。请在审核报工模块处理。"
+		if _, err := notifyReportNextSteps(r.Context(), tx, p.TenantID, id, "待审核报工", body, notifySteps); err != nil {
+			return err
+		}
+		for _, step := range notifySteps {
+			nextSteps = append(nextSteps, map[string]any{"name": step.Name, "menu_path": step.MenuPath})
+		}
+	} else {
+		nextSteps = append(nextSteps, map[string]any{"name": "线检（工序质检）", "menu_path": "/quality/E01"})
+	}
+	response["next_steps"] = nextSteps
 	if err = refreshWorkOrderProgress(r.Context(), tx, p.TenantID, workOrderID); err != nil {
 		return err
 	}
