@@ -563,9 +563,9 @@ onUnmounted(() => {
 .topo-node.parallel .node-box{stroke:#f59e0b;stroke-width:2}
 .topo-node.selected .node-box{stroke:#2563eb;stroke-width:2.5}
 .topo-node.linking .node-box{stroke:#16a34a;stroke-width:2.5;stroke-dasharray:5 3}
-.node-code{fill:#8b9ac0;font-size:10px}
+.node-code{fill:#8b9ac0;font-size: 12px}
 .node-name{fill:#1f2d4d;font-size:16px;font-weight:700}
-.node-meta{fill:#64748b;font-size:10px}
+.node-meta{fill:#64748b;font-size: 12px}
 .node-flag{fill:#f59e0b}
 .topo-footer{padding:8px 14px;border-top:1px solid var(--border);background:#f8fafc;font-size:13px}
 .topo-inspector{position:fixed;z-index:10001;width:320px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:auto;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 12px 36px rgba(20,40,80,.16);padding:12px}
@@ -579,7 +579,7 @@ onUnmounted(() => {
 .section-title{font-size:12px;font-weight:700;color:#41537e;margin-bottom:6px}
 .next-item{display:flex;align-items:center;gap:6px;padding:4px 2px;font-size:12px;color:#1f2d4d;cursor:pointer}
 .next-item span{flex:1}
-.next-item small{color:#8b9ac0;font-size:10px}
+.next-item small{color:#8b9ac0;font-size: 12px}
 .edge-info{display:flex;align-items:center;gap:8px;font-size:14px;margin-bottom:8px;flex-wrap:wrap}
 .edge-arrow{color:#2563eb;font-weight:700}
 :deep(.picker-body){display:flex!important;flex-direction:column;gap:10px;min-height:0}

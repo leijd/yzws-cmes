@@ -100,8 +100,8 @@ const lineColumnDefs = [
   { key: 'color', label: '颜色/色号', width: 200 }, { key: 'batch', label: '缸号', width: 96 },
   { key: 'material', label: '物料', width: 220 }, { key: 'material_type', label: '物料类型', width: 130 },
   { key: 'specification', label: '规格', width: 110 }, { key: 'unit', label: '单位', width: 76 },
-  { key: 'received', label: '来料', width: 108 }, { key: 'pass', label: '合格', width: 108 }, { key: 'reject', label: '不合格', width: 92 },
-  { key: 'concession', label: '让步', width: 88 }, { key: 'pending', label: '待检', width: 88 }, { key: 'accepted', label: '实收', width: 108 },
+  { key: 'received', label: '来料', width: 108 }, { key: 'pass', label: '不合格', width: 108 }, { key: 'reject', label: '合格', width: 92 },
+  { key: 'concession', label: '让步', width: 88 }, { key: 'pending', label: '待检', width: 88 }, { key: 'accepted', label: '实收', width: 124 },
   { key: 'price', label: '单价', width: 100 }, { key: 'amount', label: '金额', width: 100 }, { key: 'remark', label: '备注', width: 130 },
 ]
 const lineColumns = ref([...DEFAULT_LINE_COLUMNS])
@@ -122,7 +122,7 @@ const statusText: Record<string, string> = { draft: '草稿', submitted: '已入
 const iqcText: Record<string, string> = { pass: '合格', fail: '不合格', concession: '让步接收' }
 
 function blankLine() {
-  return { material_id: '', material_name: '', category: '', material_type: '', specification: '', unit: '', bed_no: '', color_no: '', batch_no: '', received_qty: '', pass_qty: '', concession_qty: '0', pending_qty: '0', accepted_qty: '', unit_price: '', remark: '', selected: false }
+  return { material_id: '', material_name: '', category: '', material_type: '', specification: '', unit: '', bed_no: '', color_no: '', batch_no: '', received_qty: '', reject_qty: '0', pass_qty: '', concession_qty: '0', pending_qty: '0', accepted_qty: '', unit_price: '', remark: '', selected: false }
 }
 function addLine() { form.lines.push(blankLine()) }
 function removeLine(index: number) { if (form.lines.length > 1) form.lines.splice(index, 1) }
@@ -136,8 +136,8 @@ function removeSelectedLines() {
   form.lines.splice(0, form.lines.length, ...(remaining.length ? remaining : [blankLine()]))
   error.value = ''
 }
-function lineReject(line: any) { const value = Number(line.received_qty || 0) - Number(line.pass_qty || 0); return value > 0 ? value : 0 }
-function lineAmount(line: any) { return fmtMoney(Number(line.accepted_qty || line.pass_qty || 0) * Number(line.unit_price || 0)) }
+function linePass(line: any) { const value = Number(line.received_qty || 0) - Number(line.reject_qty || 0); return value > 0 ? value : 0 }
+function lineAmount(line: any) { return fmtMoney(Number(line.accepted_qty || linePass(line) || 0) * Number(line.unit_price || 0)) }
 function lineMaterial(line: any) {
   return materials.value.find(m => m.id === line.material_id)
     || materials.value.find(m => m.name === line.material_id || m.code === line.material_id)
@@ -218,7 +218,7 @@ async function openEdit(item: any) {
       if (seenIds.has(key)) return false
       seenIds.add(key)
       return true
-    }).map((l: any) => ({ id: l.id || '', material_id: l.material_id || '', material_name: l.material_name || '', category: l.category || '', material_type: l.material_type || '', specification: l.specification || '', unit: l.unit || '', bed_no: l.bed_no || '', color_no: l.color_no || '', batch_no: l.batch_no || '', received_qty: fmtQty(l.received_qty), pass_qty: fmtQty(l.pass_qty), concession_qty: fmtQty(l.concession_qty), pending_qty: fmtQty(l.pending_qty), accepted_qty: fmtQty(l.accepted_qty), unit_price: fmtMoney(l.unit_price), remark: l.remark || '', selected: false }))
+    }).map((l: any) => ({ id: l.id || '', material_id: l.material_id || '', material_name: l.material_name || '', category: l.category || '', material_type: l.material_type || '', specification: l.specification || '', unit: l.unit || '', bed_no: l.bed_no || '', color_no: l.color_no || '', batch_no: l.batch_no || '', received_qty: fmtQty(l.received_qty), reject_qty: fmtQty(l.reject_qty), pass_qty: fmtQty(l.pass_qty), concession_qty: fmtQty(l.concession_qty), pending_qty: fmtQty(l.pending_qty), accepted_qty: fmtQty(l.accepted_qty), unit_price: fmtMoney(l.unit_price), remark: l.remark || '', selected: false }))
     Object.assign(form, {
       receipt_no: h.receipt_no || '', receipt_date: formatMicros(h.receipt_date),
       project_id: h.project_id || '', customer_id: h.customer_id || '', product_name: h.product_name || '', style_no: h.style_no || '', style_name: h.style_name || '',
@@ -230,7 +230,10 @@ async function openEdit(item: any) {
   } catch (e) { error.value = (e as Error).message }
 }
 function payloadLines() {
-  return form.lines.map(l => ({ material_id: l.material_id, bed_no: l.bed_no || null, color_no: l.color_no || null, batch_no: l.batch_no || null, received_qty: l.received_qty || '0', pass_qty: l.pass_qty || '0', concession_qty: l.concession_qty || '0', pending_qty: l.pending_qty || '0', accepted_qty: l.accepted_qty || l.pass_qty || '0', unit_price: l.unit_price || '0', remark: l.remark || null }))
+  return form.lines.map(l => {
+    const passQty = String(linePass(l))
+    return { material_id: l.material_id, bed_no: l.bed_no || null, color_no: l.color_no || null, batch_no: l.batch_no || null, received_qty: l.received_qty || '0', pass_qty: passQty, concession_qty: l.concession_qty || '0', pending_qty: l.pending_qty || '0', accepted_qty: l.accepted_qty || passQty, unit_price: l.unit_price || '0', remark: l.remark || null }
+  })
 }
 function onReceiptProjectChange() {
   const project = projects.value.find(item => item.id === form.project_id)
@@ -242,8 +245,9 @@ function onReceiptProjectChange() {
   form.product_name = form.product_name || project.product_name || ''
 }
 async function save() {
-  if (!form.receipt_no.trim() || !form.warehouse_id || !form.supplier_id || !form.lines.length) { error.value = '入库单号、仓库、供应商和明细必填'; return }
+  if (!form.warehouse_id || !form.supplier_id || !form.lines.length) { error.value = '仓库、供应商和明细必填'; return }
   if (form.lines.some(l => !l.material_id || Number(l.received_qty || 0) <= 0)) { error.value = '每行都必须选择物料并填写来料数量'; return }
+  /* 允许实收合计为 0：临时入库/代保管只记录来料与检验信息，不写库存 */
   saving.value = true; error.value = ''
   try {
     const payload = { receipt_no: form.receipt_no.trim(), receipt_date: editingId.value ? editingReceiptDate.value : Date.now() * 1000, project_id: form.project_id, customer_id: form.customer_id, product_name: form.product_name.trim(), style_no: form.style_no.trim(), style_name: form.style_name.trim(), warehouse_id: form.warehouse_id, supplier_id: form.supplier_id, receiver_employee_id: form.receiver_employee_id, lines: payloadLines() }
@@ -499,7 +503,8 @@ async function openDetail(item: any) {
 }
 async function submitReceipt() {
   if (!current.value) return
-  if (!window.confirm(`提交入库单 ${detail.value.header.receipt_no}？提交后将写入库存流水。`)) return
+  /* 允许实收全部为 0（临时入库/代保管）：不写库存流水，状态旁标注"代管" */
+  if (!window.confirm(`提交入库单 ${detail.value.header.receipt_no}？提交后将写入库存流水（实收为 0 时仅作代管记录）。`)) return
   saving.value = true; error.value = ''
   try { await api(`/material-receipts/${current.value.id}/submit`, { method: 'POST', body: JSON.stringify({ version: detail.value.header.version }) }); modal.value = ''; notice.value = '入库单已提交并写入库存'; await load() } catch (e) { error.value = (e as Error).message } finally { saving.value = false }
 }
@@ -548,7 +553,7 @@ onMounted(() => { load(); loadColumnPrefs() })
   <div class="page-header"><div><h1>物料入库</h1><p>来料、IQC、合格/让步与实收入库分开记录，提交后写库存流水</p></div><div class="header-actions"><button class="button secondary" @click="load">刷新</button><button v-if="canWrite" class="button" @click="openCreate">+ 入库单</button></div></div>
   <div v-if="error" class="notice error">{{ error }}</div><div v-if="notice" class="notice success">{{ notice }}</div>
   <section class="panel"><PageState :loading="loading"/>
-    <div v-if="!loading && receipts.length" class="table-wrap"><table><thead><tr><th>入库单号</th><th>日期</th><th>客户</th><th>款号 / 款式</th><th>产品名称</th><th>项目</th><th>供应商</th><th>仓库</th><th>行数</th><th>来料合计</th><th>合格合计</th><th>金额合计</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="item in receipts" :key="item.id"><td><strong>{{ item.receipt_no }}</strong></td><td>{{ formatMicros(item.receipt_date) }}</td><td>{{ item.customer_name || '—' }}</td><td>{{ item.style_no || item.product_code || '—' }}{{ item.style_name ? ' · ' + item.style_name : '' }}</td><td>{{ item.product_name || '—' }}</td><td>{{ item.project_code || '—' }}</td><td>{{ item.supplier_name || '—' }}</td><td>{{ item.warehouse_name || '—' }}</td><td>{{ item.line_count }}</td><td>{{ fmtQty(item.received_total) }}</td><td>{{ fmtQty(item.pass_total) }}</td><td>{{ fmtMoney(item.amount_total) }}</td><td><span class="status" :class="item.status">{{ statusText[item.status] || item.status }}</span></td><td><button class="button link" @click="openDetail(item)">详情</button><button v-if="canWrite && item.status === 'draft'" class="button link" @click="openEdit(item)">编辑</button><button v-if="canWrite && item.status === 'draft'" class="button link text-danger" @click="deleteReceipt(item)">删除</button></td></tr></tbody></table></div>
+    <div v-if="!loading && receipts.length" class="table-wrap"><table><thead><tr><th>入库单号</th><th>日期</th><th>客户</th><th>款号 / 款式</th><th>产品名称</th><th>项目</th><th>供应商</th><th>仓库</th><th>行数</th><th>来料合计</th><th>合格合计</th><th>金额合计</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="item in receipts" :key="item.id"><td><strong>{{ item.receipt_no }}</strong></td><td>{{ formatMicros(item.receipt_date) }}</td><td>{{ item.customer_name || '—' }}</td><td>{{ item.style_no || item.product_code || '—' }}{{ item.style_name ? ' · ' + item.style_name : '' }}</td><td>{{ item.product_name || '—' }}</td><td>{{ item.project_code || '—' }}</td><td>{{ item.supplier_name || '—' }}</td><td>{{ item.warehouse_name || '—' }}</td><td>{{ item.line_count }}</td><td>{{ fmtQty(item.received_total) }}</td><td>{{ fmtQty(item.pass_total) }}</td><td>{{ fmtMoney(item.amount_total) }}</td><td><span class="status" :class="item.status">{{ statusText[item.status] || item.status }}{{ item.custody ? '·代管' : '' }}</span></td><td><button class="button link" @click="openDetail(item)">详情</button><button v-if="canWrite && item.status === 'draft'" class="button link" @click="openEdit(item)">编辑</button><button v-if="canWrite && item.status === 'draft'" class="button link text-danger" @click="deleteReceipt(item)">删除</button></td></tr></tbody></table></div>
     <PageState v-if="!loading" :empty="!receipts.length"/>
   </section>
 
@@ -557,7 +562,7 @@ onMounted(() => { load(); loadColumnPrefs() })
     <div class="receipt-form-section">
       <button type="button" class="form-collapse-icon" :title="formCollapsed ? '展开单据信息' : '收起单据信息'" @click="formCollapsed = !formCollapsed">{{ formCollapsed ? '▼' : '▲' }}</button>
       <div v-show="!formCollapsed" class="form-grid receipt-form">
-      <div class="field"><label class="required">入库单号</label><input v-model.trim="form.receipt_no" :disabled="!!editingId" placeholder="RK20261103001"></div>
+      <div class="field"><label>入库单号</label><input v-model.trim="form.receipt_no" :disabled="!!editingId" placeholder="留空自动生成"></div>
       <div class="field"><label>入库日期</label><DatePicker v-model="form.receipt_date"/></div>
       <div class="field"><label>订单号</label><FilterSelect v-model="form.project_id" :options="projectOptions" :display="selectedProjectCode" panel-width="viewport" wrap placeholder="选择订单号（可选）" @change="onReceiptProjectChange"/></div>
       <div class="field"><label>客户</label><FilterSelect v-model="form.customer_id" :options="customerOptions" placeholder="选择客户（可选）"/></div>
@@ -571,7 +576,7 @@ onMounted(() => { load(); loadColumnPrefs() })
       <div v-show="formCollapsed" class="form-collapsed-hint">单据信息已折叠 · 点击右上角图标展开</div>
     </div>
     <div class="detail-head">
-      <div class="detail-head-left"><h3>明细</h3><span class="detail-tip">实收可小于合格，但必须填写差异说明；IQC 不合格的行应走隔离/让步流程。</span></div>
+      <div class="detail-head-left"><h3>明细</h3><span class="detail-tip">实收可小于合格，但必须填写差异说明；实收可为 0（临时入库/代保管，不写库存）；IQC 不合格的行应走隔离/让步流程。</span></div>
       <div class="detail-actions"><button type="button" class="button secondary small" @click="openSupplierMaterialPick">选择供应商最近物料</button><button type="button" class="button secondary small" @click="lineColumnModal = true">列设置</button><button type="button" class="button secondary small" @click="addLine">+ 增加明细</button><button type="button" class="button secondary small" :disabled="!selectedLineCount" @click="removeSelectedLines">批量删除{{ selectedLineCount ? `(${selectedLineCount})` : '' }}</button></div>
     </div>
     <div class="table-wrap receipt-lines"><table class="fixed-lines-table" :style="{ width: `${receiptLinesTableWidth}px`, tableLayout: 'fixed' }"><thead><tr>
@@ -584,8 +589,8 @@ onMounted(() => { load(); loadColumnPrefs() })
         <th v-else-if="key === 'color'" :style="headCellStyle(key, colIndex)">颜色/色号</th>
         <th v-else-if="key === 'batch'" :style="headCellStyle(key, colIndex)">缸号</th>
         <th v-else-if="key === 'received'" :style="headCellStyle(key, colIndex)">来料</th>
-        <th v-else-if="key === 'pass'" :style="headCellStyle(key, colIndex)">合格</th>
-        <th v-else-if="key === 'reject'" :style="headCellStyle(key, colIndex)">不合格</th>
+        <th v-else-if="key === 'pass'" :style="headCellStyle(key, colIndex)">不合格</th>
+        <th v-else-if="key === 'reject'" :style="headCellStyle(key, colIndex)">合格</th>
         <th v-else-if="key === 'concession'" :style="headCellStyle(key, colIndex)">让步</th>
         <th v-else-if="key === 'pending'" :style="headCellStyle(key, colIndex)">待检</th>
         <th v-else-if="key === 'accepted'" :style="headCellStyle(key, colIndex)">实收</th>
@@ -604,11 +609,11 @@ onMounted(() => { load(); loadColumnPrefs() })
         <td v-else-if="key === 'color'" :style="bodyCellStyle(key, colIndex)"><input v-model.trim="line.color_no" placeholder="颜色" class="cell-input half"><input v-model.trim="line.bed_no" placeholder="色号" class="cell-input half"></td>
         <td v-else-if="key === 'batch'" :style="bodyCellStyle(key, colIndex)"><input v-model.trim="line.batch_no" class="cell-input"></td>
         <td v-else-if="key === 'received'" :style="bodyCellStyle(key, colIndex)"><input v-model="line.received_qty" inputmode="decimal" class="cell-input"></td>
-        <td v-else-if="key === 'pass'" :style="bodyCellStyle(key, colIndex)"><input v-model="line.pass_qty" inputmode="decimal" class="cell-input"></td>
-        <td v-else-if="key === 'reject'" :style="bodyCellStyle(key, colIndex)">{{ fmtQty(lineReject(line)) }}</td>
+        <td v-else-if="key === 'pass'" :style="bodyCellStyle(key, colIndex)"><input v-model="line.reject_qty" inputmode="decimal" class="cell-input"></td>
+        <td v-else-if="key === 'reject'" :style="bodyCellStyle(key, colIndex)">{{ fmtQty(linePass(line)) }}</td>
         <td v-else-if="key === 'concession'" :style="bodyCellStyle(key, colIndex)"><input v-model="line.concession_qty" inputmode="decimal" class="cell-input"></td>
         <td v-else-if="key === 'pending'" :style="bodyCellStyle(key, colIndex)"><input v-model="line.pending_qty" inputmode="decimal" class="cell-input"></td>
-        <td v-else-if="key === 'accepted'" :style="bodyCellStyle(key, colIndex)"><input v-model="line.accepted_qty" inputmode="decimal" :placeholder="line.pass_qty || '0'" class="cell-input"></td>
+        <td v-else-if="key === 'accepted'" :style="bodyCellStyle(key, colIndex)"><div class="accept-cell"><input v-model="line.accepted_qty" inputmode="decimal" :placeholder="String(linePass(line))" class="cell-input"><button type="button" class="accept-all" title="全收：实收=来料数量" @click="line.accepted_qty = String(line.received_qty)">✓</button></div></td>
         <td v-else-if="key === 'price'" :style="bodyCellStyle(key, colIndex)"><input v-model="line.unit_price" inputmode="decimal" class="cell-input"></td>
         <td v-else-if="key === 'amount'" :style="bodyCellStyle(key, colIndex)">{{ lineAmount(line) }}</td>
         <td v-else-if="key === 'remark'" :style="bodyCellStyle(key, colIndex)"><input v-model.trim="line.remark" placeholder="差异说明" class="cell-input"></td>
@@ -762,10 +767,10 @@ onMounted(() => { load(); loadColumnPrefs() })
     </template>
   </ModalDialog>
 
-  <ModalDialog v-if="modal === 'detail'" wide :title="`入库单 · ${detail?.header?.receipt_no || ''}`" @close="modal = ''">
+  <ModalDialog v-if="modal === 'detail'" wide width="85vw" :title="`入库单 · ${detail?.header?.receipt_no || ''}`" @close="modal = ''">
     <div v-if="error" class="notice error">{{ error }}</div>
-    <div class="quantity-summary"><span>客户<strong>{{ detail?.header?.customer_name || '—' }}</strong></span><span>产品名称<strong>{{ detail?.header?.product_name || '—' }}</strong></span><span>款号<strong>{{ detail?.header?.style_no || detail?.header?.product_code || '—' }}</strong></span><span>款式<strong>{{ detail?.header?.style_name || '—' }}</strong></span><span>项目<strong>{{ detail?.header?.project_code || '—' }}</strong></span><span>仓库<strong>{{ detail?.header?.warehouse_name }}</strong></span><span>供应商<strong>{{ detail?.header?.supplier_name || '—' }}</strong></span><span>状态<strong>{{ statusText[detail?.header?.status] || detail?.header?.status }}</strong></span></div>
-    <div class="table-wrap" style="max-height:46vh"><table><thead><tr><th>物料</th><th>物料类型</th><th>规格</th><th>单位</th><th>颜色/色号</th><th>缸号</th><th>来料</th><th>合格</th><th>不合格</th><th>让步</th><th>待检</th><th>实收</th><th>单价</th><th>金额</th><th>IQC</th><th>检验人</th><th>操作</th></tr></thead><tbody><tr v-for="line in detail?.lines || []" :key="line.id"><td>{{ line.material_name || line.material_id }}</td><td>{{ materialTypeName(line.material_type) }}</td><td>{{ line.specification || '—' }}</td><td>{{ line.unit || '—' }}</td><td>{{ line.color_no }}/{{ line.bed_no }}</td><td>{{ line.batch_no || '—' }}</td><td>{{ fmtQty(line.received_qty) }}</td><td>{{ fmtQty(line.pass_qty) }}</td><td>{{ fmtQty(line.reject_qty) }}</td><td>{{ fmtQty(line.concession_qty) }}</td><td>{{ fmtQty(line.pending_qty) }}</td><td>{{ fmtQty(line.accepted_qty) }}</td><td>{{ fmtMoney(line.unit_price) }}</td><td>{{ fmtMoney(line.amount) }}</td><td>{{ iqcText[line.iqc_result] || '未检' }}</td><td>{{ line.inspector_name || '—' }}</td><td><button v-if="canWrite && detail?.header?.status !== 'reversed'" class="button link" @click="openIQC(line)">IQC</button></td></tr></tbody></table></div>
+    <div class="quantity-summary"><span>客户<strong>{{ detail?.header?.customer_name || '—' }}</strong></span><span>产品名称<strong>{{ detail?.header?.product_name || '—' }}</strong></span><span>款号<strong>{{ detail?.header?.style_no || detail?.header?.product_code || '—' }}</strong></span><span>状态<strong>{{ statusText[detail?.header?.status] || detail?.header?.status }}{{ detail?.header?.custody ? '·代管' : '' }}</strong></span><span>项目<strong>{{ detail?.header?.project_code || '—' }}</strong></span><span>仓库<strong>{{ detail?.header?.warehouse_name }}</strong></span><span>供应商<strong>{{ detail?.header?.supplier_name || '—' }}</strong></span><span>款式<strong>{{ detail?.header?.style_name || '—' }}</strong></span></div>
+    <div class="table-wrap" style="max-height:56vh"><table><thead><tr><th>物料</th><th>物料类型</th><th>规格</th><th>单位</th><th>颜色/色号</th><th>缸号</th><th>来料</th><th>不合格</th><th>合格</th><th>让步</th><th>待检</th><th>实收</th><th>单价</th><th>金额</th><th>IQC</th><th>检验人</th><th>操作</th></tr></thead><tbody><tr v-for="line in detail?.lines || []" :key="line.id"><td>{{ line.material_name || line.material_id }}</td><td>{{ materialTypeName(line.material_type) }}</td><td>{{ line.specification || '—' }}</td><td>{{ line.unit || '—' }}</td><td>{{ line.color_no }}/{{ line.bed_no }}</td><td>{{ line.batch_no || '—' }}</td><td>{{ fmtQty(line.received_qty) }}</td><td>{{ fmtQty(line.reject_qty) }}</td><td>{{ fmtQty(line.pass_qty) }}</td><td>{{ fmtQty(line.concession_qty) }}</td><td>{{ fmtQty(line.pending_qty) }}</td><td>{{ fmtQty(line.accepted_qty) }}</td><td>{{ fmtMoney(line.unit_price) }}</td><td>{{ fmtMoney(line.amount) }}</td><td>{{ iqcText[line.iqc_result] || '未检' }}</td><td>{{ line.inspector_name || '—' }}</td><td><button v-if="canWrite && detail?.header?.status !== 'reversed'" class="button link" @click="openIQC(line)">IQC</button></td></tr></tbody></table></div>
     <template #footer><button class="button secondary" @click="modal = ''">关闭</button><button v-if="canWrite && detail?.header?.status === 'draft'" class="button" :disabled="saving" @click="submitReceipt">提交入库</button><button v-if="canWrite && detail?.header?.status === 'submitted'" class="button danger" :disabled="saving" @click="reverseReceipt">冲销</button></template>
   </ModalDialog>
 
@@ -832,4 +837,9 @@ onMounted(() => { load(); loadColumnPrefs() })
 .type-material-table td input { width: 100%; }
 .draft-row { background: #fffbeb; }
 .type-material-pager { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex: none; color: #41537e; font-size: 13px; }
+/* 实收"全收"图标：点击实收=来料数量 */
+.accept-cell { position: relative; }
+.accept-cell .cell-input { width: 100%; padding-right: 24px; }
+.accept-all { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); border: 0; background: none; color: #2563eb; cursor: pointer; font-size: 14px; line-height: 1; padding: 3px 5px; border-radius: 6px; }
+.accept-all:hover { background: #eff6ff; }
 </style>

@@ -3,6 +3,7 @@ package production
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"clothp/internal/auth"
 	"clothp/internal/httpapi"
@@ -43,6 +44,87 @@ type workflowBadgeEdge struct {
 func registerWorkflowBadges(api *httpapi.API) {
 	api.Handle("GET /api/v1/workflow-badges", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return listWorkflowBadges(api, w, r, p)
+	})
+	/* 流程流转后的下一节点待办人员：按触发事件（如 work_report.created）找到当前步骤，
+	 * 沿流转边得到下一节点（可能多个），逐节点解析待办人员（权限码或角色编码任一命中），
+	 * 按节点分组返回，供提交成功后展示"下一节点待办：审核报工（张三、李四）"。 */
+	api.Handle("GET /api/v1/workflow-next-steps", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		trigger := strings.TrimSpace(r.URL.Query().Get("trigger_event"))
+		if trigger == "" {
+			return httpapi.Error(400, "VALIDATION_ERROR", "trigger_event 必填")
+		}
+		now := platform.Now()
+		fromRows, err := api.DB.Query(r.Context(), `SELECT s.id FROM workflow_badge_step s
+			JOIN workflow_badge_flow f ON f.tenant_id=s.tenant_id AND f.id=s.flow_id
+			WHERE s.tenant_id=$1 AND f.status='active' AND s.enabled=TRUE AND s.trigger_event=$2`, p.TenantID, trigger)
+		if err != nil {
+			return err
+		}
+		fromIDs := []string{}
+		for fromRows.Next() {
+			var id string
+			if err := fromRows.Scan(&id); err != nil {
+				fromRows.Close()
+				return err
+			}
+			fromIDs = append(fromIDs, id)
+		}
+		fromRows.Close()
+		if len(fromIDs) == 0 {
+			return httpapi.JSON(w, http.StatusOK, map[string]any{"items": []map[string]any{}})
+		}
+		stepRows, err := api.DB.Query(r.Context(), `SELECT DISTINCT st.id,st.name,st.menu_path,st.permission_code,st.recipient_role_codes::text
+			FROM workflow_badge_edge e
+			JOIN workflow_badge_step st ON st.tenant_id=e.tenant_id AND st.id=e.to_step_id
+			JOIN workflow_badge_flow f ON f.tenant_id=st.tenant_id AND f.id=st.flow_id
+			WHERE e.tenant_id=$1 AND e.from_step_id = ANY($2::text[]) AND st.enabled=TRUE AND f.status='active'
+			ORDER BY st.sort_no,st.step_code`, p.TenantID, fromIDs)
+		if err != nil {
+			return err
+		}
+		type nextStep struct {
+			id, name, menuPath, permission string
+			roles                        []string
+		}
+		steps := []nextStep{}
+		for stepRows.Next() {
+			var s nextStep
+			var rolesRaw string
+			if err := stepRows.Scan(&s.id, &s.name, &s.menuPath, &s.permission, &rolesRaw); err != nil {
+				stepRows.Close()
+				return err
+			}
+			_ = json.Unmarshal([]byte(rolesRaw), &s.roles)
+			steps = append(steps, s)
+		}
+		stepRows.Close()
+		items := []map[string]any{}
+		for _, s := range steps {
+			personRows, err := api.DB.Query(r.Context(), `SELECT DISTINCT COALESCE(e.name,u.login_name) AS display
+				FROM user_account u
+				JOIN user_role ur ON ur.tenant_id=u.tenant_id AND ur.user_id=u.id AND ur.valid_from<=$2 AND (ur.valid_to IS NULL OR ur.valid_to>$2)
+				JOIN role r ON r.tenant_id=ur.tenant_id AND r.id=ur.role_id
+				LEFT JOIN role_permission rp ON rp.tenant_id=r.tenant_id AND rp.role_id=r.id
+				LEFT JOIN permission pm ON pm.tenant_id=rp.tenant_id AND pm.id=rp.permission_id AND pm.code=$3
+				LEFT JOIN employee e ON e.tenant_id=u.tenant_id AND e.id=u.employee_id
+				WHERE u.tenant_id=$1 AND u.status='active' AND ($3='' OR pm.id IS NOT NULL OR r.code = ANY($4::text[]))
+				ORDER BY display LIMIT 20`, p.TenantID, now, s.permission, s.roles)
+			if err != nil {
+				return err
+			}
+			persons := []string{}
+			for personRows.Next() {
+				var name string
+				if err := personRows.Scan(&name); err != nil {
+					personRows.Close()
+					return err
+				}
+				persons = append(persons, name)
+			}
+			personRows.Close()
+			items = append(items, map[string]any{"step_id": s.id, "name": s.name, "menu_path": s.menuPath, "persons": persons, "person_count": len(persons)})
+		}
+		return httpapi.JSON(w, http.StatusOK, map[string]any{"items": items})
 	})
 	api.Handle("GET /api/v1/workflow-badge-config", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return getWorkflowBadgeConfig(api, w, r, p)

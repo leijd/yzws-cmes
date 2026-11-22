@@ -125,10 +125,10 @@ h3 { margin: 0 0 14px; font-size: 15px; }
 .btn-primary { padding: 7px 14px; border: 0; border-radius: 7px; background: linear-gradient(135deg,#2F6BFF,#5B8BFF); color: #fff; font-size: 13px; cursor: pointer; }
 .btn-primary:disabled { opacity: .55; }
 .btn-outline { padding: 6px 12px; border: 1px solid #DDE3EE; border-radius: 7px; background: #fff; font-size: 12px; cursor: pointer; }
-.btn-mini { padding: 3px 8px; margin-right: 4px; border: 1px solid #E5E8EF; border-radius: 6px; background: #fff; font-size: 11px; cursor: pointer; }
+.btn-mini { padding: 3px 8px; margin-right: 4px; border: 1px solid #E5E8EF; border-radius: 6px; background: #fff; font-size: 12px; cursor: pointer; }
 .alert-error { color: #DC2626; background: #FEF2F2; border: 1px solid #FECACA; padding: 8px 12px; border-radius: 7px; font-size: 12px; }
 .alert-ok { color: #16A34A; background: #F0FDF4; border: 1px solid #BBF7D0; padding: 8px 12px; border-radius: 7px; font-size: 12px; }
-.status { padding: 2px 8px; border-radius: 9px; font-size: 11px; background: #F1F3F7; }
+.status { padding: 2px 8px; border-radius: 9px; font-size: 12px; background: #F1F3F7; }
 .status.standard { background: #DCFCE7; color: #16A34A; }
 .status.pending_confirm { background: #FEF3C7; color: #B45309; }
 .empty { text-align: center; color: #8A9099; padding: 20px; }
@@ -139,5 +139,5 @@ h3 { margin: 0 0 14px; font-size: 15px; }
 .form-grid .full { grid-column: 1 / -1; }
 .form-grid input, .form-grid select { padding: 7px 9px; border: 1px solid #DDE3EE; border-radius: 7px; font-size: 13px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-.json { background: #F5F7FA; padding: 12px; border-radius: 8px; font-size: 11px; max-height: 50vh; overflow: auto; }
+.json { background: #F5F7FA; padding: 12px; border-radius: 8px; font-size: 12px; max-height: 50vh; overflow: auto; }
 </style>

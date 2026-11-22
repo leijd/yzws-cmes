@@ -336,6 +336,74 @@ func registerCuttingSheets(api *httpapi.API) {
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"saved": true, "version": in.Version + 1})
 	})
 
+	/* 4b. 删除裁床单：未发布且未分配工单才可删除；级联清理床次行/明细/草稿 */
+	api.Handle("DELETE /api/v1/cutting-sheets/{id}", "cutting:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		sheetID := r.PathValue("id")
+		tx, err := api.DB.Begin(r.Context())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(r.Context())
+		var status string
+		if err := tx.QueryRow(r.Context(), "SELECT status FROM cutting_sheet WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, sheetID).Scan(&status); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "裁床单不存在")
+			}
+			return err
+		}
+		if status == "published" {
+			return httpapi.Error(http.StatusConflict, "INVALID_STATE", "已发布的裁床单不能删除")
+		}
+		var blocked int
+		if err := tx.QueryRow(r.Context(), `SELECT COUNT(*) FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2 AND status IN ('published','locked')`, p.TenantID, sheetID).Scan(&blocked); err != nil {
+			return err
+		}
+		if blocked > 0 {
+			return httpapi.Error(http.StatusConflict, "CUTTING_BUNDLE_LOCKED", "存在已发布或已锁定的床次，不能删除")
+		}
+		if err := tx.QueryRow(r.Context(), "SELECT COUNT(*) FROM work_order_cutting_sheet WHERE tenant_id=$1 AND cutting_sheet_id=$2", p.TenantID, sheetID).Scan(&blocked); err != nil {
+			return err
+		}
+		if blocked > 0 {
+			return httpapi.Error(http.StatusConflict, "CUTTING_BUNDLE_LOCKED", "裁床单已分配到生产工单，不能删除")
+		}
+		/* 流程待办下一步业务数据检查：本单扎号明细产生的菲票/扎号，只要已有下游
+		 * 业务记录（报工/工序巡检/总检/成品入库/返工），即说明已流转到下一步节点，禁止删除 */
+		downstreamTables := []string{"work_report", "process_inspection", "final_inspection", "finished_receipt", "rework_order"}
+		for _, table := range downstreamTables {
+			var used int
+			if err := tx.QueryRow(r.Context(), fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE tenant_id=$1 AND bundle_id IN (
+				SELECT tk.bundle_id FROM ticket tk
+				JOIN cutting_bundle_detail d ON d.tenant_id=tk.tenant_id AND d.ticket_id=tk.id
+				JOIN cutting_bed b ON b.tenant_id=d.tenant_id AND d.bed_id=b.id
+				WHERE b.tenant_id=$1 AND b.sheet_id=$2)`, table), p.TenantID, sheetID).Scan(&used); err != nil {
+				return err
+			}
+			if used > 0 {
+				return httpapi.Error(http.StatusConflict, "CUTTING_DOWNSTREAM_DATA", "流程下游已存在相关业务数据（报工/质检/入库等），不能删除")
+			}
+		}
+		if _, err := tx.Exec(r.Context(), `DELETE FROM cutting_bed_draft WHERE tenant_id=$1 AND bed_id IN (SELECT id FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2)`, p.TenantID, sheetID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), `DELETE FROM cutting_bundle_detail WHERE tenant_id=$1 AND bed_id IN (SELECT id FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2)`, p.TenantID, sheetID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), "DELETE FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2", p.TenantID, sheetID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), "DELETE FROM cutting_sheet WHERE tenant_id=$1 AND id=$2", p.TenantID, sheetID); err != nil {
+			return err
+		}
+		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "delete_cutting_sheet", "cutting_sheet", sheetID, map[string]any{"status": status}, nil, ""); err != nil {
+			return err
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return err
+		}
+		return httpapi.JSON(w, http.StatusOK, map[string]any{"deleted": true, "id": sheetID})
+	})
+
 	/* 5. 按上级行生成下级扎号明细草稿（可重复生成、覆盖草稿） */
 	api.Handle("POST /api/v1/cutting-sheets/{id}/details/generate", "cutting:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var in struct {
@@ -366,25 +434,37 @@ func registerCuttingSheets(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT id,COALESCE(work_order_no,''),COALESCE(style_no,''),color,bed_no,size,bundle_no,
-			piece_qty,parts::text,sort_no,locked,COALESCE(ticket_id,'') FROM cutting_bundle_detail
-			WHERE tenant_id=$1 AND bed_id=$2 ORDER BY sort_no,id`, p.TenantID, bedID)
+		rows, err := api.DB.Query(r.Context(), `SELECT d.id,COALESCE(d.work_order_no,''),COALESCE(d.style_no,''),d.color,d.bed_no,d.size,d.bundle_no,
+			d.piece_qty,d.parts::text,d.sort_no,d.locked,COALESCE(d.ticket_id,''),
+			COALESCE(tk.public_code,''),COALESCE(tk.bundle_id,''),
+			COALESCE((SELECT jsonb_agg(jsonb_build_object('id',bp.id,'part_code',bp.part_code,'part_name',bp.part_name,
+				'ticket_id',t2.id,'public_code',t2.public_code,'qty',bp.qty) ORDER BY bp.sort_no)
+				FROM bundle_part bp JOIN ticket t2 ON t2.tenant_id=bp.tenant_id AND t2.bundle_part_id=bp.id
+				WHERE bp.tenant_id=d.tenant_id AND bp.bundle_id=tk.bundle_id),'[]'::jsonb)::text
+			FROM cutting_bundle_detail d
+			LEFT JOIN ticket tk ON tk.tenant_id=d.tenant_id AND tk.id=d.ticket_id
+			WHERE d.tenant_id=$1 AND d.bed_id=$2 ORDER BY d.sort_no,d.id`, p.TenantID, bedID)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		items := []map[string]any{}
 		for rows.Next() {
-			var id, wo, style, color, bedNo, size, bundleNo, parts, ticketID string
+			var id, wo, style, color, bedNo, size, bundleNo, parts, ticketID, ticketCode, bundleID, ticketPartsRaw string
 			var qty int64
 			var sortNo int
 			var locked bool
-			if err := rows.Scan(&id, &wo, &style, &color, &bedNo, &size, &bundleNo, &qty, &parts, &sortNo, &locked, &ticketID); err != nil {
+			if err := rows.Scan(&id, &wo, &style, &color, &bedNo, &size, &bundleNo, &qty, &parts, &sortNo, &locked, &ticketID, &ticketCode, &bundleID, &ticketPartsRaw); err != nil {
 				return err
+			}
+			var ticketParts []map[string]any
+			if err := json.Unmarshal([]byte(ticketPartsRaw), &ticketParts); err != nil {
+				ticketParts = []map[string]any{}
 			}
 			items = append(items, map[string]any{"id": id, "work_order_no": wo, "style_no": style, "color": color, "bed_no": bedNo,
 				"size": size, "bundle_no": bundleNo, "piece_qty": qty, "parts": parseParts(parts),
-				"sort_no": sortNo, "locked": locked, "ticket_id": ticketID})
+				"sort_no": sortNo, "locked": locked, "ticket_id": ticketID, "ticket_public_code": ticketCode,
+				"bundle_id": bundleID, "ticket_parts": ticketParts})
 		}
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"rows": items, "draft": false, "bed": bed})
 	})

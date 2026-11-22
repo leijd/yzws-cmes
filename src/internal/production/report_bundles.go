@@ -165,6 +165,22 @@ func createReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 			appErr.Details = map[string]any{"bundle_no": bundleNo, "bundle_qty": bundleQty, "reported": bundleUsed, "remaining": bundleQty - bundleUsed, "requested": total}
 			return appErr
 		}
+		/* 部位级上限：同一部位在本扎的累计报工（含本次，合格+次品）不得超过本扎件数 */
+		if in.BundlePartID != "" {
+			var partUsed int64
+			if err := tx.QueryRow(r.Context(), `SELECT COALESCE(SUM(good_qty+defect_qty),0)::bigint FROM work_report wr
+				WHERE wr.tenant_id=$1 AND wr.task_id=$2 AND wr.bundle_id=$3 AND COALESCE(wr.bundle_part_id,'')=$4
+				AND wr.report_kind<>'reversal' AND wr.review_status IN ('pending','approved')
+				AND NOT EXISTS (SELECT 1 FROM work_report rv WHERE rv.tenant_id=wr.tenant_id AND rv.original_report_id=wr.id AND rv.report_kind='reversal')`,
+				p.TenantID, in.TaskID, in.BundleID, in.BundlePartID).Scan(&partUsed); err != nil {
+				return err
+			}
+			if partUsed+total > bundleQty {
+				appErr := httpapi.Error(400, "QUANTITY_EXCEEDED", "该部位在本扎的累计报工（含本次）超过本扎件数")
+				appErr.Details = map[string]any{"bundle_no": bundleNo, "bundle_qty": bundleQty, "part_reported": partUsed, "requested": total}
+				return appErr
+			}
+		}
 
 		sequenceRequired, err := boolFeatureSetting(r.Context(), tx, p.TenantID, "report", "bundle_sequence_required", false)
 		if err != nil {

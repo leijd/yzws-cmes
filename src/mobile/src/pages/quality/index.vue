@@ -1,5 +1,5 @@
 <template>
-  <BrandNavBar title="质检与库存" />
+  <BrandNavBar :title="pageTitle" />
   <view class="page">
     <view class="chips">
       <view v-for="t in tabs" :key="t.value" class="chip" :class="{ on: tab === t.value }" @click="switchTab(t.value)">{{ t.label }}</view>
@@ -8,11 +8,11 @@
     <!-- 尾检 -->
     <template v-if="tab === 'final'">
       <view class="row between" style="margin-bottom: 16rpx">
-        <text class="section-title" style="margin: 0">尾检记录</text>
-        <button class="btn btn-solid btn-sm" @click="finalSheet = true">＋ 新建尾检</button>
+        <text class="section-title" style="margin: 0">总检记录</text>
+        <button class="btn btn-solid btn-sm" @click="finalSheet = true">＋ 新建总检</button>
       </view>
       <view v-if="loading && !finalItems.length" class="empty">加载中…</view>
-      <view v-else-if="!finalItems.length" class="empty">暂无尾检记录</view>
+      <view v-else-if="!finalItems.length" class="empty">暂无总检记录</view>
       <view v-for="f in finalItems" :key="f.id" class="card">
         <view class="row between">
           <view class="col grow">
@@ -151,10 +151,10 @@
       </view>
     </template>
 
-    <!-- 新建尾检弹层 -->
+    <!-- 新建总检弹层 -->
     <view v-if="finalSheet" class="sheet-mask" @click="finalSheet = false">
       <view class="sheet" @click.stop>
-        <view class="title" style="margin-bottom: 24rpx">新建尾检</view>
+        <view class="title" style="margin-bottom: 24rpx">新建总检</view>
         <view class="field">
           <text class="field-label required">尾检单号</text>
           <input class="input" v-model.trim="finalForm.inspection_no" placeholder="如 FI-0001" />
@@ -256,7 +256,7 @@
           <view class="field">
             <text class="field-label required">扎（选已确认尾检）</text>
             <picker :range="inspectionLabels" :value="line.inspectionIndex" @change="line.inspectionIndex = $event.detail.value">
-              <view class="picker-box">{{ inspectionLabels[line.inspectionIndex] || "选择尾检记录" }}</view>
+              <view class="picker-box">{{ inspectionLabels[line.inspectionIndex] || "选择总检记录" }}</view>
             </picker>
           </view>
           <view class="field">
@@ -354,7 +354,7 @@ interface InventoryItem {
 interface WorkOrderOption { id: string; work_order_code: string }
 
 const tabs = [
-  { label: "尾检", value: "final" },
+  { label: "总检", value: "final" },
   { label: "成品入库", value: "receipts" },
   { label: "出货", value: "shipments" },
   { label: "退货记录", value: "returns" },
@@ -362,6 +362,7 @@ const tabs = [
   { label: "库存汇总", value: "inventory" },
 ];
 const tab = ref("final");
+const pageTitle = computed(() => tab.value === "final" ? "总检" : tab.value === "receipts" ? "成品入库" : tab.value === "shipments" ? "发货" : "质检与库存");
 const loading = ref(false);
 const saving = ref(false);
 
@@ -487,6 +488,15 @@ async function load() {
 function filterBundles() { /* 触发 computed 重新计算 */ }
 
 async function confirmFinal(f: FinalItem) {
+  /* 流转到下一步（尾检生效，可进入入库/返工）：弹窗确认 */
+  const ok = await new Promise<boolean>((resolve) => {
+    uni.showModal({
+      title: "确认尾检",
+      content: `确认尾检 ${f.inspection_no}？\n检 ${f.inspected_qty} · 合格 ${f.passed_qty} · 返工 ${f.rework_qty} · 报废 ${f.scrapped_qty}；确认后生效。`,
+      success: (r) => resolve(!!r.confirm),
+    });
+  });
+  if (!ok) return;
   try {
     await request(`/final-inspections/${f.id}/confirm`, { method: "POST", data: { version: f.version } });
     uni.showToast({ title: "已确认", icon: "none" });
@@ -572,7 +582,9 @@ async function saveFinal() {
   }
 }
 
-onLoad(() => {
+onLoad((query) => {
+  const q = (query || {}) as Record<string, string>;
+  if (["final", "receipts", "shipments"].includes(q.tab || "")) tab.value = q.tab || "final";
   load();
   Promise.all([
     request<{ items: WorkOrderOption[] }>("/work-orders", { silent: true }).then((r) => (workOrders.value = r.items || [])),
@@ -657,7 +669,7 @@ async function saveReceipt() {
     return { bundle_id: inspection?.bundle_id || "", inspection_id: inspection?.id || "", qty: Number(l.qty) };
   });
   for (const [i, l] of lines.entries()) {
-    if (!l.bundle_id || !l.inspection_id) { formError.value = `第 ${i + 1} 行请选择尾检记录`; return; }
+    if (!l.bundle_id || !l.inspection_id) { formError.value = `第 ${i + 1} 行请选择总检记录`; return; }
     if (!l.qty || l.qty <= 0) { formError.value = `第 ${i + 1} 行入库数量必须大于 0`; return; }
   }
   saving.value = true;

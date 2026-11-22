@@ -153,7 +153,7 @@ onMounted(() => { void load() })
 .tabs{display:flex;gap:8px;margin:14px 0}
 .tabs button{border:1px solid var(--border);background:#fff;border-radius:8px;padding:6px 14px;cursor:pointer}
 .tabs button.active{border-color:#155eef;background:#eff4ff;color:#155eef}
-.tab-badge{display:inline-block;margin-left:4px;background:#e5484d;color:#fff;border-radius:10px;padding:0 6px;font-size:11px}
+.tab-badge{display:inline-block;margin-left:4px;background:#e5484d;color:#fff;border-radius:10px;padding:0 6px;font-size: 12px}
 .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .form-grid .full{grid-column:1/-1}
 </style>

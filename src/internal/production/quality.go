@@ -11,19 +11,27 @@ import (
 
 func registerQuality(api *httpapi.API) {
 	api.Handle("GET /api/v1/bundles", "work_order:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,work_order_id,bundle_no,COALESCE(bed_no,''),color,size,current_qty,status FROM bundle WHERE tenant_id=$1 ORDER BY work_order_id,bundle_no::integer`, p.TenantID)
+		rows, err := api.DB.Query(r.Context(), `SELECT b.id,b.work_order_id,b.bundle_no,COALESCE(b.bed_no,''),COALESCE(b.color,''),COALESCE(b.size,''),b.current_qty,b.status,
+			COALESCE(co.cutting_no,''),COALESCE(pr.product_code,''),COALESCE(pr.name,''),COALESCE(pr.spec,''),
+			(SELECT string_agg(COALESCE(bp.part_name,bp.part_code), '、' ORDER BY bp.sort_no,bp.id) FROM bundle_part bp WHERE bp.tenant_id=b.tenant_id AND bp.bundle_id=b.id AND bp.status='active')
+			FROM bundle b
+			JOIN work_order wo ON wo.tenant_id=b.tenant_id AND wo.id=b.work_order_id
+			LEFT JOIN product pr ON pr.tenant_id=wo.tenant_id AND pr.id=wo.product_id
+			LEFT JOIN cutting_detail cd ON cd.tenant_id=b.tenant_id AND cd.id=b.cutting_detail_id
+			LEFT JOIN cutting_order co ON co.tenant_id=cd.tenant_id AND co.id=cd.cutting_order_id
+			WHERE b.tenant_id=$1 ORDER BY b.work_order_id,b.bundle_no::integer`, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		items := []map[string]any{}
 		for rows.Next() {
-			var id, order, no, bed, color, size, status string
+			var id, order, no, bed, color, size, status, cuttingNo, productCode, productName, spec, partText string
 			var qty int64
-			if err := rows.Scan(&id, &order, &no, &bed, &color, &size, &qty, &status); err != nil {
+			if err := rows.Scan(&id, &order, &no, &bed, &color, &size, &qty, &status, &cuttingNo, &productCode, &productName, &spec, &partText); err != nil {
 				return err
 			}
-			items = append(items, map[string]any{"id": id, "work_order_id": order, "bundle_no": no, "bed_no": bed, "color": color, "size": size, "current_qty": qty, "status": status})
+			items = append(items, map[string]any{"id": id, "work_order_id": order, "bundle_no": no, "bed_no": bed, "color": color, "size": size, "current_qty": qty, "status": status, "cutting_no": cuttingNo, "product_code": productCode, "product_name": productName, "spec": spec, "part_text": partText})
 		}
 		return httpapi.JSON(w, 200, map[string]any{"items": items})
 	})

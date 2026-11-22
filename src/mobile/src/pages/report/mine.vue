@@ -30,9 +30,25 @@
         <text class="label">工单</text>
         <text class="value">{{ item.work_order_code }}</text>
       </view>
+      <view v-if="item.cutting_no" class="row">
+        <text class="label">裁床单</text>
+        <text class="value">{{ item.cutting_no }}</text>
+      </view>
       <view v-if="item.bundle_no" class="row">
         <text class="label">扎号</text>
         <text class="value">{{ item.bundle_no }}</text>
+      </view>
+      <view v-if="item.product_code || item.product_name" class="row">
+        <text class="label">产品</text>
+        <text class="value">{{ item.product_code || "—" }} · {{ item.product_name || "—" }}</text>
+      </view>
+      <view v-if="item.spec || item.color || item.size" class="row">
+        <text class="label">规格颜色</text>
+        <text class="value">{{ [item.spec, item.color, item.size].filter(Boolean).join(" / ") }}</text>
+      </view>
+      <view v-if="item.part_name || item.part_code" class="row">
+        <text class="label">部位</text>
+        <text class="value">{{ item.part_name || item.part_code }}</text>
       </view>
       <view class="row">
         <text class="label">数量</text>
@@ -44,9 +60,13 @@
         <text class="label">时间</text>
         <text class="value">{{ formatDateTime(item.occurred_at) }}</text>
       </view>
+      <view class="row">
+        <text class="label">工价</text>
+        <text class="value">{{ fixed2(item.unit_price) }}</text>
+      </view>
       <view v-if="item.piecework_amount" class="row">
         <text class="label">计件金额</text>
-        <text class="value amount">¥ {{ item.piecework_amount }}</text>
+        <text class="value amount">¥ {{ fixed2(item.piecework_amount) }}</text>
       </view>
       <view v-if="item.review_status === 'pending'" class="actions">
         <button class="btn btn-outline btn-sm" @click="withdraw(item)">撤销</button>
@@ -66,7 +86,16 @@ interface ReportItem {
   id: string;
   process_name: string;
   work_order_code?: string;
+  cutting_no?: string;
   bundle_no?: string;
+  product_code?: string;
+  product_name?: string;
+  spec?: string;
+  color?: string;
+  size?: string;
+  part_code?: string;
+  part_name?: string;
+  unit_price?: string | number;
   good_qty: number;
   defect_qty: number;
   review_status: string;
@@ -89,12 +118,16 @@ const filteredItems = computed(() => {
   const value = keyword.value.trim().toLowerCase();
   if (!value) return items.value;
   return items.value.filter((item) =>
-    [item.id, item.process_name, item.work_order_code, item.bundle_no].some((field) =>
+    [item.id, item.process_name, item.work_order_code, item.cutting_no, item.bundle_no, item.product_code, item.product_name, item.part_name].some((field) =>
       String(field || "").toLowerCase().includes(value)
     )
   );
 });
 const loading = ref(false);
+function fixed2(value: unknown) {
+  const n = Number(value || 0);
+  return Number.isFinite(n) ? n.toFixed(2) : "0.00";
+}
 
 async function load() {
   if (!auth.user?.employee_id) {

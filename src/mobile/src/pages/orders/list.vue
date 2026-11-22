@@ -1,8 +1,8 @@
 <template>
-  <BrandNavBar title="项目与工单" />
+  <BrandNavBar title="产品订单管理" />
   <view class="page">
     <view class="row between" style="margin-bottom: 20rpx">
-      <view class="title">项目与工单</view>
+      <view class="title">产品订单管理</view>
       <button class="btn btn-solid btn-sm" @click="tab === 'projects' ? openProjectCreate() : openWorkOrderCreate()">
         ＋ 新建{{ tab === "projects" ? "项目" : "工单" }}
       </button>

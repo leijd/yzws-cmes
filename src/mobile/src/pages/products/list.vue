@@ -1,8 +1,8 @@
 <template>
-  <BrandNavBar title="产品与工序" />
+  <BrandNavBar title="产品工序" />
   <view class="page">
     <view class="row between" style="margin-bottom: 20rpx">
-      <view class="title">产品与工序</view>
+      <view class="title">产品工序</view>
       <button class="btn btn-solid btn-sm" @click="openCreate">＋ 新建产品</button>
     </view>
     <view class="search-bar">

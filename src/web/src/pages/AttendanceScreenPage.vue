@@ -13,6 +13,8 @@ const remainSec = ref(0)
 const error = ref('')
 const refreshing = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
+let autoTimer: ReturnType<typeof setInterval> | undefined
+let recentTimer: ReturnType<typeof setInterval> | undefined
 
 async function refresh() {
   if (!point.value.trim()) { error.value = '请先填写考勤点'; return }
@@ -44,9 +46,12 @@ onMounted(() => {
     if (expiresAt.value && remainSec.value === 0) { qrDataUrl.value = ''; ticket.value = '' }
   }, 500)
   void loadRecent()
-  setInterval(() => void loadRecent(), 10000)
+  recentTimer = setInterval(() => void loadRecent(), 10000)
+  /* 每 10 秒自动刷新二维码（防过期/防截图复用），也可点按钮手动刷新 */
+  if (point.value.trim()) void refresh()
+  autoTimer = setInterval(() => { if (point.value.trim()) void refresh() }, 10000)
 })
-onBeforeUnmount(() => { if (timer) clearInterval(timer) })
+onBeforeUnmount(() => { if (timer) clearInterval(timer); if (autoTimer) clearInterval(autoTimer); if (recentTimer) clearInterval(recentTimer) })
 </script>
 
 <template>

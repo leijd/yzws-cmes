@@ -32,8 +32,8 @@ const marker = computed(() => props.outsource || props.party === '外协' || pro
 .scene-tags { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .scene-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 12px; line-height: 18px;
   color: var(--scene-color); background: color-mix(in srgb, var(--scene-color) 10%, #fff); border: 1px solid color-mix(in srgb, var(--scene-color) 32%, #fff); white-space: nowrap; }
-.scene-badge b { font-weight: 700; font-size: 11px; width: 16px; height: 16px; line-height: 16px; text-align: center; border-radius: 50%; color: #fff; background: var(--scene-color); }
+.scene-badge b { font-weight: 700; font-size: 12px; width: 16px; height: 16px; line-height: 16px; text-align: center; border-radius: 50%; color: #fff; background: var(--scene-color); }
 .scene-sub { color: #4E5562; border-left: 1px solid color-mix(in srgb, var(--scene-color) 25%, #fff); padding-left: 6px; }
-.outsource-tag { padding: 2px 7px; border-radius: 999px; font-size: 11px; line-height: 18px; color: #B45309; background: #FEF3C7; border: 1px solid #FCD34D; white-space: nowrap; }
+.outsource-tag { padding: 2px 7px; border-radius: 999px; font-size: 12px; line-height: 18px; color: #B45309; background: #FEF3C7; border: 1px solid #FCD34D; white-space: nowrap; }
 .compact .scene-badge { padding: 1px 5px; }
 </style>

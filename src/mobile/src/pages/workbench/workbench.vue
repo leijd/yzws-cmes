@@ -27,6 +27,7 @@
         >
           <text class="cell-icon">{{ item.icon }}</text>
           <text class="cell-name">{{ item.name }}</text>
+          <text v-if="item.badgePath && (navBadges[item.badgePath] || 0) > 0" class="cell-badge">{{ navBadges[item.badgePath] > 99 ? '99+' : navBadges[item.badgePath] }}</text>
         </view>
       </view>
     </template>
@@ -50,6 +51,15 @@ const displayName = computed(
 /* 品牌（logo + 厂名）已由统一标题栏组件 BrandNavBar 渲染，
  * 这里只保留欢迎语中的厂名。 */
 const tenantName = ref("");
+const navBadges = ref<Record<string, number>>({});
+async function loadBadges() {
+  try {
+    const res = await request<{ badges: Record<string, number> }>("/workflow-badges", { silent: true });
+    navBadges.value = res.badges || {};
+  } catch {
+    navBadges.value = {};
+  }
+}
 async function loadBranding() {
   try {
     const res = await request<{ tenant_name?: string; name?: string }>("/tenant/branding", { silent: true });
@@ -116,6 +126,8 @@ interface Entry {
   perm?: string;
   /** 满足任一权限即可见 */
   permAny?: string[];
+  /** 对应网页端菜单 path，用于 workflow-badges 角标 */
+  badgePath?: string;
 }
 
 interface Group {
@@ -138,16 +150,23 @@ const groups: Group[] = [
   {
     name: "生产管理",
     entries: [
-      { icon: "📦", name: "项目与工单", url: "/pages/orders/list", perm: "work_order:read" },
-      { icon: "✅", name: "任务与派工", url: "/pages/tasks/list", perm: "task:read" },
-      { icon: "☑️", name: "报工审批", url: "/pages/report/review", perm: "review:approve" },
-      { icon: "▣", name: "质检与库存", url: "/pages/quality/index", perm: "work_order:read" },
-      { icon: "🔍", name: "过程巡检", url: "/pages/quality/process-inspections", perm: "work_order:read" },
-      { icon: "🖨️", name: "菲票打印", url: "/pages/print/center", perm: "print:read" },
-      { icon: "🏷️", name: "扎标签", url: "/pages/print/labels", perm: "work_order:read" },
-      { icon: "📥", name: "物料入库", url: "/pages/materials/receipts", perm: "inventory:read" },
-      { icon: "📦", name: "物料管理", url: "/pages/masterdata/list?type=materials", perm: "warehouse:read" },
-      { icon: "🔁", name: "返工复检", url: "/pages/rework/list", perm: "work_order:read" },
+      { icon: "📦", name: "产品订单管理", url: "/pages/orders/list", perm: "work_order:read", badgePath: "/orders/C03" },
+      { icon: "📥", name: "物料入库", url: "/pages/materials/receipts", perm: "inventory:read", badgePath: "/materials/receipts" },
+      { icon: "✂️", name: "裁床", url: "/pages/cutting/list", perm: "cutting:read", badgePath: "/cutting/sheets" },
+      { icon: "🧩", name: "产品工序", url: "/pages/products/list", perm: "product:read", badgePath: "/products/B01" },
+      { icon: "✅", name: "生产工单管理", url: "/pages/tasks/list", perm: "task:read", badgePath: "/tasks/D01" },
+      { icon: "📤", name: "物料出库", url: "/pages/materials/issues", permAny: ["inventory:issue", "inventory:issue_confirm"], badgePath: "/materials/outbound" },
+      { icon: "📝", name: "报工", url: "/pages/report/scan", permAny: ["report:create", "report:read"], badgePath: "/reports/D06?tab=report" },
+      { icon: "☑️", name: "审核报工", url: "/pages/report/review", perm: "report:read", badgePath: "/reports/D06?tab=review" },
+      { icon: "🔍", name: "线检", url: "/pages/quality/process-inspections", perm: "work_order:read", badgePath: "/quality/process-inspections" },
+      { icon: "🧪", name: "总检", url: "/pages/quality/index?tab=final", perm: "work_order:read", badgePath: "/quality/E01" },
+      { icon: "🗃️", name: "成品入库", url: "/pages/quality/index?tab=receipts", perm: "work_order:read", badgePath: "/finished-receipts" },
+      { icon: "🚚", name: "发货", url: "/pages/quality/index?tab=shipments", perm: "shipment:read", badgePath: "/shipments/E04" },
+      { icon: "🔁", name: "返工复检", url: "/pages/rework/list", perm: "work_order:read", badgePath: "/rework/E03" },
+      { icon: "⏰", name: "考勤打卡", url: "/pages/attendance/index", perm: "attendance:record" },
+      { icon: "🖥️", name: "考勤屏", url: "/pages/attendance/screen", perm: "attendance:screen" },
+      { icon: "📷", name: "巡厂与证据", url: "/pages/evidence/index", perm: "evidence:seal" },
+      { icon: "🤝", name: "外协管理", url: "/pages/outsource/list", perm: "outsource:read", badgePath: "/outsource/orders" },
     ],
   },
   {
@@ -208,6 +227,7 @@ onMounted(() => {
     if (!Object.keys(auth.permissions).length) auth.fetchPermissions();
     loadKpis();
     loadBranding();
+    loadBadges();
   }
 });
 
@@ -215,6 +235,7 @@ onShow(() => {
   if (auth.hasSession && !Object.keys(auth.permissions).length) {
     auth.fetchPermissions();
   }
+  if (auth.hasSession) loadBadges();
 });
 </script>
 
@@ -301,6 +322,7 @@ onShow(() => {
   gap: 20rpx;
 }
 .cell {
+  position: relative;
   width: calc((100% - 40rpx) / 3);
   background: #fff;
   border-radius: 16rpx;
@@ -309,6 +331,21 @@ onShow(() => {
   flex-direction: column;
   align-items: center;
   box-shadow: 0 4rpx 16rpx rgba(23, 37, 95, 0.04);
+}
+.cell-badge {
+  position: absolute;
+  top: 10rpx;
+  right: 12rpx;
+  min-width: 32rpx;
+  height: 32rpx;
+  line-height: 32rpx;
+  padding: 0 8rpx;
+  border-radius: 999rpx;
+  background: #e11d48;
+  color: #fff;
+  font-size: 20rpx;
+  text-align: center;
+  box-sizing: border-box;
 }
 .cell-icon {
   font-size: 44rpx;

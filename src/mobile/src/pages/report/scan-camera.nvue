@@ -1,0 +1,232 @@
+<template>
+  <view class="page">
+    <!-- 原生扫码组件（与 uni.scanCode 同引擎，内嵌页面无层级问题） -->
+    <barcode
+      ref="bc"
+      class="camera"
+      :autostart="true"
+      :filters="[0]"
+      frameColor="#16a34a"
+      scanbarColor="#16a34a"
+      @marked="onMarked"
+      @error="onError"
+    ></barcode>
+    <view class="panel">
+      <text class="status">{{ statusText }}</text>
+      <view v-if="selecting" class="candidates">
+        <view v-for="(c, i) in candidates" :key="c.code" class="candidate" @click="pick(c)">
+          <view class="icon"><view class="arrow"></view></view>
+          <view class="ctext">
+            <text class="ctitle">码 {{ i + 1 }}</text>
+            <text class="csub">{{ shortCode(c.code) }}</text>
+          </view>
+        </view>
+      </view>
+      <view class="actions">
+        <text v-if="selecting" class="restart" @click="restart">重新扫描</text>
+        <text class="cancel" @click="close">取消</text>
+      </view>
+    </view>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { ref, computed } from "vue";
+import { onUnload } from "@dcloudio/uni-app";
+
+/* 扫码结果经本地存储回传报工页（nvue 与 vue 页面 JS 上下文不同，
+ * uni.$emit 跨页面不可靠，storage + 返回页 onShow 读取最稳） */
+const REPORT_SCAN_RESULT_KEY = "clothp_report_scan_result";
+
+const SCAN_WINDOW_SEC = 2;
+const bc = ref<any>(null);
+const candidates = ref<{ code: string }[]>([]);
+const selecting = ref(false);
+const countdown = ref(SCAN_WINDOW_SEC);
+const picked = ref(false);
+let timer: ReturnType<typeof setInterval> | undefined;
+let windowOver = false;
+
+const statusText = computed(() => {
+  if (selecting.value) return `识别到 ${candidates.value.length} 个二维码，点击图标选择`;
+  if (candidates.value.length === 0) return `对准二维码 · 聚焦 ${countdown.value.toFixed(1)}s`;
+  return `已识别 ${candidates.value.length} 个二维码 · ${countdown.value.toFixed(1)}s`;
+});
+
+function shortCode(code: string): string {
+  const text = String(code || "");
+  return text.length > 20 ? `…${text.slice(-14)}` : text;
+}
+
+function stopTimer() {
+  if (timer) {
+    clearInterval(timer);
+    timer = undefined;
+  }
+}
+
+function startWindow() {
+  stopTimer();
+  countdown.value = SCAN_WINDOW_SEC;
+  windowOver = false;
+  timer = setInterval(() => {
+    countdown.value = Math.max(0, Number((countdown.value - 0.1).toFixed(2)));
+    if (countdown.value <= 0) {
+      stopTimer();
+      windowOver = true;
+      /* 聚焦窗结束：恰好 1 个码直接选定；0 个继续扫，首个码到达即选定；≥2 已在回调中转为选择态 */
+      if (candidates.value.length === 1) pick(candidates.value[0]);
+    }
+  }, 100);
+}
+
+/* marked 事件：detail.message 为码内容，detail.code 为码类型数值（0=QR） */
+function onMarked(e: any) {
+  if (picked.value || selecting.value) return;
+  const d = e?.detail || e || {};
+  const code: string = d.message || d.result || "";
+  if (!code || candidates.value.some((c) => c.code === code)) return;
+  candidates.value.push({ code });
+  if (candidates.value.length >= 2) {
+    /* 同屏多个码：停表停识别，转用户点选 */
+    stopTimer();
+    selecting.value = true;
+    try { bc.value?.cancel(); } catch { /* 忽略 */ }
+  } else if (windowOver) {
+    pick(candidates.value[0]);
+  }
+}
+
+function onError() {
+  /* 识别错误多为单帧解码失败，忽略即可，组件会继续识别 */
+}
+
+function pick(candidate: { code: string }) {
+  if (picked.value) return;
+  picked.value = true;
+  stopTimer();
+  try { bc.value?.cancel(); } catch { /* 忽略 */ }
+  uni.setStorageSync(REPORT_SCAN_RESULT_KEY, candidate.code);
+  uni.navigateBack();
+}
+
+function restart() {
+  candidates.value = [];
+  selecting.value = false;
+  try { bc.value?.start({ sound: "none", vibrate: false }); } catch { /* 忽略 */ }
+  startWindow();
+}
+
+function close() {
+  stopTimer();
+  try { bc.value?.cancel(); } catch { /* 忽略 */ }
+  uni.navigateBack();
+}
+
+onUnload(() => stopTimer());
+
+startWindow();
+</script>
+
+<style>
+.page {
+  flex: 1;
+  flex-direction: column;
+  background-color: #000000;
+}
+.camera {
+  flex: 1;
+  width: 750rpx;
+}
+.panel {
+  background-color: #111827;
+  padding-top: 28rpx;
+  padding-left: 32rpx;
+  padding-right: 32rpx;
+  padding-bottom: 56rpx;
+  min-height: 380rpx;
+}
+.status {
+  text-align: center;
+  color: #e5e7eb;
+  font-size: 28rpx;
+  padding-top: 10rpx;
+  padding-bottom: 20rpx;
+}
+.candidates {
+  flex-direction: column;
+}
+.candidate {
+  flex-direction: row;
+  align-items: center;
+  background-color: #1f2937;
+  border-radius: 16rpx;
+  padding-top: 18rpx;
+  padding-bottom: 18rpx;
+  padding-left: 22rpx;
+  padding-right: 22rpx;
+  margin-bottom: 18rpx;
+}
+.candidate:active {
+  background-color: #263449;
+}
+/* 绿色实心圆 + 白色箭头 */
+.icon {
+  width: 64rpx;
+  height: 64rpx;
+  border-radius: 32rpx;
+  background-color: #16a34a;
+  justify-content: center;
+  align-items: center;
+}
+.arrow {
+  width: 0;
+  height: 0;
+  border-left-width: 20rpx;
+  border-left-style: solid;
+  border-left-color: #ffffff;
+  border-top-width: 13rpx;
+  border-top-style: solid;
+  border-top-color: transparent;
+  border-bottom-width: 13rpx;
+  border-bottom-style: solid;
+  border-bottom-color: transparent;
+  margin-left: 6rpx;
+}
+.ctext {
+  flex-direction: column;
+  margin-left: 20rpx;
+  flex: 1;
+}
+.ctitle {
+  color: #ffffff;
+  font-size: 28rpx;
+  font-weight: bold;
+}
+.csub {
+  color: #9ca3af;
+  font-size: 22rpx;
+  margin-top: 4rpx;
+}
+.actions {
+  flex-direction: row;
+  justify-content: center;
+  padding-top: 16rpx;
+}
+.cancel {
+  color: #d1d5db;
+  font-size: 28rpx;
+  padding-top: 12rpx;
+  padding-bottom: 12rpx;
+  padding-left: 32rpx;
+  padding-right: 32rpx;
+}
+.restart {
+  color: #4ade80;
+  font-size: 28rpx;
+  padding-top: 12rpx;
+  padding-bottom: 12rpx;
+  padding-left: 32rpx;
+  padding-right: 32rpx;
+}
+</style>

@@ -177,7 +177,7 @@ h3 { font-size: 15px; margin: 0 0 14px; }
 .btn-primary:disabled { opacity: .5; cursor: not-allowed; }
 .btn-outline { padding: 7px 13px; border: 1px solid #DDE3EE; border-radius: 7px; background: #fff; color: #4E5562; font-size: 12px; cursor: pointer; }
 .btn-outline:hover { border-color: var(--scene-color); color: var(--scene-color); }
-.btn-mini { padding: 3px 9px; border: 1px solid #E5E8EF; border-radius: 6px; background: #fff; font-size: 11px; cursor: pointer; }
+.btn-mini { padding: 3px 9px; border: 1px solid #E5E8EF; border-radius: 6px; background: #fff; font-size: 12px; cursor: pointer; }
 .scene-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
 .scene-card { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 7px; padding: 20px;
   border: 1px solid #E5E8EF; border-radius: 14px; background: #fff; cursor: pointer; text-align: left;
@@ -192,7 +192,7 @@ h3 { font-size: 15px; margin: 0 0 14px; }
   color: #6B7280; font-size: 12px; cursor: pointer; }
 .step-tab.active { color: #fff; background: var(--scene-color); box-shadow: 0 2px 8px rgba(47,107,255,.24); }
 .step-tab.done { color: #16A34A; background: #DCFCE7; }
-.step-no { width: 17px; height: 17px; line-height: 17px; text-align: center; border-radius: 50%; background: rgba(0,0,0,.07); font-size: 10px; }
+.step-no { width: 17px; height: 17px; line-height: 17px; text-align: center; border-radius: 50%; background: rgba(0,0,0,.07); font-size: 12px; }
 .step-tab.active .step-no { background: rgba(255,255,255,.26); }
 .step-panel { border: 1px solid #E5E8EF; border-radius: 12px; padding: 18px; background: #fff; max-width: 900px; }
 .panel-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid #EEF1F6; }

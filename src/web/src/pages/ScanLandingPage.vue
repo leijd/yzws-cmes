@@ -315,14 +315,14 @@ onMounted(load)
 .scan-tabs button.active { background: #fff; color: #155eef; font-weight: 600; box-shadow: 0 1px 3px rgba(16, 24, 40, .12); }
 .scan-task-list { display: flex; flex-direction: column; gap: 8px; }
 .scan-task { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; border: 1px solid #e4e9f0; background: #fff; border-radius: 10px; padding: 10px 12px; text-align: left; color: #344054; }
-.scan-task small { color: #667085; font-size: 11px; }
+.scan-task small { color: #667085; font-size: 12px; }
 .scan-task.active { border-color: #155eef; background: #eff4ff; }
 .scan-task.locked { opacity: 0.55; }
 .scan-card h2 { font-size: 17px; margin: 0 0 12px; }
 .scan-form-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
 .scan-form-row label { width: 80px; color: #667085; font-size: 13px; flex: 0 0 auto; }
 .scan-form-row input, .scan-form-row select { flex: 1; min-width: 0; border: 1px solid #d0d5dd; border-radius: 8px; padding: 10px 12px; font-size: 14px; background: #fff; }
-.scan-foot { text-align: center; color: #98a2b3; font-size: 11px; padding-top: 12px; }
+.scan-foot { text-align: center; color: #98a2b3; font-size: 12px; padding-top: 12px; }
 @media (min-width: 760px) {
   .scan-page { max-width: 560px; margin: 0 auto; }
 }

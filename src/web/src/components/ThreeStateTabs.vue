@@ -36,6 +36,6 @@ function pick(key: string) {
 .state-tab:hover { color: #2F6BFF; background: rgba(47,107,255,.07); }
 .state-tab.active { color: #fff; background: linear-gradient(135deg, #2F6BFF, #5B8BFF); box-shadow: 0 2px 8px rgba(47,107,255,.28); }
 .state-icon { font-size: 13px; }
-.state-count { min-width: 18px; padding: 0 5px; border-radius: 9px; font-size: 11px; line-height: 16px; text-align: center; background: rgba(0,0,0,.06); }
+.state-count { min-width: 18px; padding: 0 5px; border-radius: 9px; font-size: 12px; line-height: 16px; text-align: center; background: rgba(0,0,0,.06); }
 .state-tab.active .state-count { background: rgba(255,255,255,.24); }
 </style>

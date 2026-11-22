@@ -224,6 +224,7 @@ const allEntries: Entry[] = [
   { icon: "📝", name: "我的报工", url: "/pages/report/mine", perm: "report:read" },
   { icon: "✅", name: "任务与派工", url: "/pages/tasks/list", perm: "task:read" },
   { icon: "📦", name: "项目与工单", url: "/pages/orders/list", perm: "work_order:read" },
+  { icon: "✂️", name: "裁床", url: "/pages/cutting/list", perm: "cutting:read" },
   { icon: "☑️", name: "报工审批", url: "/pages/report/review", perm: "review:approve" },
   { icon: "📢", name: "生产通知", url: "/pages/notify/list" },
   { icon: "💰", name: "我的工资", url: "/pages/my/wages" },

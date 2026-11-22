@@ -396,7 +396,8 @@ func registerMaterialReceipts(api *httpapi.API) {
 			(SELECT COUNT(*) FROM material_receipt_line l WHERE l.tenant_id=r.tenant_id AND l.receipt_id=r.id),
 			(SELECT COALESCE(SUM(l.received_qty),0)::text FROM material_receipt_line l WHERE l.tenant_id=r.tenant_id AND l.receipt_id=r.id),
 			(SELECT COALESCE(SUM(l.pass_qty),0)::text FROM material_receipt_line l WHERE l.tenant_id=r.tenant_id AND l.receipt_id=r.id),
-			(SELECT COALESCE(SUM(l.amount),0)::text FROM material_receipt_line l WHERE l.tenant_id=r.tenant_id AND l.receipt_id=r.id)
+			(SELECT COALESCE(SUM(l.amount),0)::text FROM material_receipt_line l WHERE l.tenant_id=r.tenant_id AND l.receipt_id=r.id),
+			(SELECT COALESCE(SUM(l.accepted_qty),0) FROM material_receipt_line l WHERE l.tenant_id=r.tenant_id AND l.receipt_id=r.id)
 			FROM material_receipt r
 			LEFT JOIN project pj ON pj.tenant_id=r.tenant_id AND pj.id=r.project_id
 			LEFT JOIN product pr ON pr.tenant_id=pj.tenant_id AND pr.id=pj.product_id
@@ -412,12 +413,14 @@ func registerMaterialReceipts(api *httpapi.API) {
 		items := []map[string]any{}
 		for rows.Next() {
 			var id, no, status, projectCode, projectID, productCode, productName, customerName, styleNo, styleName, supplier, warehouse, receiver string
-			var receiptDate, version, lineCount int64
+			var receiptDate, version, lineCount, acceptedTotal int64
 			var received, pass, amount string
-			if err := rows.Scan(&id, &no, &receiptDate, &status, &version, &projectCode, &projectID, &productCode, &productName, &customerName, &styleNo, &styleName, &supplier, &warehouse, &receiver, &lineCount, &received, &pass, &amount); err != nil {
+			if err := rows.Scan(&id, &no, &receiptDate, &status, &version, &projectCode, &projectID, &productCode, &productName, &customerName, &styleNo, &styleName, &supplier, &warehouse, &receiver, &lineCount, &received, &pass, &amount, &acceptedTotal); err != nil {
 				return err
 			}
-			items = append(items, map[string]any{"id": id, "receipt_no": no, "receipt_date": receiptDate, "status": status, "version": version, "project_id": projectID, "project_code": projectCode, "customer_name": customerName, "product_code": productCode, "product_name": productName, "style_no": styleNo, "style_name": styleName, "supplier_name": supplier, "warehouse_name": warehouse, "receiver_name": receiver, "line_count": lineCount, "received_total": received, "pass_total": pass, "amount_total": amount})
+			/* 代管：已入库但实收合计为 0（临时入库/代保管，不写库存） */
+			custody := (status == "submitted" || status == "reversed") && acceptedTotal == 0
+			items = append(items, map[string]any{"id": id, "receipt_no": no, "receipt_date": receiptDate, "status": status, "version": version, "project_id": projectID, "project_code": projectCode, "customer_name": customerName, "product_code": productCode, "product_name": productName, "style_no": styleNo, "style_name": styleName, "supplier_name": supplier, "warehouse_name": warehouse, "receiver_name": receiver, "line_count": lineCount, "received_total": received, "pass_total": pass, "amount_total": amount, "custody": custody})
 		}
 		return httpapi.JSON(w, 200, map[string]any{"items": items})
 	})
@@ -427,8 +430,13 @@ func registerMaterialReceipts(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		if strings.TrimSpace(in.ReceiptNo) == "" || in.WarehouseID == "" || in.SupplierID == "" || len(in.Lines) == 0 {
-			return httpapi.Error(400, "VALIDATION_ERROR", "入库单号、仓库、供应商和至少一行明细必填")
+		if in.WarehouseID == "" || in.SupplierID == "" || len(in.Lines) == 0 {
+			return httpapi.Error(400, "VALIDATION_ERROR", "仓库、供应商和至少一行明细必填")
+		}
+		/* 入库单号留空自动生成（RK+时间戳） */
+		in.ReceiptNo = strings.TrimSpace(in.ReceiptNo)
+		if in.ReceiptNo == "" {
+			in.ReceiptNo = "RK" + strconv.FormatInt(platform.Now()/1000000, 10)
 		}
 		if strings.TrimSpace(in.ReceiverEmployeeID) == "" {
 			in.ReceiverEmployeeID = p.EmployeeID
@@ -493,12 +501,22 @@ func registerMaterialReceipts(api *httpapi.API) {
 		}
 		defer rows.Close()
 		lines := []map[string]any{}
+		acceptedTotal := int64(0)
 		for rows.Next() {
 			var id, materialID, code, name, category, materialType, spec, unit, bed, color, batch, received, pass, reject, concession, pending, accepted, price, amount, remark, iqcResult, inspector string
 			if err := rows.Scan(&id, &materialID, &code, &name, &category, &materialType, &spec, &unit, &bed, &color, &batch, &received, &pass, &reject, &concession, &pending, &accepted, &price, &amount, &remark, &iqcResult, &inspector); err != nil {
 				return err
 			}
 			lines = append(lines, map[string]any{"id": id, "material_id": materialID, "material_code": code, "material_name": name, "category": category, "material_type": materialType, "specification": spec, "unit": unit, "bed_no": bed, "color_no": color, "batch_no": batch, "received_qty": received, "pass_qty": pass, "reject_qty": reject, "concession_qty": concession, "pending_qty": pending, "accepted_qty": accepted, "unit_price": price, "amount": amount, "remark": remark, "iqc_result": iqcResult, "inspector_name": inspector})
+			if a, err := decimal.NewFromString(accepted); err == nil {
+				acceptedTotal += a.IntPart()
+			}
+		}
+		/* 代管：已入库但实收合计为 0（临时入库/代保管，不写库存），状态旁标注 */
+		if status, _ := header["status"].(string); (status == "submitted" || status == "reversed") && acceptedTotal == 0 {
+			header["custody"] = true
+		} else {
+			header["custody"] = false
 		}
 		return httpapi.JSON(w, 200, map[string]any{"header": header, "lines": lines})
 	})
@@ -614,9 +632,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 			lines = append(lines, line)
 		}
 		rows.Close()
-		if len(lines) == 0 {
-			return httpapi.Error(400, "NO_ACCEPTED_QTY", "没有实收入库数量，无法提交")
-		}
+		/* 允许实收全部为 0（临时入库/代保管）：不写库存流水，仅记录单据与检验信息 */
 		now := platform.Now()
 		for _, line := range lines {
 			if _, err := tx.Exec(r.Context(), `INSERT INTO inventory_ledger(tenant_id,id,warehouse_id,inventory_type,source_type,source_id,material_id,qty_delta,occurred_at,created_at) VALUES($1,$2,$3,'material','material_receipt_line',$4,$5,$6,$7,$7)`, p.TenantID, platform.ID(), warehouseID, line.id, line.materialID, line.qty, now); err != nil {

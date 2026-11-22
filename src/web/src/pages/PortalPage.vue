@@ -437,7 +437,7 @@ async function login() {
 .p-nav{position:sticky;top:0;z-index:50;background:rgba(255,255,255,.75);backdrop-filter:blur(12px);border-bottom:1px solid rgba(255,255,255,.9)}
 .p-nav-inner{max-width:1200px;margin:0 auto;height:66px;display:flex;align-items:center;gap:28px;padding:0 24px}
 .p-brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:19px;color:#17255f}
-.p-brand small{display:block;font-size:11px;font-weight:500;color:#7b8ab0}
+.p-brand small{display:block;font-size: 12px;font-weight:500;color:#7b8ab0}
 .p-brand-mark{display:grid;place-items:center;width:36px;height:36px;border-radius:10px;color:#fff;font-size:15px;flex-shrink:0;
   background:linear-gradient(135deg,#2563eb,#06b6d4);box-shadow:0 4px 12px rgba(37,99,235,.3)}
 .p-links{display:flex;gap:24px;margin-left:auto}
@@ -492,7 +492,7 @@ async function login() {
   border-bottom:2.5px solid transparent;display:flex;align-items:center;justify-content:center;gap:8px;transition:.15s}
 .p-tab:hover{color:#2563eb}
 .p-tab.active{color:#17255f;border-bottom-color:#2563eb}
-.p-tab-badge{font-size:11px;font-weight:600;border-radius:999px;padding:2px 9px;color:#fff;background:linear-gradient(90deg,#22c55e,#06b6d4)}
+.p-tab-badge{font-size: 12px;font-weight:600;border-radius:999px;padding:2px 9px;color:#fff;background:linear-gradient(90deg,#22c55e,#06b6d4)}
 .p-tab-badge.deep{background:linear-gradient(90deg,#1d4ed8,#0891b2)}
 .p-tab-desc{font-size:14px;color:#7b8ab0;line-height:1.8;margin:0 0 22px}
 .p-tab-desc strong{color:#2563eb}

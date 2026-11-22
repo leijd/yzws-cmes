@@ -67,6 +67,24 @@
 			}
 		},
 		{
+			"path": "pages/report/scan-camera",
+			"style": {
+				"navigationBarTitleText": "扫码",
+				"navigationBarBackgroundColor": "#000000",
+				"navigationBarTextStyle": "white",
+				"backgroundColor": "#000000",
+				"app-plus": {
+					"background": "#000000"
+				}
+			}
+		},
+		{
+			"path": "pages/report/scan-test",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
 			"path": "pages/report/mine",
 			"style": {
 				"navigationStyle": "custom"
@@ -201,6 +219,42 @@
 		},
 		{
 			"path": "pages/materials/issues",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
+			"path": "pages/cutting/list",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
+			"path": "pages/cutting/detail",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
+			"path": "pages/attendance/index",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
+			"path": "pages/attendance/screen",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
+			"path": "pages/evidence/index",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
+			"path": "pages/outsource/list",
 			"style": {
 				"navigationStyle": "custom"
 			}

@@ -258,7 +258,21 @@ func listReports(api *httpapi.API, w http.ResponseWriter, r *http.Request, p aut
 		  AND lr.manager_employee_id=$%d
 		  AND lr.member_employee_ids @> jsonb_build_array(wr.employee_id::text)
 	) AS can_review`, len(args))
-	rows, err := api.DB.Query(r.Context(), `SELECT wr.id,wr.task_id,s.process_name,e.name,wr.good_qty,wr.defect_qty,wr.unit_price::text,wr.review_status,wr.report_kind,wr.occurred_at,COALESCE(pe.amount::text,''),wr.idempotency_key,`+canReviewField+` FROM work_report wr JOIN production_task t ON t.tenant_id=wr.tenant_id AND t.id=wr.task_id JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id JOIN employee e ON e.tenant_id=wr.tenant_id AND e.id=wr.employee_id LEFT JOIN piecework_entry pe ON pe.tenant_id=wr.tenant_id AND pe.report_id=wr.id AND pe.entry_kind='confirmed' WHERE `+where+" ORDER BY wr.occurred_at DESC,wr.id LIMIT 200", args...)
+	rows, err := api.DB.Query(r.Context(), `SELECT wr.id,wr.task_id,s.process_name,e.name,wr.good_qty,wr.defect_qty,wr.unit_price::text,wr.review_status,wr.report_kind,wr.occurred_at,
+		COALESCE(pe.amount::text,(wr.good_qty*wr.unit_price)::text),wr.idempotency_key,
+		COALESCE(co.cutting_no,''),COALESCE(b.bundle_no,''),COALESCE(NULLIF(pr.product_code,''),wr.product_code),COALESCE(pr.name,''),COALESCE(pr.spec,''),COALESCE(wr.color,''),COALESCE(wr.size,''),COALESCE(bp.part_code,''),COALESCE(bp.part_name,''),`+canReviewField+`
+		FROM work_report wr
+		JOIN production_task t ON t.tenant_id=wr.tenant_id AND t.id=wr.task_id
+		JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id
+		JOIN employee e ON e.tenant_id=wr.tenant_id AND e.id=wr.employee_id
+		JOIN work_order wo ON wo.tenant_id=t.tenant_id AND wo.id=t.work_order_id
+		LEFT JOIN product pr ON pr.tenant_id=wo.tenant_id AND pr.id=wo.product_id
+		LEFT JOIN piecework_entry pe ON pe.tenant_id=wr.tenant_id AND pe.report_id=wr.id AND pe.entry_kind='confirmed'
+		LEFT JOIN bundle b ON b.tenant_id=wr.tenant_id AND b.id=wr.bundle_id
+		LEFT JOIN cutting_detail cd ON cd.tenant_id=b.tenant_id AND cd.id=b.cutting_detail_id
+		LEFT JOIN cutting_order co ON co.tenant_id=cd.tenant_id AND co.id=cd.cutting_order_id
+		LEFT JOIN bundle_part bp ON bp.tenant_id=wr.tenant_id AND bp.id=wr.bundle_part_id
+		WHERE `+where+" ORDER BY wr.occurred_at DESC,wr.id LIMIT 200", args...)
 	if err != nil {
 		return err
 	}
@@ -268,15 +282,24 @@ func listReports(api *httpapi.API, w http.ResponseWriter, r *http.Request, p aut
 		var id, task, process, employee, price, status, kind, key string
 		var good, defect, occurred int64
 		var amount string
+		var cuttingNo, bundleNo, productCode, productName, spec, color, size, partCode, partName string
 		var canReview bool
-		if err := rows.Scan(&id, &task, &process, &employee, &good, &defect, &price, &status, &kind, &occurred, &amount, &key, &canReview); err != nil {
+		if err := rows.Scan(&id, &task, &process, &employee, &good, &defect, &price, &status, &kind, &occurred, &amount, &key,
+			&cuttingNo, &bundleNo, &productCode, &productName, &spec, &color, &size, &partCode, &partName, &canReview); err != nil {
 			return err
 		}
 		var amountValue any
 		if amount != "" {
 			amountValue = amount
 		}
-		items = append(items, map[string]any{"id": id, "task_id": task, "process_name": process, "employee_name": employee, "good_qty": good, "defect_qty": defect, "unit_price": price, "review_status": status, "report_kind": kind, "occurred_at": occurred, "piecework_amount": amountValue, "idempotency_key": key, "can_review": canReview})
+		items = append(items, map[string]any{
+			"id": id, "task_id": task, "process_name": process, "employee_name": employee,
+			"good_qty": good, "defect_qty": defect, "unit_price": price,
+			"review_status": status, "report_kind": kind, "occurred_at": occurred,
+			"piecework_amount": amountValue, "idempotency_key": key, "can_review": canReview,
+			"cutting_no": cuttingNo, "bundle_no": bundleNo, "product_code": productCode, "product_name": productName,
+			"spec": spec, "color": color, "size": size, "part_code": partCode, "part_name": partName,
+		})
 	}
 	return httpapi.JSON(w, 200, map[string]any{"items": items, "has_more": false})
 }

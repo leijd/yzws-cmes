@@ -1,8 +1,8 @@
 <template>
-  <BrandNavBar title="过程巡检" />
+  <BrandNavBar title="线检" />
   <view class="page">
     <view class="row between" style="margin-bottom: 20rpx">
-      <view class="title">过程巡检</view>
+      <view class="title">线检</view>
       <button class="btn btn-solid btn-sm" @click="openCreate">＋ 新建巡检</button>
     </view>
 
@@ -17,6 +17,7 @@
             <text class="tag" :class="pi.status === 'confirmed' ? 'tag-green' : 'tag-orange'">{{ pi.status === "confirmed" ? "已确认" : "待确认" }}</text>
           </view>
           <text class="muted">{{ pi.work_order_code }} · {{ pi.process_name }} · {{ pi.bundle_no }} 扎 · {{ pi.color }} {{ pi.size }}</text>
+          <text class="muted" style="margin-top: 4rpx">{{ pi.cutting_no || "—" }} · {{ pi.product_code || "—" }} · 部位 {{ pi.inspection_part || pi.part_text || "—" }}</text>
         </view>
       </view>
       <view class="row between" style="margin-top: 14rpx">
@@ -32,10 +33,17 @@
     <!-- 新建巡检 -->
     <view v-if="sheet" class="sheet-mask" @click="sheet = false">
       <view class="sheet" @click.stop>
-        <view class="title" style="margin-bottom: 24rpx">新建过程巡检</view>
+        <view class="title" style="margin-bottom: 24rpx">新建线检</view>
         <view class="field">
           <text class="field-label">巡检单号（留空自动生成）</text>
           <input class="input" v-model.trim="form.inspection_no" placeholder="可选" />
+        </view>
+        <view class="field">
+          <view class="row between gap8">
+            <text class="field-label">裁床单号（可扫码）</text>
+            <button class="btn btn-outline btn-sm" @click="scanCutting">扫码</button>
+          </view>
+          <input class="input" v-model.trim="scanCodeText" placeholder="扫码或输入裁床单/菲票码" @confirm="applyCuttingScan(scanCodeText)" />
         </view>
         <view class="field">
           <text class="field-label required">工单</text>
@@ -51,9 +59,21 @@
         </view>
         <view class="field">
           <text class="field-label required">扎</text>
-          <picker :range="bundleLabels" :value="bundleIndex" @change="bundleIndex = $event.detail.value">
+          <picker :range="bundleLabels" :value="bundleIndex" @change="onBundleChange">
             <view class="picker-box">{{ bundleLabels[bundleIndex] || "选择扎" }}</view>
           </picker>
+        </view>
+        <view class="field">
+          <text class="field-label required">部位</text>
+          <picker :range="partLabels" :value="partIndex" @change="partIndex = $event.detail.value">
+            <view class="picker-box">{{ selectedPart || "选择部位" }}</view>
+          </picker>
+        </view>
+        <view class="summary-card" v-if="selectedBundle">
+          <view class="summary-row"><text>裁床单号</text><text>{{ selectedBundle.cutting_no || "—" }}</text></view>
+          <view class="summary-row"><text>款号/产品</text><text>{{ selectedBundle.product_code || "—" }} · {{ selectedBundle.product_name || "—" }}</text></view>
+          <view class="summary-row"><text>规格/颜色</text><text>{{ selectedBundle.spec || "—" }} / {{ selectedBundle.color || "—" }} / {{ selectedBundle.size || "—" }}</text></view>
+          <view class="summary-row"><text>部位</text><text>{{ selectedBundle.part_text || "—" }}</text></view>
         </view>
         <view class="row gap8">
           <view class="field grow">
@@ -74,6 +94,12 @@
             <text class="field-label">报废数</text>
             <input class="input" v-model="form.scrapped_qty" type="number" />
           </view>
+        </view>
+        <view class="field">
+          <text class="field-label">巡检人（默认当前用户）</text>
+          <picker :range="employeeLabels" :value="employeeIndex" @change="employeeIndex = $event.detail.value">
+            <view class="picker-box">{{ selectedEmployee?.name || currentUser.employee_name || "选择巡检人" }}</view>
+          </picker>
         </view>
         <view class="field">
           <text class="field-label">备注</text>
@@ -108,37 +134,71 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from "vue";
-import { onLoad } from "@dcloudio/uni-app";
+import { ref, computed, watch } from "vue";
+import { onLoad, onShow } from "@dcloudio/uni-app";
 import { request } from "../../utils/request";
 
 interface ProcessInspection {
   id: string; inspection_no: string; work_order_id: string; work_order_code: string;
   process_snapshot_id: string; process_code: string; process_name: string;
   bundle_id: string; bundle_no: string; color: string; size: string;
+  cutting_no?: string; product_code?: string; product_name?: string; spec?: string; part_text?: string;
   inspected_qty: number; passed_qty: number; rework_qty: number; scrapped_qty: number;
   inspector_name?: string; status: string; remark?: string; version: number;
+  inspection_part?: string;
 }
 interface WorkOrderOption { id: string; work_order_code: string }
 interface ProcessOption { process_snapshot_id: string; process_name: string; process_code: string }
-interface BundleOption { id: string; work_order_id: string; bundle_no: string; color: string; size: string; current_qty: number }
+interface BundleOption {
+  id: string; work_order_id: string; bundle_no: string; color: string; size: string; current_qty: number;
+  cutting_no?: string; product_code?: string; product_name?: string; spec?: string; part_text?: string;
+}
+interface EmployeeOption { id: string; code?: string; name: string; employee_id?: string; employee_name?: string }
+interface MeUser { employee_id?: string; employee_name?: string }
 
 const items = ref<ProcessInspection[]>([]);
 const loading = ref(false);
 const saving = ref(false);
 const error = ref("");
 const sheet = ref(false);
+const scanCodeText = ref("");
 const workOrders = ref<WorkOrderOption[]>([]);
 const processes = ref<ProcessOption[]>([]);
 const bundles = ref<BundleOption[]>([]);
+const employees = ref<EmployeeOption[]>([]);
+const currentUser = ref<MeUser>({});
 const woIndex = ref(0);
 const processIndex = ref(0);
 const bundleIndex = ref(0);
+const employeeIndex = ref(0);
+const bundleParts = ref<{ part_name?: string; part_code?: string }[]>([]);
+const partIndex = ref(0);
 const workOrderLabels = computed(() => workOrders.value.map((w) => w.work_order_code));
 const processLabels = computed(() => processes.value.map((p) => `${p.process_code} ${p.process_name}`));
-const bundleLabels = computed(() =>
-  bundles.value.filter((b) => b.work_order_id === workOrders.value[woIndex.value]?.id).map((b) => `${b.bundle_no} 扎 · ${b.color} ${b.size}`)
-);
+const filteredBundles = computed(() => bundles.value.filter((b) => b.work_order_id === workOrders.value[woIndex.value]?.id));
+const bundleLabels = computed(() => filteredBundles.value.map((b) => `${b.bundle_no} 扎 · ${b.color} ${b.size}`));
+const employeeLabels = computed(() => employees.value.map((e) => e.name));
+const partLabels = computed(() => bundleParts.value.map((p) => p.part_name || p.part_code || "整件").filter(Boolean));
+const selectedPart = computed(() => partLabels.value[partIndex.value] || "");
+const selectedBundle = computed(() => filteredBundles.value[bundleIndex.value] || filteredBundles.value[0] || null);
+const selectedEmployee = computed(() => employees.value[employeeIndex.value] || null);
+
+/* 选定扎后加载部位清单（与网页端一致，/bundles/{id}/parts）；部位为必填 */
+async function loadBundleParts(bundleID: string) {
+  bundleParts.value = [];
+  partIndex.value = 0;
+  if (!bundleID) return;
+  try {
+    const res = await request<{ items: { part_name?: string; part_code?: string }[] }>(`/bundles/${bundleID}/parts`, { silent: true });
+    bundleParts.value = res.items || [];
+  } catch {
+    bundleParts.value = [];
+  }
+}
+watch(selectedBundle, (bundle) => {
+  if (bundle) void loadBundleParts(bundle.id);
+  else { bundleParts.value = []; partIndex.value = 0; }
+});
 
 const form = ref({ inspection_no: "", inspected_qty: "", passed_qty: "", rework_qty: "0", scrapped_qty: "0", remark: "" });
 
@@ -163,8 +223,77 @@ function onWoChange(e: { detail: { value: number } }) {
   woIndex.value = e.detail.value;
   processIndex.value = 0;
   bundleIndex.value = 0;
+  syncBundleQty(selectedBundle.value);
   loadProcesses();
 }
+
+function onBundleChange(e: { detail: { value: number } }) {
+  bundleIndex.value = e.detail.value;
+  syncBundleQty(selectedBundle.value);
+}
+
+function syncBundleQty(bundle: BundleOption | null) {
+  if (!bundle) { form.value.inspected_qty = ""; form.value.passed_qty = ""; return; }
+  const qty = Number(bundle.current_qty || 1);
+  form.value.inspected_qty = String(qty);
+  form.value.passed_qty = String(qty);
+  form.value.rework_qty = "0";
+  form.value.scrapped_qty = "0";
+}
+
+function setCurrentEmployeeIndex() {
+  const index = employees.value.findIndex((item) => item.id === currentUser.value.employee_id);
+  employeeIndex.value = index >= 0 ? index : 0;
+}
+
+function parseCuttingScan(text: string) {
+  const parts = text.trim().split("|").map((part) => part.trim());
+  if (parts.length < 2) return { cuttingNo: parts[0] || "", bundleNo: "" };
+  return { cuttingNo: parts[0], bundleNo: parts[2] || "" };
+}
+
+function applyCuttingScan(text: string) {
+  const parsed = parseCuttingScan(text);
+  if (!parsed.cuttingNo) { uni.showToast({ title: "未识别到裁床单号", icon: "none" }); return; }
+  const bundle = bundles.value.find((b) => b.cutting_no === parsed.cuttingNo && (!parsed.bundleNo || b.bundle_no === parsed.bundleNo))
+    || bundles.value.find((b) => b.cutting_no === parsed.cuttingNo);
+  if (!bundle) { uni.showToast({ title: "未找到对应裁床单/扎", icon: "none" }); return; }
+  const woIndexValue = workOrders.value.findIndex((w) => w.id === bundle.work_order_id);
+  if (woIndexValue < 0) { uni.showToast({ title: "该扎未找到对应工单", icon: "none" }); return; }
+  woIndex.value = woIndexValue;
+  loadProcesses();
+  const list = bundles.value.filter((b) => b.work_order_id === bundle.work_order_id);
+  bundleIndex.value = Math.max(0, list.findIndex((b) => b.id === bundle.id));
+  syncBundleQty(bundle);
+  uni.showToast({ title: "已选择裁床单扎", icon: "success" });
+}
+
+function scanCutting() {
+  // #ifdef APP-PLUS
+  uni.navigateTo({ url: "/pages/report/scan-camera" });
+  // #endif
+  // #ifndef APP-PLUS
+  uni.scanCode({
+    onlyFromCamera: true,
+    success: (res) => {
+      scanCodeText.value = res.result || "";
+      applyCuttingScan(res.result || "");
+    },
+    fail: () => {},
+  });
+  // #endif
+}
+
+/* App 端走原生扫码页（2 秒聚焦），结果经本地存储回传 */
+const SCAN_RESULT_KEY = "clothp_report_scan_result";
+onShow(() => {
+  const code = uni.getStorageSync(SCAN_RESULT_KEY);
+  if (code) {
+    uni.removeStorageSync(SCAN_RESULT_KEY);
+    scanCodeText.value = String(code);
+    applyCuttingScan(String(code));
+  }
+});
 
 async function loadProcesses() {
   const wo = workOrders.value[woIndex.value];
@@ -182,9 +311,11 @@ async function loadProcesses() {
 
 function openCreate() {
   form.value = { inspection_no: "", inspected_qty: "", passed_qty: "", rework_qty: "0", scrapped_qty: "0", remark: "" };
+  scanCodeText.value = "";
   woIndex.value = 0;
   processIndex.value = 0;
   bundleIndex.value = 0;
+  setCurrentEmployeeIndex();
   error.value = "";
   loadProcesses();
   sheet.value = true;
@@ -194,8 +325,9 @@ async function save() {
   error.value = "";
   const wo = workOrders.value[woIndex.value];
   const proc = processes.value[processIndex.value];
-  const bundle = bundles.value.filter((b) => b.work_order_id === wo?.id)[bundleIndex.value];
+  const bundle = selectedBundle.value;
   if (!wo || !proc || !bundle) { error.value = "请选择工单、工序与扎"; return; }
+  if (!selectedPart.value) { error.value = "请选择部位"; return; }
   const inspected = Number(form.value.inspected_qty);
   const passed = Number(form.value.passed_qty);
   const rework = Number(form.value.rework_qty || 0);
@@ -213,6 +345,8 @@ async function save() {
         work_order_id: wo.id,
         process_snapshot_id: proc.process_snapshot_id,
         bundle_id: bundle.id,
+        part_text: selectedPart.value,
+        inspector_employee_id: selectedEmployee.value?.id || undefined,
         inspected_qty: inspected,
         passed_qty: passed,
         rework_qty: rework,
@@ -232,6 +366,15 @@ async function save() {
 }
 
 async function confirm(pi: ProcessInspection) {
+  /* 流转到下一步（巡检生效并可生成返工）：弹窗确认 */
+  const ok = await new Promise<boolean>((resolve) => {
+    uni.showModal({
+      title: "确认巡检",
+      content: `确认巡检 ${pi.inspection_no}？\n检 ${pi.inspected_qty} · 合格 ${pi.passed_qty} · 返工 ${pi.rework_qty} · 报废 ${pi.scrapped_qty}；确认后生效。`,
+      success: (r) => resolve(!!r.confirm),
+    });
+  });
+  if (!ok) return;
   try {
     await request(`/process-inspections/${pi.id}/confirm`, { method: "POST", data: { version: pi.version } });
     uni.showToast({ title: "已确认", icon: "none" });
@@ -281,7 +424,9 @@ onLoad(() => {
   Promise.all([
     request<{ items: WorkOrderOption[] }>("/work-orders", { silent: true }).then((r) => (workOrders.value = r.items || [])),
     request<{ items: BundleOption[] }>("/bundles", { silent: true }).then((r) => (bundles.value = r.items || [])),
-  ]).catch(() => {});
+    request<{ items: EmployeeOption[] }>("/employees", { silent: true }).then((r) => (employees.value = r.items || [])),
+    request<{ user?: MeUser }>("/me", { silent: true }).then((r) => (currentUser.value = r.user || {})),
+  ]).then(() => setCurrentEmployeeIndex()).catch(() => {});
 });
 </script>
 
@@ -289,4 +434,7 @@ onLoad(() => {
 .sheet-mask { position: fixed; inset: 0; background: rgba(15,23,42,0.45); z-index: 50; display: flex; align-items: flex-end; }
 .sheet { background: #fff; border-radius: 24rpx 24rpx 0 0; padding: 32rpx; width: 100%; max-height: 86vh; overflow-y: auto; box-sizing: border-box; }
 .error-text { color: #d92d20; font-size: 24rpx; margin-top: 12rpx; }
+.summary-card { padding: 16rpx 20rpx; border: 1rpx solid #e2e8f0; border-radius: 12rpx; background: #f8fafc; margin-top: -8rpx; }
+.summary-row { display: flex; justify-content: space-between; gap: 20rpx; padding: 8rpx 0; font-size: 24rpx; color: #475569; }
+.summary-row text:last-child { text-align: right; word-break: break-all; }
 </style>

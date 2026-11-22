@@ -105,11 +105,11 @@ h3 { font-size: 14px; margin: 0 0 10px; }
 .btn-primary { padding: 7px 14px; border: 0; border-radius: 7px; background: linear-gradient(135deg,#2F6BFF,#5B8BFF); color: #fff; font-size: 13px; cursor: pointer; }
 .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .kpi { padding: 14px 16px; border: 1px solid #E5E8EF; border-radius: 11px; background: linear-gradient(135deg,#fff,#F7F9FF); }
-.kpi span { display: block; color: #8A9099; font-size: 11px; margin-bottom: 6px; }
+.kpi span { display: block; color: #8A9099; font-size: 12px; margin-bottom: 6px; }
 .kpi b { font-size: 20px; color: #1F2329; }
 .scene-summary { margin-bottom: 16px; }
 .scene-chips { display: flex; gap: 8px; flex-wrap: wrap; }
-.scene-chip { display: inline-flex; align-items: center; gap: 8px; padding: 7px 11px; border: 1px solid #E5E8EF; border-radius: 9px; background: #fff; font-size: 11px; color: #4E5562; }
+.scene-chip { display: inline-flex; align-items: center; gap: 8px; padding: 7px 11px; border: 1px solid #E5E8EF; border-radius: 9px; background: #fff; font-size: 12px; color: #4E5562; }
 .alert-error { color: #DC2626; background: #FEF2F2; border: 1px solid #FECACA; padding: 8px 12px; border-radius: 7px; font-size: 12px; }
 .rate { color: #16A34A; font-weight: 600; }
 .rate.low { color: #DC2626; }

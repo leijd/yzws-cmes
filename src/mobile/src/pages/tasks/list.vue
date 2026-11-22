@@ -1,8 +1,8 @@
 <template>
-  <BrandNavBar title="任务与派工" />
+  <BrandNavBar title="生产工单管理" />
   <view class="page">
     <view class="row between" style="margin-bottom: 20rpx">
-      <view class="title">{{ workOrderCode ? `工单 ${workOrderCode} · 任务` : "任务与派工" }}</view>
+      <view class="title">{{ workOrderCode ? `工单 ${workOrderCode} · 任务` : "生产工单管理" }}</view>
     </view>
     <view class="chips">
       <view

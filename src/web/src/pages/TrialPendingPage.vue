@@ -165,7 +165,7 @@ onMounted(loadInfo)
 @keyframes tpFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
 h1{margin:0 0 10px;font-size:22px}
 .tp-desc{margin:0 auto 18px;max-width:440px;font-size:13.5px;line-height:1.9;color:#475569}
-.tp-code{display:inline-block;margin-left:6px;font-size:11.5px;font-weight:700;color:#1d4ed8;background:#dbeafe;border-radius:999px;padding:2px 9px}
+.tp-code{display:inline-block;margin-left:6px;font-size: 12px;font-weight:700;color:#1d4ed8;background:#dbeafe;border-radius:999px;padding:2px 9px}
 .tp-steps{list-style:none;margin:0 auto 22px;padding:0;max-width:380px;text-align:left;display:flex;flex-direction:column;gap:10px}
 .tp-steps li{display:flex;align-items:center;gap:10px;font-size:13.5px;color:#94a3b8}
 .tp-steps li span{display:grid;place-items:center;width:26px;height:26px;border-radius:50%;font-size:12px;flex:none;
@@ -191,6 +191,6 @@ h1{margin:0 0 10px;font-size:22px}
 .tp-field input:disabled{background:#f1f5f9;color:#667085;cursor:not-allowed}
 .tp-field input:focus,.tp-field select:focus{outline:2px solid #bfdbfe;border-color:#2563eb}
 .tp-info-actions{margin-top:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.tp-info-actions small{font-size:11.5px;color:#94a3b8}
+.tp-info-actions small{font-size: 12px;color:#94a3b8}
 @media(max-width:560px){.tp-form{grid-template-columns:1fr}.tp-card{padding:26px 20px}}
 </style>

@@ -197,7 +197,7 @@ function openQa(id?: string) {
 .hb-card { flex: 0 0 auto; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; overflow: hidden; }
 .hb-question { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; border: 0; background: transparent; padding: 8px 10px; font-size: 13px; font-weight: 600; line-height: 1.5; color: #17255f; cursor: pointer; }
 .hb-q-text { flex: 1; min-width: 0; white-space: normal; word-break: break-word; }
-.hb-tag { display: inline-block; margin-right: 6px; padding: 1px 6px; border-radius: 6px; background: #eff6ff; color: #1d4ed8; font-size: 11px; font-weight: 500; }
+.hb-tag { display: inline-block; margin-right: 6px; padding: 1px 6px; border-radius: 6px; background: #eff6ff; color: #1d4ed8; font-size: 12px; font-weight: 500; }
 .hb-arrow { flex: none; color: #64748b; font-size: 16px; }
 .hb-answer { padding: 0 10px 10px; font-size: 12px; color: #41537e; line-height: 1.55; word-break: break-word; }
 .hb-section { margin-top: 8px; }
@@ -205,13 +205,13 @@ function openQa(id?: string) {
 .hb-section p { margin: 0; }
 .hb-section ul, .hb-section ol { margin: 0; padding-left: 18px; }
 .hb-perms { display: flex; flex-wrap: wrap; gap: 6px; }
-.hb-perm { border: 1px solid #dbe7fb; background: #f8fbff; border-radius: 8px; padding: 3px 7px; font-size: 11px; }
+.hb-perm { border: 1px solid #dbe7fb; background: #f8fbff; border-radius: 8px; padding: 3px 7px; font-size: 12px; }
 .hb-perm code { color: #2563eb; }
 .hb-empty { text-align: center; color: #94a3b8; font-size: 12px; padding: 20px 8px; }
 .hb-qa { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; background: #fff; }
 .hb-qa-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; color: #fff; background: linear-gradient(120deg, #102a56, #2563eb); font-size: 14px; }
 .hb-qa-head strong { flex: 1; }
-.hb-qa-role { font-size: 11px; opacity: .85; }
+.hb-qa-role { font-size: 12px; opacity: .85; }
 .hb-qa-toolbar { padding: 8px 10px; border-bottom: 1px solid #eef2f7; display: flex; flex-direction: column; gap: 6px; }
 .hb-scopes, .hb-quick { display: flex; flex-wrap: wrap; gap: 4px; }
 .hb-chip, .hb-quick-item { border: 1px solid #c7dcff; background: #fff; color: #41537e; border-radius: 999px; padding: 3px 8px; font-size: 12px; line-height: 1.4; cursor: pointer; }
@@ -221,7 +221,7 @@ function openQa(id?: string) {
 .hb-qa-search { width: 100%; }
 .hb-qa-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: #f8fafd; }
 .hb-qa-list > .hb-empty { flex: 0 0 auto; }
-.hb-qa-foot { padding: 6px 10px; border-top: 1px solid #eef2f7; font-size: 11px; color: #94a3b8; }
+.hb-qa-foot { padding: 6px 10px; border-top: 1px solid #eef2f7; font-size: 12px; color: #94a3b8; }
 /* 固定区不参与压缩，滚动只发生在聊天区 / QA 列表内 */
 .hb-head, .hb-compose, .hb-qa-head, .hb-qa-toolbar, .hb-qa-foot { flex: 0 0 auto; }
 @media (max-width: 760px) {

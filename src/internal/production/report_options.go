@@ -1,6 +1,7 @@
 package production
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -89,7 +90,17 @@ func registerReportOptions(api *httpapi.API) {
 			return httpapi.Error(400, "VALIDATION_ERROR", "work_order_id 必填")
 		}
 		rows, err := api.DB.Query(r.Context(), `SELECT b.id,b.bundle_no,b.color,b.size,b.current_qty,COALESCE(NULLIF(b.bed_no,''),co.bed_no,'') AS bed_no,
-			(SELECT COUNT(*) FROM work_report wr WHERE wr.tenant_id=b.tenant_id AND wr.bundle_id=b.id AND wr.report_kind<>'reversal' AND wr.review_status IN ('pending','approved') AND NOT EXISTS (SELECT 1 FROM work_report rv WHERE rv.tenant_id=wr.tenant_id AND rv.original_report_id=wr.id AND rv.report_kind='reversal'))
+			(SELECT COUNT(*) FROM work_report wr WHERE wr.tenant_id=b.tenant_id AND wr.bundle_id=b.id AND wr.report_kind<>'reversal' AND wr.review_status IN ('pending','approved') AND NOT EXISTS (SELECT 1 FROM work_report rv WHERE rv.tenant_id=wr.tenant_id AND rv.original_report_id=wr.id AND rv.report_kind='reversal')),
+			COALESCE((SELECT SUM(wr.good_qty+wr.defect_qty) FROM work_report wr WHERE wr.tenant_id=b.tenant_id AND wr.bundle_id=b.id AND wr.report_kind<>'reversal' AND wr.review_status IN ('pending','approved') AND NOT EXISTS (SELECT 1 FROM work_report rv WHERE rv.tenant_id=wr.tenant_id AND rv.original_report_id=wr.id AND rv.report_kind='reversal')),0),
+			COALESCE((SELECT json_agg(json_build_object(
+				'bundle_part_id', bp.id,
+				'part_code', COALESCE(bp.part_code,''),
+				'part_name', COALESCE(bp.part_name,''),
+				'part_qty', COALESCE(bp.qty,0),
+				'ticket_id', COALESCE(t.id,''),
+				'public_code', COALESCE(t.public_code,''),
+				'reported', COALESCE((SELECT SUM(wr.good_qty+wr.defect_qty) FROM work_report wr WHERE wr.tenant_id=bp.tenant_id AND wr.bundle_id=bp.bundle_id AND COALESCE(wr.bundle_part_id,'')=bp.id AND wr.report_kind<>'reversal' AND wr.review_status IN ('pending','approved') AND NOT EXISTS (SELECT 1 FROM work_report rv WHERE rv.tenant_id=wr.tenant_id AND rv.original_report_id=wr.id AND rv.report_kind='reversal')),0)
+			) ORDER BY bp.sort_no) FROM bundle_part bp LEFT JOIN ticket t ON t.tenant_id=bp.tenant_id AND t.bundle_id=bp.bundle_id AND t.bundle_part_id=bp.id WHERE bp.tenant_id=b.tenant_id AND bp.bundle_id=b.id AND bp.status='active'), '[]'::json)::text
 			FROM bundle b
 			LEFT JOIN cutting_detail cd ON cd.tenant_id=b.tenant_id AND cd.id=b.cutting_detail_id
 			LEFT JOIN cutting_order co ON co.tenant_id=cd.tenant_id AND co.id=cd.cutting_order_id
@@ -101,14 +112,18 @@ func registerReportOptions(api *httpapi.API) {
 		defer rows.Close()
 		items := []map[string]any{}
 		for rows.Next() {
-			var id, bundleNo, color, size, bedNo string
-			var qty, reportCount int64
-			if err := rows.Scan(&id, &bundleNo, &color, &size, &qty, &bedNo, &reportCount); err != nil {
+			var id, bundleNo, color, size, bedNo, rawParts string
+			var qty, reportCount, reportedQty int64
+			if err := rows.Scan(&id, &bundleNo, &color, &size, &qty, &bedNo, &reportCount, &reportedQty, &rawParts); err != nil {
 				return err
+			}
+			parts := []map[string]any{}
+			if rawParts != "" {
+				_ = json.Unmarshal([]byte(rawParts), &parts)
 			}
 			items = append(items, map[string]any{
 				"bundle_id": id, "bundle_no": bundleNo, "color": color, "size": size,
-				"current_qty": qty, "bed_no": bedNo, "report_count": reportCount,
+				"current_qty": qty, "bed_no": bedNo, "report_count": reportCount, "reported_qty": reportedQty, "parts": parts,
 			})
 		}
 		if err := rows.Err(); err != nil {
@@ -124,7 +139,7 @@ func registerReportOptions(api *httpapi.API) {
 		if bundleID == "" {
 			return httpapi.Error(400, "VALIDATION_ERROR", "bundle_id 必填")
 		}
-		result, err := buildBundleReportContext(r.Context(), api, p, bundleID)
+		result, err := buildBundleReportContext(r.Context(), api, p, bundleID, "")
 		if err != nil {
 			return err
 		}

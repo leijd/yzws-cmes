@@ -670,13 +670,13 @@ onBeforeUnmount(() => { if (flowTimer) window.clearInterval(flowTimer); stopQrPo
 .zs-tenant:hover{border-color:#2563eb;background:#f5f9ff}
 .zs-tenant:disabled{opacity:.6;cursor:wait}
 .zs-tenant.trial{border-color:#bfdbfe;background:#f0f7ff}
-.zs-tenant-badge{flex:none;font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;color:#1d4ed8;background:#dbeafe}
+.zs-tenant-badge{flex:none;font-size: 12px;font-weight:700;padding:3px 8px;border-radius:999px;color:#1d4ed8;background:#dbeafe}
 .zs-tenant.trial .zs-tenant-badge{color:#065f46;background:#d1fae5}
 .zs-tenant-body{display:flex;flex-direction:column;gap:2px;min-width:0}
 .zs-tenant-body strong{font-size:14px;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.zs-tenant-body small{font-size:11.5px;color:#667085}
+.zs-tenant-body small{font-size: 12px;color:#667085}
 .zs-tenant-go{margin-left:auto;flex:none;font-size:12.5px;font-weight:600;color:#2563eb}
-.zs-safe-tip{margin:8px 0 0;font-size:11.5px;color:#98a2b3}
+.zs-safe-tip{margin:8px 0 0;font-size: 12px;color:#98a2b3}
 .zs-links{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:16px;font-size:13px}
 .zs-links>button{border:0;background:transparent;color:#667085;font-size:13px;cursor:pointer;padding:0}
 .zs-links>button:hover{color:#2563eb}
@@ -731,7 +731,7 @@ onBeforeUnmount(() => { if (flowTimer) window.clearInterval(flowTimer); stopQrPo
 .zs-qr-note{font-size:12px!important;color:#8b9ac0!important;line-height:1.7}
 .zs-qr-warn{font-size:12.5px!important;color:#b54708!important;line-height:1.7}
 .zs-qr-target{margin:8px 0 0!important;padding:7px 9px;border-radius:8px;background:#f6f9ff;border:1px solid #e3ecfb;
-  font-size:11px!important;line-height:1.5!important;color:#667085!important;word-break:break-all}
+  font-size: 12px!important;line-height:1.5!important;color:#667085!important;word-break:break-all}
 .zs-qr-close{position:absolute;top:10px;right:10px;width:30px;height:30px;border:0;background:#f2f5fb;color:#667085;border-radius:50%;cursor:pointer;font-size:14px}
 .zs-qr-close:hover{background:#e7edf7}
 .zs-qr-mock{margin-top:14px;border:1px solid #dbe4f3;background:#f4f8ff;color:#2563eb;border-radius:8px;padding:8px 16px;font-size:13px;font-weight:600;cursor:pointer}

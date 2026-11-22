@@ -116,7 +116,7 @@ onMounted(load)
   background:linear-gradient(135deg,#2563eb,#06b6d4)}
 h1{margin:0 0 10px;font-size:22px}
 .cp-desc{margin:0 0 10px;font-size:13.5px;line-height:1.9;color:#475569}
-.cp-code{display:inline-block;margin-left:6px;font-size:11.5px;font-weight:700;color:#1d4ed8;background:#dbeafe;border-radius:999px;padding:2px 9px}
+.cp-code{display:inline-block;margin-left:6px;font-size: 12px;font-weight:700;color:#1d4ed8;background:#dbeafe;border-radius:999px;padding:2px 9px}
 .cp-note{font-size:12.5px;color:#0e7490;background:#ecfeff;border:1px solid #a5f3fc;border-radius:10px;padding:9px 12px;margin-bottom:16px}
 .cp-error{font-size:13px;color:#b42318;background:#fef3f2;border:1px solid #fecdca;border-radius:10px;padding:9px 12px;margin-bottom:14px}
 .cp-loading{font-size:13px;color:#94a3b8;padding:6px 0 12px}

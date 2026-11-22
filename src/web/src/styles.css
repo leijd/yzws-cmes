@@ -32,3 +32,4 @@
 /* 入库明细列：列宽与固定列由 MaterialReceiptsPage 内联 style 动态控制 */
 .receipt-lines td > input.cell-input{width:100%;min-width:0;box-sizing:border-box}
 .receipt-lines td > input.cell-input.half{width:calc(50% - 3px);margin-right:6px}
+html,body,#app{font-size:12px}

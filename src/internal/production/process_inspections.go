@@ -27,14 +27,18 @@ func registerProcessInspections(api *httpapi.API) {
 }
 
 func listProcessInspections(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	rows, err := api.DB.Query(r.Context(), `SELECT pi.id,pi.inspection_no,pi.work_order_id,wo.work_order_code,pi.project_id,pj.project_code,pi.product_id,pr.product_code,pr.name,
-		pi.process_snapshot_id,pi.process_code,pi.process_name,pi.bundle_id,b.bundle_no,b.color,b.size,
+	rows, err := api.DB.Query(r.Context(), `SELECT pi.id,pi.inspection_no,pi.work_order_id,wo.work_order_code,pi.project_id,pj.project_code,pi.product_id,pr.product_code,pr.name,COALESCE(pr.spec,''),
+		COALESCE(co.cutting_no,''),
+		(SELECT string_agg(COALESCE(bp.part_name,bp.part_code), '、' ORDER BY bp.sort_no,bp.id) FROM bundle_part bp WHERE bp.tenant_id=pi.tenant_id AND bp.bundle_id=pi.bundle_id AND bp.status='active'),
+		pi.process_snapshot_id,pi.process_code,pi.process_name,pi.bundle_id,b.bundle_no,b.color,b.size,COALESCE(pi.part_text,''),
 		pi.inspected_qty,pi.passed_qty,pi.rework_qty,pi.scrapped_qty,pi.inspector_employee_id,COALESCE(e.name,''),pi.status,COALESCE(pi.remark,''),pi.version,pi.created_at
 		FROM process_inspection pi
 		JOIN work_order wo ON wo.tenant_id=pi.tenant_id AND wo.id=pi.work_order_id
 		JOIN project pj ON pj.tenant_id=pi.tenant_id AND pj.id=pi.project_id
 		JOIN product pr ON pr.tenant_id=pi.tenant_id AND pr.id=pi.product_id
 		JOIN bundle b ON b.tenant_id=pi.tenant_id AND b.id=pi.bundle_id
+		LEFT JOIN cutting_detail cd ON cd.tenant_id=b.tenant_id AND cd.id=b.cutting_detail_id
+		LEFT JOIN cutting_order co ON co.tenant_id=cd.tenant_id AND co.id=cd.cutting_order_id
 		LEFT JOIN employee e ON e.tenant_id=pi.tenant_id AND e.id=pi.inspector_employee_id
 		WHERE pi.tenant_id=$1 ORDER BY pi.created_at DESC LIMIT 200`, p.TenantID)
 	if err != nil {
@@ -43,17 +47,18 @@ func listProcessInspections(api *httpapi.API, w http.ResponseWriter, r *http.Req
 	defer rows.Close()
 	items := []map[string]any{}
 	for rows.Next() {
-		var id, no, workOrderID, workOrderCode, projectID, projectCode, productID, productCode, productName string
+		var id, no, workOrderID, workOrderCode, projectID, projectCode, productID, productCode, productName, spec, cuttingNo, partText, inspectionPart string
 		var processSnapshotID, processCode, processName, bundleID, bundleNo, color, size, inspectorID, inspectorName, status, remark string
 		var inspected, passed, rework, scrapped, version, createdAt int64
-		if err := rows.Scan(&id, &no, &workOrderID, &workOrderCode, &projectID, &projectCode, &productID, &productCode, &productName,
-			&processSnapshotID, &processCode, &processName, &bundleID, &bundleNo, &color, &size,
+		if err := rows.Scan(&id, &no, &workOrderID, &workOrderCode, &projectID, &projectCode, &productID, &productCode, &productName, &spec, &cuttingNo, &partText,
+			&processSnapshotID, &processCode, &processName, &bundleID, &bundleNo, &color, &size, &inspectionPart,
 			&inspected, &passed, &rework, &scrapped, &inspectorID, &inspectorName, &status, &remark, &version, &createdAt); err != nil {
 			return err
 		}
 		items = append(items, map[string]any{
 			"id": id, "inspection_no": no, "work_order_id": workOrderID, "work_order_code": workOrderCode,
 			"project_id": projectID, "project_code": projectCode, "product_id": productID, "product_code": productCode, "product_name": productName,
+			"spec": spec, "cutting_no": cuttingNo, "part_text": partText, "inspection_part": inspectionPart,
 			"process_snapshot_id": processSnapshotID, "process_code": processCode, "process_name": processName,
 			"bundle_id": bundleID, "bundle_no": bundleNo, "color": color, "size": size,
 			"inspected_qty": inspected, "passed_qty": passed, "rework_qty": rework, "scrapped_qty": scrapped,
@@ -73,6 +78,7 @@ func createProcessInspection(api *httpapi.API, w http.ResponseWriter, r *http.Re
 		WorkOrderID          string `json:"work_order_id"`
 		ProcessSnapshotID    string `json:"process_snapshot_id"`
 		BundleID             string `json:"bundle_id"`
+		PartText             string `json:"part_text"`
 		InspectedQty         int64  `json:"inspected_qty"`
 		PassedQty            int64  `json:"passed_qty"`
 		ReworkQty            int64  `json:"rework_qty"`
@@ -85,6 +91,9 @@ func createProcessInspection(api *httpapi.API, w http.ResponseWriter, r *http.Re
 	}
 	if in.WorkOrderID == "" || in.ProcessSnapshotID == "" || in.BundleID == "" || in.InspectedQty <= 0 || in.InspectedQty != in.PassedQty+in.ReworkQty+in.ScrappedQty {
 		return httpapi.Error(400, "VALIDATION_ERROR", "工单、工序、扎和巡检数量必填，且巡检数=合格+返工+报废")
+	}
+	if strings.TrimSpace(in.PartText) == "" {
+		return httpapi.Error(400, "VALIDATION_ERROR", "请选择部位")
 	}
 	if in.InspectorEmployeeID == "" {
 		in.InspectorEmployeeID = p.EmployeeID
@@ -116,8 +125,8 @@ func createProcessInspection(api *httpapi.API, w http.ResponseWriter, r *http.Re
 	if inspectionNo == "" {
 		inspectionNo = "PI-" + platform.ID()[:12]
 	}
-	if _, err := tx.Exec(r.Context(), `INSERT INTO process_inspection(tenant_id,id,inspection_no,work_order_id,project_id,product_id,process_snapshot_id,process_code,process_name,bundle_id,inspected_qty,passed_qty,rework_qty,scrapped_qty,inspector_employee_id,inspection_date,status,remark,created_at,created_by,created_node,updated_at,updated_by,updated_node,version)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'pending',$17,$16,$18,$19,$16,$18,$19,1)`, p.TenantID, id, inspectionNo, in.WorkOrderID, projectID, productID, in.ProcessSnapshotID, processCode, processName, in.BundleID, in.InspectedQty, in.PassedQty, in.ReworkQty, in.ScrappedQty, in.InspectorEmployeeID, now, optionalText(&in.Remark), p.UserID, api.Config.NodeID); err != nil {
+	if _, err := tx.Exec(r.Context(), `INSERT INTO process_inspection(tenant_id,id,inspection_no,work_order_id,project_id,product_id,process_snapshot_id,process_code,process_name,bundle_id,part_text,inspected_qty,passed_qty,rework_qty,scrapped_qty,inspector_employee_id,inspection_date,status,remark,created_at,created_by,created_node,updated_at,updated_by,updated_node,version)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'pending',$18,$17,$19,$20,$17,$19,$20,1)`, p.TenantID, id, inspectionNo, in.WorkOrderID, projectID, productID, in.ProcessSnapshotID, processCode, processName, in.BundleID, optionalText(&in.PartText), in.InspectedQty, in.PassedQty, in.ReworkQty, in.ScrappedQty, in.InspectorEmployeeID, now, optionalText(&in.Remark), p.UserID, api.Config.NodeID); err != nil {
 		if isUniqueViolation(err) {
 			return httpapi.Error(409, "DUPLICATE_INSPECTION", "巡检单号已存在")
 		}

@@ -260,8 +260,8 @@ onBeforeUnmount(() => {
 .brand-menu-item:hover{background:#f2f6ff}
 .brand-menu-item.current{color:#2563eb;font-weight:600}
 .reminder-button{position:relative;border:1px solid #c7dcff;background:white;border-radius:8px;padding:6px 12px;color:#17255f;cursor:pointer;font-size:13px}
-.reminder-badge{display:inline-block;margin-left:6px;min-width:18px;padding:0 5px;border-radius:9px;background:#e11d48;color:#fff;font-size:11px;line-height:18px;text-align:center}
-.nav-badge{display:inline-block;margin-left:auto;min-width:18px;padding:0 5px;border-radius:9px;background:#e11d48;color:#fff;font-size:11px;line-height:18px;text-align:center}
+.reminder-badge{display:inline-block;margin-left:6px;min-width:18px;padding:0 5px;border-radius:9px;background:#e11d48;color:#fff;font-size: 12px;line-height:18px;text-align:center}
+.nav-badge{display:inline-block;margin-left:auto;min-width:18px;padding:0 5px;border-radius:9px;background:#e11d48;color:#fff;font-size: 12px;line-height:18px;text-align:center}
 .help-bot-entry{position:sticky;bottom:0;width:100%;margin-top:18px;display:flex;align-items:center;gap:10px;border:1px solid rgba(255,255,255,.18);border-radius:10px;background:rgba(37,99,235,.28);color:#e8f0ff;padding:10px 12px;font-size:13px;text-align:left}
 .help-bot-entry:hover{background:rgba(37,99,235,.55)}
 .hb-entry-icon{font-size:16px;flex:none}

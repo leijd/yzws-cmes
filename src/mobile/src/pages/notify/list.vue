@@ -151,6 +151,11 @@ async function open(item: NotifyItem) {
       // 标记失败不阻塞查看
     }
   }
+  /* 与网页端一致：已知业务类型的提醒直接跳到对应处理页面 */
+  if (item.type === "report_pending_review") {
+    uni.navigateTo({ url: "/pages/report/review" });
+    return;
+  }
   /* 移动版：点击提醒切换页面显示详情（网页版为弹窗）。
    * 敏感信息授权申请提醒带上 owner_id，详情页可展示请求信息并允许/拒绝。 */
   const query = [

@@ -14,6 +14,8 @@ const { has } = usePermissions()
 const canWorkOrderWrite = computed(() => has('work_order:write'))
 const canWorkOrderRelease = computed(() => has('work_order:release'))
 const canTaskAssign = computed(() => has('task:assign'))
+/* 无 work_order:read 的账号（如车工）看不到工单明细：不显示入口，也不发起无权限请求 */
+const canWorkOrderRead = computed(() => has('work_order:read'))
 
 /* ===== 生产工单列表 + 查询 ===== */
 const workOrders = ref<any[]>([])
@@ -65,12 +67,13 @@ async function load() {
   loading.value = false
 }
 async function ensureBasics() {
+  /* 全部静默加载：无权限的账号不弹"没有权限"，对应区块自然为空/不显示 */
   const loaders: Promise<void>[] = []
-  if (!projects.value.length) loaders.push(api<{ items: any[] }>('/projects').then(r => { projects.value = r.items }))
-  if (!workshops.value.length) loaders.push(api<{ items: any[] }>('/workshops').then(r => { workshops.value = r.items }))
-  if (!lines.value.length) loaders.push(api<{ items: any[] }>('/lines').then(r => { lines.value = r.items }))
+  if (!projects.value.length) loaders.push(api<{ items: any[] }>('/projects', {}, { silent: true }).then(r => { projects.value = r.items }).catch(() => {}))
+  if (!workshops.value.length) loaders.push(api<{ items: any[] }>('/workshops', {}, { silent: true }).then(r => { workshops.value = r.items }).catch(() => {}))
+  if (!lines.value.length) loaders.push(api<{ items: any[] }>('/lines', {}, { silent: true }).then(r => { lines.value = r.items }).catch(() => {}))
   if (!cuttingSheets.value.length) loaders.push(api<{ items: any[] }>('/cutting-sheets', {}, { silent: true }).then(r => { cuttingSheets.value = r.items }).catch(() => {}))
-  try { await Promise.all(loaders) } catch (e) { error.value = (e as Error).message }
+  await Promise.all(loaders)
 }
 
 const projectOptions = computed(() => projects.value.map(p => ({ value: p.id, label: `${p.project_code} · ${p.product_name || ''}` })))
@@ -191,13 +194,14 @@ async function releaseOrder(item: any) {
 const detailOrder = ref<any>(null)
 
 async function openDetail(item: any) {
+  if (!canWorkOrderRead.value) return
   error.value = ''
   await ensureBasics()
   try {
     const [order, sheets, participants] = await Promise.all([
       api<any>(`/work-orders/${item.id}`),
-      api<{ items: any[] }>(`/work-orders/${item.id}/cutting-sheets`),
-      api<{ items: any[] }>(`/work-orders/${item.id}/participants`),
+      api<{ items: any[] }>(`/work-orders/${item.id}/cutting-sheets`, {}, { silent: true }).catch(() => ({ items: [] as any[] })),
+      api<{ items: any[] }>(`/work-orders/${item.id}/participants`, {}, { silent: true }).catch(() => ({ items: [] as any[] })),
     ])
     detailOrder.value = order
     detailSheets.value = sheets.items
@@ -285,7 +289,7 @@ onMounted(load)
     <div class="toolbar"><input v-model="woKeyword" class="search-input" placeholder="搜索工单编号、订单号或产品" @keyup.enter="applySearch"><button class="button secondary" @click="applySearch">检索</button></div>
     <PageState :loading="loading" />
     <div v-if="!loading" class="tasks-table-block">
-      <div class="table-wrap orders-table-wrap"><table><thead><tr><th>工单编号</th><th>订单号</th><th>产品</th><th>计划数</th><th>完成入库</th><th>状态</th><th>生产线</th><th>裁床单</th><th>操作</th></tr></thead><tbody><tr v-for="item in pagedOrders" :key="item.id"><td><strong>{{ item.work_order_code }}</strong></td><td>{{ item.project_code || '—' }}</td><td>{{ item.product_name }}</td><td>{{ item.planned_product_qty }}</td><td>{{ item.approved_good_qty }}</td><td><span class="status" :class="item.status">{{ workOrderStatusText[item.status] || item.status }}</span></td><td>{{ item.line_name || '—' }}</td><td>{{ item.sheet_count || 0 }}</td><td><button v-if="canWorkOrderRelease && item.status === 'pending_release'" class="button link" @click="releaseOrder(item)">下发</button><button v-if="canWorkOrderWrite" class="button link" @click="openEditOrder(item)">编辑</button><button v-if="canWorkOrderWrite" class="button link text-danger" @click="removeOrder(item)">删除</button><button class="button link" @click="openDetail(item)">明细</button></td></tr></tbody></table><PageState :empty="!filteredOrders.length" /></div>
+      <div class="table-wrap orders-table-wrap"><table><thead><tr><th>工单编号</th><th>订单号</th><th>产品</th><th>计划数</th><th>完成入库</th><th>状态</th><th>生产线</th><th>裁床单</th><th>操作</th></tr></thead><tbody><tr v-for="item in pagedOrders" :key="item.id"><td><strong>{{ item.work_order_code }}</strong></td><td>{{ item.project_code || '—' }}</td><td>{{ item.product_name }}</td><td>{{ item.planned_product_qty }}</td><td>{{ item.approved_good_qty }}</td><td><span class="status" :class="item.status">{{ workOrderStatusText[item.status] || item.status }}</span></td><td>{{ item.line_name || '—' }}</td><td>{{ item.sheet_count || 0 }}</td><td><button v-if="canWorkOrderRelease && item.status === 'pending_release'" class="button link" @click="releaseOrder(item)">下发</button><button v-if="canWorkOrderWrite" class="button link" @click="openEditOrder(item)">编辑</button><button v-if="canWorkOrderWrite" class="button link text-danger" @click="removeOrder(item)">删除</button><button v-if="canWorkOrderRead" class="button link" @click="openDetail(item)">明细</button></td></tr></tbody></table><PageState :empty="!filteredOrders.length" /></div>
       <div v-if="filteredOrders.length" class="table-pager">
         <span class="pager-info">共 {{ filteredOrders.length }} 条 · 第 {{ orderPage }} / {{ orderPageCount }} 页</span>
         <select v-model.number="orderPageSize" class="pager-size" @change="onOrderPageSizeChange"><option :value="5">5 条/页</option><option :value="10">10 条/页</option><option :value="20">20 条/页</option><option :value="50">50 条/页</option></select>
@@ -408,7 +412,7 @@ onMounted(load)
 .check-list{display:flex;flex-wrap:wrap;gap:6px 16px;max-height:140px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:8px 10px}
 .check-item{display:flex;align-items:center;gap:5px;font-size:13px;white-space:nowrap}
 .check-item input{width:auto;min-width:0}
-.check-item em{font-style:normal;color:var(--primary);font-size:11px}
+.check-item em{font-style:normal;color:var(--primary);font-size: 12px}
 .static-list .check-item{padding:2px 6px;border-radius:6px;background:#f7f9fc}
 .wo-form-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px;flex:0 0 auto}
 .wo-form-grid .field{min-width:0}

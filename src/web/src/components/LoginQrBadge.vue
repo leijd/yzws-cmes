@@ -190,7 +190,7 @@ onBeforeUnmount(stopPolling)
   cursor:pointer;display:grid;place-items:center;transition:transform .16s,box-shadow .16s;z-index:2}
 .qr-badge:hover{transform:scale(1.06);box-shadow:0 6px 18px rgba(23,37,95,.22)}
 .qr-badge img{width:100%;height:100%;display:block;image-rendering:auto}
-.qr-ph{font-size:10px;color:#8b9ac0;line-height:1.2}
+.qr-ph{font-size: 12px;color:#8b9ac0;line-height:1.2}
 /* 弹层 */
 .qr-overlay{position:fixed;inset:0;background:rgba(10,20,50,.48);backdrop-filter:blur(4px);
   display:grid;place-items:center;z-index:200;padding:20px}
@@ -218,9 +218,9 @@ onBeforeUnmount(stopPolling)
 .qr-refresh:hover{border-color:#2563eb}
 .qr-trouble{margin-top:16px;padding:12px 14px;border-radius:12px;background:#f6f9ff;border:1px solid #e3ecfb;text-align:left}
 .qr-trouble-title{margin:0 0 6px;font-size:12.5px;font-weight:700;color:#17255f}
-.qr-trouble-note{margin:0;font-size:11.5px;line-height:1.7;color:#667085}
+.qr-trouble-note{margin:0;font-size: 12px;line-height:1.7;color:#667085}
 .qr-target{margin:8px 0 0;padding:7px 9px;border-radius:8px;background:#fff;border:1px solid #e3ecfb;
-  font-size:11px;line-height:1.5;color:#667085;word-break:break-all;max-height:44px;overflow:hidden}
+  font-size: 12px;line-height:1.5;color:#667085;word-break:break-all;max-height:44px;overflow:hidden}
 .qr-trouble-actions{display:flex;gap:8px;margin-top:10px}
 .qr-copy,.qr-account{flex:1;border-radius:8px;padding:8px 6px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit}
 .qr-copy{border:1px solid #dbe4f3;background:#fff;color:#2563eb}

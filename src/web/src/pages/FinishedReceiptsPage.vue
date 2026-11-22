@@ -136,11 +136,11 @@ h4 { font-size: 13px; margin: 14px 0 8px; }
 .btn-primary { padding: 7px 14px; border: 0; border-radius: 7px; background: linear-gradient(135deg,#2F6BFF,#5B8BFF); color: #fff; font-size: 13px; cursor: pointer; }
 .btn-primary:disabled { opacity: .55; }
 .btn-outline { padding: 6px 12px; border: 1px solid #DDE3EE; border-radius: 7px; background: #fff; font-size: 12px; cursor: pointer; }
-.btn-mini { padding: 3px 8px; margin-right: 4px; border: 1px solid #E5E8EF; border-radius: 6px; background: #fff; font-size: 11px; cursor: pointer; }
+.btn-mini { padding: 3px 8px; margin-right: 4px; border: 1px solid #E5E8EF; border-radius: 6px; background: #fff; font-size: 12px; cursor: pointer; }
 .btn-mini.danger { color: #DC2626; }
 .alert-error { color: #DC2626; background: #FEF2F2; border: 1px solid #FECACA; padding: 8px 12px; border-radius: 7px; font-size: 12px; }
 .alert-ok { color: #16A34A; background: #F0FDF4; border: 1px solid #BBF7D0; padding: 8px 12px; border-radius: 7px; font-size: 12px; }
-.status { padding: 2px 8px; border-radius: 9px; font-size: 11px; background: #F1F3F7; }
+.status { padding: 2px 8px; border-radius: 9px; font-size: 12px; background: #F1F3F7; }
 .status.approved { background: #DCFCE7; color: #16A34A; }
 .empty { text-align: center; color: #8A9099; padding: 20px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

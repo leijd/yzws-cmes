@@ -190,7 +190,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .ta-existing{display:flex;align-items:center;justify-content:space-between;gap:10px;
   margin-top:10px;font-size:12.5px;color:#667085}
 .ta-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
-  margin-top:18px;padding-top:14px;border-top:1px solid #eef2fa;font-size:11.5px;color:#98a2b3}
+  margin-top:18px;padding-top:14px;border-top:1px solid #eef2fa;font-size: 12px;color:#98a2b3}
 .ta-foot a{color:#2563eb;font-weight:600}
 .ta-foot a:hover{text-decoration:underline}
 @media(max-width:600px){

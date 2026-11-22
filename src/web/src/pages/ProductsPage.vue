@@ -655,11 +655,11 @@ onUnmounted(() => {
 .topo-legend .legend-tip{margin-left:8px;color:#667085}
 .topo-tips{margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:#f8fbff;overflow:hidden}
 .topo-tips-head{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;padding:8px 12px;font-size:12px;font-weight:700;color:#17255f;cursor:pointer;text-align:left}
-.tips-icon{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;background:#2563eb;color:#fff;font-size:11px;flex:none}
+.tips-icon{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;background:#2563eb;color:#fff;font-size: 12px;flex:none}
 .tips-toggle{margin-left:auto;color:#2563eb;font-weight:500}
 .topo-tips-body{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 20px;padding:0 12px 10px;font-size:12px;color:#475467;line-height:1.6}
 .topo-tips-body b{color:#17255f}
-.topo-tips-body kbd{border:1px solid #c7dcff;border-bottom-width:2px;border-radius:4px;padding:0 5px;background:#fff;font-size:11px;color:#2563eb}
+.topo-tips-body kbd{border:1px solid #c7dcff;border-bottom-width:2px;border-radius:4px;padding:0 5px;background:#fff;font-size: 12px;color:#2563eb}
 .topo-canvas-wrap{position:relative;overflow:auto;max-height:52vh;border:1px solid var(--border);border-radius:10px;background:
   radial-gradient(circle,#d9e2f0 1px,transparent 1px) 0 0/20px 20px,#fbfdff}
 .topo-canvas{display:block}
@@ -673,9 +673,9 @@ onUnmounted(() => {
 .topo-node.parallel .node-box{stroke:#f79009;stroke-width:2}
 .topo-node.selected .node-box{stroke:#2563eb;stroke-width:2.5}
 .topo-node.linking .node-box{stroke:#12b76a;stroke-width:2.5;stroke-dasharray:5 3}
-.topo-node .node-code{font-size:11px;fill:#667085}
+.topo-node .node-code{font-size: 12px;fill:#667085}
 .topo-node .node-name{font-size:15px;font-weight:700;fill:#17255f}
-.topo-node .node-meta{font-size:11px;fill:#475467}
+.topo-node .node-meta{font-size: 12px;fill:#475467}
 .topo-node .node-flag{fill:#f79009}
 .topo-node .node-star{fill:#f79009;font-size:13px}
 .topo-inspector{margin-top:12px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:#fbfdff}

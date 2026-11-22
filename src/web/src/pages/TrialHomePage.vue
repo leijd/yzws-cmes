@@ -573,7 +573,7 @@ function openModule(name: string) {
 .th-brand-menu-item{display:block;width:100%;text-align:left;padding:10px 12px;border:0;background:transparent;border-radius:8px;font-size:14px;color:#24365e;cursor:pointer}
 .th-brand-menu-item:hover{background:#f2f6ff}
 .th-brand-menu-item.current{color:#2563eb;font-weight:600}
-.th-brand small{display:block;font-size:11px;font-weight:500;color:#7b8ab0}
+.th-brand small{display:block;font-size: 12px;font-weight:500;color:#7b8ab0}
 .th-brand-mark{display:grid;place-items:center;width:36px;height:36px;border-radius:10px;color:#fff;font-size:15px;
   background:linear-gradient(135deg,#2563eb,#06b6d4);box-shadow:0 4px 12px rgba(37,99,235,.3)}
 .th-brand-logo{width:36px;height:36px;border-radius:9px;object-fit:contain;background:#fff;border:1px solid #e3ecfb;padding:2px}
@@ -683,7 +683,7 @@ function openModule(name: string) {
   background:rgba(255,255,255,.2);font-size:13px;padding-left:2px}
 .th-start-fab-text{display:flex;flex-direction:column;gap:2px}
 .th-start-fab-text strong{font-size:17px;letter-spacing:.04em;white-space:nowrap}
-.th-start-fab-text small{font-size:11px;color:rgba(255,255,255,.82);white-space:nowrap}
+.th-start-fab-text small{font-size: 12px;color:rgba(255,255,255,.82);white-space:nowrap}
 @keyframes thPulse{0%,100%{opacity:.55}50%{opacity:1}}
 /* 首次进入密码条：固定在页面底部中部 */
 .th-password-bar{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:95;width:min(560px,calc(100% - 32px));

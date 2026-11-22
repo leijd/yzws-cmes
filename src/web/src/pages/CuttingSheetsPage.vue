@@ -160,6 +160,18 @@ async function createSheet() {
   } catch (e) { error.value = (e as Error).message } finally { saving.value = false }
 }
 
+async function removeSheet(s: any) {
+  /* 删除需两次确认（流转安全要求） */
+  if (!window.confirm(`确认删除裁床单 ${s.cutting_no}？其床次行与扎号明细将一并删除。`)) return
+  if (!window.confirm('再次确认：删除后不可恢复，且会移除相关草稿与明细记录。确定继续删除？')) return
+  error.value = ''
+  try {
+    await api(`/cutting-sheets/${s.id}`, { method: 'DELETE' })
+    notice.value = `裁床单 ${s.cutting_no} 已删除`
+    await load()
+  } catch (e) { error.value = (e as Error).message }
+}
+
 async function openSheet(id: string) {
   loading.value = true; error.value = ''
   try {
@@ -269,9 +281,19 @@ function removeDetail(index: number) {
 function duplicateDetail(index: number) {
   const n = Math.max(1, Math.min(50, Number(copyRows.value) || 1))
   const src = detailRows.value[index]
+  const base = Number(src.bundle_no)
+  const numeric = src.bundle_no !== '' && Number.isFinite(base)
+  /* 被插入行后面的行扎号整体后移 n，保持全表顺序（仅数字扎号可调整） */
+  if (numeric) {
+    for (let j = index + 1; j < detailRows.value.length; j++) {
+      const bn = Number(detailRows.value[j].bundle_no)
+      if (detailRows.value[j].bundle_no !== '' && Number.isFinite(bn)) detailRows.value[j].bundle_no = String(bn + n)
+    }
+  }
   for (let i = 0; i < n; i++) {
     detailRows.value.splice(index + 1 + i, 0, hydrateRow({ ...JSON.parse(JSON.stringify(src)), id: '', _uid: '', locked: false,
-      bundle_no: '', parts_text: partsText(src) }))
+      /* 新行扎号按上一行逐行累加：src+1、src+2… */
+      bundle_no: numeric ? String(base + i + 1) : '', parts_text: partsText(src) }))
   }
   detailRows.value.forEach((r, i) => { r.sort_no = i + 1 })
 }
@@ -306,6 +328,8 @@ async function saveDetails() {
 }
 async function publish() {
   if (unsavedBedDetail.value || !activeBed.value?.id) { error.value = '该床次尚未保存，请先保存上级表格及明细后再发布'; return }
+  /* 流转到下一步（生成扎号与菲票、裁床单锁定）：弹窗确认 */
+  if (!window.confirm(`确认把床次 ${activeBed.value.bed_no || ''} 发布到工单？\n发布后将生成扎号与菲票，裁床单进入锁定流程，不可删除。`)) return
   saving.value = true; error.value = ''
   try {
     const res = await api<{ bundles: number; tickets?: number }>(`/cutting-sheets/${detail.value.id}/publish`, {
@@ -469,7 +493,7 @@ onMounted(load)
             <td>{{ s.customer_name || '—' }}</td>
             <td>{{ s.bed_count }}</td>
             <td><span class="status" :class="s.status">{{ sheetStatusText[s.status] || s.status }}</span></td>
-            <td><button type="button" class="btn-link" @click="openSheet(s.id)">{{ state === 'history' ? '查看' : '继续处理' }}</button></td>
+            <td><button type="button" class="btn-link" @click="openSheet(s.id)">{{ state === 'history' ? '查看' : '继续处理' }}</button><button v-if="canWrite && s.status !== 'published'" type="button" class="btn-link danger" @click="removeSheet(s)">删除</button></td>
           </tr>
           <tr v-if="!filteredSheets.length"><td colspan="8" class="empty">当前状态下暂无裁床单</td></tr>
         </tbody>
@@ -630,6 +654,7 @@ h2 { margin: 0; font-size: 18px; font-weight: 600; color: #1F2329; }
 .btn-outline { padding: 6px 12px; border: 1px solid #DDE3EE; border-radius: 7px; background: #fff; color: #4E5562; font-size: 12pt; cursor: pointer; }
 .btn-outline:hover { border-color: #2F6BFF; color: #2F6BFF; }
 .btn-link { border: 0; background: none; color: #2F6BFF; cursor: pointer; font-size: 12pt; }
+.btn-link.danger { color: #DC2626; }
 .btn-mini { padding: 2px 6px; margin: 1px; border: 1px solid #E5E8EF; border-radius: 5px; background: #fff; font-size: 12pt; cursor: pointer; white-space: nowrap; }
 .btn-mini.danger { color: #DC2626; }
 .alert-error { color: #DC2626; background: #FEF2F2; border: 1px solid #FECACA; padding: 8px 12px; border-radius: 7px; font-size: 12pt; }

@@ -250,7 +250,7 @@ onBeforeUnmount(() => {
 .ga-card{position:fixed;z-index:1180;width:320px;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:14px 16px;
   box-shadow:0 18px 48px rgba(15,23,42,.25)}
 .ga-card-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
-.ga-progress{font-size:11px;font-weight:700;color:#1d4ed8;background:#dbeafe;border-radius:999px;padding:2px 8px}
+.ga-progress{font-size: 12px;font-weight:700;color:#1d4ed8;background:#dbeafe;border-radius:999px;padding:2px 8px}
 .ga-card-head strong{font-size:15px;color:#0f172a}
 .ga-card p{margin:4px 0 12px;font-size:13px;line-height:1.7;color:#475569}
 .ga-chips{display:flex;flex-wrap:wrap;gap:6px}

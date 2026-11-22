@@ -228,7 +228,7 @@ const roadmap = [
 .p-nav{position:sticky;top:0;z-index:50;background:rgba(255,255,255,.92);backdrop-filter:blur(10px);border-bottom:1px solid #eef1f6}
 .p-nav-inner{max-width:1180px;margin:0 auto;height:64px;display:flex;align-items:center;gap:28px;padding:0 24px}
 .p-brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:18px;letter-spacing:-.01em}
-.p-brand small{display:block;font-size:11px;font-weight:500;color:#7a8699}
+.p-brand small{display:block;font-size: 12px;font-weight:500;color:#7a8699}
 .p-brand-mark{display:grid;place-items:center;width:34px;height:34px;border-radius:9px;background:#155eef;color:#fff;font-size:13px;flex-shrink:0}
 .p-links{display:flex;gap:22px;margin-left:auto}
 .p-links a{font-size:14px;color:#475467}.p-links a:hover{color:#155eef}

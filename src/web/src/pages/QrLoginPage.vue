@@ -250,7 +250,7 @@ async function cancel() {
 .qr-primary:disabled{opacity:.55;cursor:not-allowed}
 .qr-cancel{margin-top:14px;border:0;background:transparent;color:#667085;font-size:13.5px;cursor:pointer}
 .qr-cancel:hover{color:#2563eb}
-.qr-foot{margin-top:32px;padding-top:16px;border-top:1px solid #eef2f7;font-size:11.5px;color:#98a2b3}
+.qr-foot{margin-top:32px;padding-top:16px;border-top:1px solid #eef2f7;font-size: 12px;color:#98a2b3}
 .qr-form{display:flex;flex-direction:column;gap:10px;margin:18px 0 14px;text-align:left}
 .qr-form input{width:100%;border:1px solid #d7e1f0;border-radius:10px;padding:12px 13px;font-size:14.5px;
   font-family:inherit;color:#17255f;outline:none;box-sizing:border-box}

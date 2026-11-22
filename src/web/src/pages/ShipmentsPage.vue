@@ -164,13 +164,13 @@ h4 { font-size: 13px; margin: 16px 0 8px; }
 .btn-primary { padding: 7px 14px; border: 0; border-radius: 7px; background: linear-gradient(135deg,#2F6BFF,#5B8BFF); color: #fff; font-size: 13px; cursor: pointer; }
 .btn-primary:disabled { opacity: .55; }
 .btn-outline { padding: 6px 12px; border: 1px solid #DDE3EE; border-radius: 7px; background: #fff; font-size: 12px; cursor: pointer; }
-.btn-mini { padding: 3px 8px; border: 1px solid #E5E8EF; border-radius: 6px; background: #fff; font-size: 11px; cursor: pointer; margin-right: 4px; }
+.btn-mini { padding: 3px 8px; border: 1px solid #E5E8EF; border-radius: 6px; background: #fff; font-size: 12px; cursor: pointer; margin-right: 4px; }
 .btn-mini.danger { color: #DC2626; }
 .alert-error { color: #DC2626; background: #FEF2F2; border: 1px solid #FECACA; padding: 8px 12px; border-radius: 7px; font-size: 12px; }
 .alert-ok { color: #16A34A; background: #F0FDF4; border: 1px solid #BBF7D0; padding: 8px 12px; border-radius: 7px; font-size: 12px; }
-.status { padding: 2px 8px; border-radius: 9px; font-size: 11px; background: #F1F3F7; }
+.status { padding: 2px 8px; border-radius: 9px; font-size: 12px; background: #F1F3F7; }
 .status.confirmed { background: #DCFCE7; color: #16A34A; }
-.sub-ref { color: #8A9099; font-size: 11px; }
+.sub-ref { color: #8A9099; font-size: 12px; }
 .empty { text-align: center; color: #8A9099; padding: 20px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .form-grid label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #4E5562; }
@@ -178,6 +178,6 @@ h4 { font-size: 13px; margin: 16px 0 8px; }
 .line-row { display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
 .outsource-banner { padding: 10px 12px; border-radius: 8px; background: #FEF3C7; border: 1px solid #FCD34D; color: #92400E; font-size: 12px; margin-bottom: 14px; }
 .detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 13px; }
-.detail-grid span { display: block; color: #8A9099; font-size: 11px; margin-bottom: 4px; }
+.detail-grid span { display: block; color: #8A9099; font-size: 12px; margin-bottom: 4px; }
 .evidence-row { margin-top: 16px; padding-top: 12px; border-top: 1px solid #EEF1F6; }
 </style>

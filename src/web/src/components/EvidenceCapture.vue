@@ -171,5 +171,5 @@ async function capturePhoto() {
 .ev-status.sealed { color: #16A34A; background: #DCFCE7; }
 .ev-status.ended { color: #6B7280; background: #F3F4F6; }
 .ev-clip { color: #8A9099; }
-.btn-mini { margin-left: auto; padding: 3px 9px; border: 1px solid #DDE3EE; border-radius: 6px; background: #fff; cursor: pointer; font-size: 11px; }
+.btn-mini { margin-left: auto; padding: 3px 9px; border: 1px solid #DDE3EE; border-radius: 6px; background: #fff; cursor: pointer; font-size: 12px; }
 </style>
