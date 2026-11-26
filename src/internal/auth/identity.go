@@ -8,16 +8,16 @@ import (
 )
 
 type TenantUserEmployee struct {
-	EmployeeID string /* 预生成：密文库加密手机号需要主键（信封绑定行） */
-	EmployeeNo string
-	Name       string
-	Gender     *string
-	BirthDate  *string
-	Phone      *string /* 明文库写入值 */
+	EmployeeID  string /* 预生成：密文库加密手机号需要主键（信封绑定行） */
+	EmployeeNo  string
+	Name        string
+	Gender      *string
+	BirthDate   *string
+	Phone       *string /* 明文库写入值 */
 	SecurePhone *string /* 密文库写入值（enc:v1）；未配置加密时等同 Phone */
-	PhoneHash  string  /* employee.phone 盲索引；空则不写 */
-	OrgUnitID  *string
-	Position   *string
+	PhoneHash   string  /* employee.phone 盲索引；空则不写 */
+	OrgUnitID   *string
+	Position    *string
 }
 
 /* CreateTenantUser 员工+账号一体创建（用户管理页）。双库写入：敏感列密文侧加密、
@@ -34,15 +34,10 @@ func (s *Service) CreateTenantUser(ctx context.Context, tx *dualwrite.Tx, tenant
 		securePhone = employee.Phone
 	}
 	insertEmployee := `INSERT INTO employee(tenant_id,id,employee_no,name,gender,birth_date,phone,phone_hash,org_unit_id,position,created_at,created_by,created_node,updated_at,updated_by,updated_node) VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9,$10,$11,$12,$13,$11,$12,$13)`
-	if tx.Plain() != nil {
-		if _, err := tx.Plain().Exec(ctx, insertEmployee, tenantID, employee.EmployeeID, employee.EmployeeNo, employee.Name, employee.Gender, employee.BirthDate, employee.Phone, employee.PhoneHash, employee.OrgUnitID, employee.Position, now, employee.EmployeeID, s.nodeID); err != nil {
-			return "", "", err
-		}
-	}
-	if tx.Secure() != nil {
-		if _, err := tx.Secure().Exec(ctx, insertEmployee, tenantID, employee.EmployeeID, employee.EmployeeNo, employee.Name, employee.Gender, employee.BirthDate, securePhone, employee.PhoneHash, employee.OrgUnitID, employee.Position, now, employee.EmployeeID, s.nodeID); err != nil {
-			return "", "", err
-		}
+	plainEmployeeArgs := []any{tenantID, employee.EmployeeID, employee.EmployeeNo, employee.Name, employee.Gender, employee.BirthDate, employee.Phone, employee.PhoneHash, employee.OrgUnitID, employee.Position, now, employee.EmployeeID, s.nodeID}
+	secureEmployeeArgs := []any{tenantID, employee.EmployeeID, employee.EmployeeNo, employee.Name, employee.Gender, employee.BirthDate, securePhone, employee.PhoneHash, employee.OrgUnitID, employee.Position, now, employee.EmployeeID, s.nodeID}
+	if _, err := dualwrite.ExecBothPairResult(ctx, tx, insertEmployee, insertEmployee, plainEmployeeArgs, secureEmployeeArgs); err != nil {
+		return "", "", err
 	}
 	id := platform.ID()
 	if err := dualwrite.ExecBoth(ctx, tx, `INSERT INTO user_account(tenant_id,id,employee_id,login_name,password_verifier,created_at,created_by,created_node,updated_at,updated_by,updated_node) VALUES($1,$2,$3,$4,$5,$6,$2,$7,$6,$2,$7)`, tenantID, id, employee.EmployeeID, loginName, verifier, now, s.nodeID); err != nil {

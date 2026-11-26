@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { api, statusText } from '../api'
 import { usePermissions } from '../permissions'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageState from '../components/PageState.vue'
 import FilterSelect from '../components/FilterSelect.vue'
 import EvidenceCapture from '../components/EvidenceCapture.vue'
+import BundleEntryPicker from '../components/BundleEntryPicker.vue'
 
 const { has } = usePermissions()
 const canWrite = computed(() => has('work_order:write'))
@@ -13,7 +15,6 @@ const inspections = ref<any[]>([])
 const workOrders = ref<any[]>([])
 const bundles = ref<any[]>([])
 const employees = ref<any[]>([])
-const tasks = ref<any[]>([])
 const bundleParts = ref<any[]>([])
 const currentUser = ref<{ employee_id?: string; employee_name?: string }>({})
 const loading = ref(false)
@@ -23,9 +24,10 @@ const notice = ref('')
 const modal = ref(false)
 const form = reactive({ inspection_no: '', work_order_id: '', process_snapshot_id: '', bundle_id: '', part_text: '', inspected_qty: 1, passed_qty: 1, rework_qty: 0, scrapped_qty: 0, inspector_employee_id: '', remark: '' })
 const inspectionColumnDefs = [
-  { key: 'cutting_no', label: '裁床单号' },
+  { key: 'work_order', label: '工单' },
+  { key: 'cutting', label: '裁床单号' },
   { key: 'product', label: '款号/产品名称' },
-  { key: 'spec_color', label: '规格/颜色' },
+  { key: 'spec_color', label: '颜色/规格' },
   { key: 'part', label: '部位' },
   { key: 'bundle', label: '扎' },
   { key: 'process', label: '工序' },
@@ -33,15 +35,23 @@ const inspectionColumnDefs = [
   { key: 'inspector', label: '巡检人' },
   { key: 'status', label: '状态' },
 ] as const
+const inspectionColumnStorageKey = 'process-inspection-visible-columns'
 const visibleInspectionColumns = reactive<Record<string, boolean>>(Object.fromEntries(inspectionColumnDefs.map(col => [col.key, true])))
+try {
+  const saved = JSON.parse(localStorage.getItem(inspectionColumnStorageKey) || '{}')
+  Object.keys(visibleInspectionColumns).forEach(key => { if (typeof saved[key] === 'boolean') visibleInspectionColumns[key] = saved[key] })
+} catch { /* ignore bad saved prefs */ }
+watch(visibleInspectionColumns, value => localStorage.setItem(inspectionColumnStorageKey, JSON.stringify(value)), { deep: true })
 const inspectionColumnPanel = ref(false)
-const optionalInspectionColumns = computed(() => inspectionColumnDefs.filter(col => visibleInspectionColumns[col.key]))
+const optionalInspectionColumns = computed(() => inspectionColumnDefs.filter(col => col.key !== 'work_order' && col.key !== 'cutting' && visibleInspectionColumns[col.key]))
 
 const workOrderOptions = computed(() => workOrders.value.map(w => ({ value: w.id, label: `${w.work_order_code} · ${w.product_name}` })))
-const processOptions = computed(() => tasks.value.map(t => ({ value: t.process_snapshot_id, label: `${t.process_code} · ${t.process_name}` })))
+/* 工序选项：仅所选扎已报工的工序（含报工总数，作为巡检数上限） */
+const reportedTasks = ref<any[]>([])
+const processOptions = computed(() => reportedTasks.value.map(t => ({ value: t.process_snapshot_id, label: `${t.process_name} · 已报工 ${t.reported_qty}` })))
+const actualQty = ref(0)
+const passedQty = computed(() => Math.max(0, Number(actualQty.value || 0) - Number(form.rework_qty || 0) - Number(form.scrapped_qty || 0)))
 const bundleOptions = computed(() => bundles.value.filter(b => !form.work_order_id || b.work_order_id === form.work_order_id).map(b => ({ value: b.id, label: `扎 ${b.bundle_no} · ${b.color}/${b.size} · ${b.current_qty}件` })))
-const employeeOptions = computed(() => employees.value.map(e => ({ value: e.id, label: e.name })))
-const total = computed(() => Number(form.passed_qty || 0) + Number(form.rework_qty || 0) + Number(form.scrapped_qty || 0))
 const statusTextMap: Record<string, string> = { pending: '待确认', confirmed: '已确认' }
 const selectedBundle = computed(() => bundles.value.find(b => b.id === form.bundle_id) || null)
 const selectedBundleSummary = computed(() => {
@@ -49,8 +59,8 @@ const selectedBundleSummary = computed(() => {
   if (!b) return { cuttingNo: '', product: '', specColor: '' }
   return {
     cuttingNo: b.cutting_no || '—',
-    product: [b.product_code, b.product_name].filter(Boolean).join(' · ') || '—',
-    specColor: [b.spec, b.color, b.size].filter(Boolean).join(' / ') || '—',
+    product: [b.style_no, b.product_name].filter(Boolean).join(' · ') || '—',
+    specColor: [b.color, b.spec, b.size].filter(Boolean).join(' / ') || '—',
   }
 })
 const partOptions = computed(() => bundleParts.value.map(part => part.part_name || part.part_code).filter(Boolean))
@@ -72,22 +82,49 @@ async function load() {
 }
 
 async function loadTasks() {
-  tasks.value = []
+  reportedTasks.value = []
   form.process_snapshot_id = ''
-  if (!form.work_order_id) return
+  if (!form.work_order_id) { form.bundle_id = ''; bundleParts.value = []; return }
+  const bundle = bundles.value.find(b => b.work_order_id === form.work_order_id)
+  if (bundle) { form.bundle_id = bundle.id; setBundleQty(bundle); void loadBundleParts(bundle.id); void loadReportedProcesses(bundle.id); void loadQualitySplit(bundle.id) } else { form.bundle_id = ''; bundleParts.value = []; qualitySplit.value = null }
+}
+
+/* 该扎已报工的工序（巡检工序选项与巡检数上限的数据来源） */
+async function loadReportedProcesses(bundleID: string) {
+  reportedTasks.value = []
+  form.process_snapshot_id = ''
+  if (!bundleID) return
   try {
-    const data = await api<{ items: any[] }>('/production-tasks?work_order_id=' + form.work_order_id)
-    tasks.value = data.items.filter(t => !t.parent_task_id)
-    if (tasks.value.length) form.process_snapshot_id = tasks.value[0].process_snapshot_id
-    const bundle = bundles.value.find(b => b.work_order_id === form.work_order_id)
-    if (bundle) { form.bundle_id = bundle.id; setBundleQty(bundle); void loadBundleParts(bundle.id) } else { form.bundle_id = ''; bundleParts.value = [] }
-  } catch (e) { error.value = (e as Error).message }
+    const res = await api<{ items: any[] }>(`/process-inspections/reported-processes?bundle_id=${encodeURIComponent(bundleID)}`, {}, { silent: true })
+    reportedTasks.value = res.items || []
+    if (reportedTasks.value.length === 1) {
+      form.process_snapshot_id = reportedTasks.value[0].process_snapshot_id
+      void loadInspectionActualQty()
+    }
+  } catch { reportedTasks.value = [] }
+}
+
+/* 该扎该工序审核后实际件数：合格=实际-不合格-报废 */
+async function loadInspectionActualQty() {
+  actualQty.value = 0
+  form.inspected_qty = 0
+  if (!form.bundle_id) return
+  try {
+    const query = `?include_pending=1${form.process_snapshot_id ? `&process_snapshot_id=${encodeURIComponent(form.process_snapshot_id)}` : ''}`
+    const res = await api<{ actual_qty: number }>(`/bundles/${form.bundle_id}/inspection-actual-qty${query}`, {}, { silent: true })
+    actualQty.value = Number(res.actual_qty || 0)
+    form.inspected_qty = actualQty.value
+  } catch {
+    actualQty.value = 0
+    form.inspected_qty = 0
+  }
 }
 
 function setBundleQty(bundle: any) {
-  const qty = Number(bundle.current_qty || 1)
-  form.inspected_qty = qty; form.passed_qty = qty; form.rework_qty = 0; form.scrapped_qty = 0
+  actualQty.value = 0
+  form.inspected_qty = 0; form.passed_qty = 0; form.rework_qty = 0; form.scrapped_qty = 0
   form.part_text = ''
+  void loadInspectionActualQty()
 }
 
 async function loadBundleParts(bundleID: string) {
@@ -108,18 +145,40 @@ function onBundleChange(bundleID: any) {
   const bundle = bundles.value.find(x => x.id === form.bundle_id)
   if (bundle) setBundleQty(bundle)
   void loadBundleParts(form.bundle_id)
+  void loadReportedProcesses(form.bundle_id)
+  void loadQualitySplit(form.bundle_id)
+}
+
+function onProcessChange() { void loadInspectionActualQty() }
+
+/* 扫菲码/裁床单或按款号选扎：与报工同一入口，选中后自动带出工单、扎、数量与部位 */
+async function onEntryBundle(b: any) {
+  if (!b?.bundle_id || !b?.work_order_id) return
+  let target = bundles.value.find(x => x.id === b.bundle_id)
+  if (!target) {
+    target = { id: b.bundle_id, work_order_id: b.work_order_id, bundle_no: b.bundle_no, color: b.color, size: b.size, current_qty: b.current_qty, cutting_no: b.cutting_no || '', product_code: b.product_code || '', product_name: b.product_name || '', spec: '', bed_no: b.bed_no || '', part_text: '' }
+    bundles.value = [...bundles.value, target]
+  }
+  form.work_order_id = b.work_order_id
+  form.bundle_id = b.bundle_id
+  setBundleQty(target)
+  await loadBundleParts(b.bundle_id)
+  if (b.part_name && partOptions.value.includes(b.part_name)) form.part_text = b.part_name
+  void loadReportedProcesses(b.bundle_id)
+  void loadQualitySplit(b.bundle_id)
 }
 
 function openCreate() {
-  Object.assign(form, { inspection_no: '', work_order_id: '', process_snapshot_id: '', bundle_id: '', part_text: '', inspected_qty: 1, passed_qty: 1, rework_qty: 0, scrapped_qty: 0, inspector_employee_id: currentUser.value.employee_id || '', remark: '' })
-  tasks.value = []; bundleParts.value = []; error.value = ''; modal.value = true
+  Object.assign(form, { inspection_no: '', work_order_id: '', process_snapshot_id: '', bundle_id: '', part_text: '', inspected_qty: 0, passed_qty: 0, rework_qty: 0, scrapped_qty: 0, inspector_employee_id: currentUser.value.employee_id || '', remark: '' })
+  actualQty.value = 0; reportedTasks.value = []; bundleParts.value = []; qualitySplit.value = null; error.value = ''; modal.value = true
 }
 
 async function createInspection() {
-  if (!form.work_order_id || !form.process_snapshot_id || !form.bundle_id || !form.part_text || Number(form.inspected_qty) !== total.value) { error.value = '请选择工单、工序、扎、部位，且巡检数=合格+返工+报废'; return }
+  if (!form.work_order_id || !form.process_snapshot_id || !form.bundle_id || actualQty.value <= 0) { error.value = '请选择工单、工序和扎，且该扎该工序需有审核后实际件数'; return }
+  if (Number(form.rework_qty) + Number(form.scrapped_qty) > actualQty.value) { error.value = `不合格数+报废数不能大于实际件数 ${actualQty.value}`; return }
   saving.value = true; error.value = ''
   try {
-    await api('/process-inspections', { method: 'POST', body: JSON.stringify({ ...form, inspected_qty: Number(form.inspected_qty), passed_qty: Number(form.passed_qty), rework_qty: Number(form.rework_qty), scrapped_qty: Number(form.scrapped_qty) }) })
+    await api('/process-inspections', { method: 'POST', body: JSON.stringify({ ...form, inspected_qty: actualQty.value, passed_qty: passedQty.value, rework_qty: Number(form.rework_qty), scrapped_qty: Number(form.scrapped_qty) }) })
     modal.value = false; notice.value = '过程巡检已保存，请确认后生效'; await load()
   } catch (e) { error.value = (e as Error).message } finally { saving.value = false }
 }
@@ -141,6 +200,56 @@ async function createRework(item: any) {
     const result = await api<{ rework_no: string }>(`/process-inspections/${item.id}/rework`, { method: 'POST', body: JSON.stringify({ qty, reason }) })
     notice.value = `返工单已创建：${result.rework_no}，请到“返工复检”分派和报工`; await load()
   } catch (e) { error.value = (e as Error).message }
+}
+
+/* 报废补做：生成补做单（kind=remake） */
+async function createRemake(item: any) {
+  const qtyText = window.prompt(`补做数量（报废 ${item.scrapped_qty}，已生成补做单和已转缺件的部分不可再补）`, String(item.scrapped_qty || 0))
+  if (!qtyText) return
+  const qty = Number(qtyText)
+  if (!qty || qty <= 0) { error.value = '补做数量必须大于零'; return }
+  const reason = window.prompt('补做原因', '报废重做')
+  if (!reason) return
+  error.value = ''
+  try {
+    const result = await api<{ rework_no: string }>(`/process-inspections/${item.id}/rework`, { method: 'POST', body: JSON.stringify({ qty, reason, kind: 'remake' }) })
+    notice.value = `补做单已创建：${result.rework_no}，请到“返工复检”分派和报工`; await load()
+  } catch (e) { error.value = (e as Error).message }
+}
+
+/* 报废补不了：主管级转缺件，扎继续流转 */
+async function convertToShortage(item: any) {
+  const qtyText = window.prompt(`转缺件数量（报废 ${item.scrapped_qty}，已生成补做单和已转缺件的部分不可再转）`, String(item.scrapped_qty || 0))
+  if (!qtyText) return
+  const qty = Number(qtyText)
+  if (!qty || qty <= 0) { error.value = '缺件数量必须大于零'; return }
+  const reason = window.prompt('缺件原因（必填，如：面料不足无法补做）', '')
+  if (!reason || !reason.trim()) { error.value = '缺件原因必填'; return }
+  error.value = ''
+  try {
+    await api(`/process-inspections/${item.id}/shortage`, { method: 'POST', body: JSON.stringify({ qty, reason: reason.trim() }) })
+    notice.value = `已转缺件 ${qty} 件，该扎可按缺件继续流转`; await load()
+  } catch (e) { error.value = (e as Error).message }
+}
+
+/* 该扎质量分量构成（合格在流/返工中/补做中/缺件/报废） */
+const qualitySplit = ref<any>(null)
+const qualitySplitText = computed(() => {
+  const s = qualitySplit.value
+  if (!s) return ''
+  const parts: string[] = []
+  if (Number(s.rework) > 0) parts.push(`返工中 ${s.rework}`)
+  if (Number(s.remake) > 0) parts.push(`补做中 ${s.remake}`)
+  if (Number(s.shortage) > 0) parts.push(`缺件 ${s.shortage}`)
+  if (Number(s.scrapped) > 0) parts.push(`报废待处理 ${s.scrapped}`)
+  return parts.length ? parts.join(' · ') : ''
+})
+async function loadQualitySplit(bundleID: string) {
+  qualitySplit.value = null
+  if (!bundleID) return
+  try {
+    qualitySplit.value = await api<any>(`/bundles/${bundleID}/quality-split`, {}, { silent: true })
+  } catch { qualitySplit.value = null }
 }
 
 onMounted(load)
@@ -165,18 +274,19 @@ onMounted(load)
       <table class="inspection-list-table">
         <thead><tr>
           <th class="fixed-col fixed-no">巡检单号</th>
-          <th class="fixed-col fixed-wo">工单</th>
+          <th v-if="visibleInspectionColumns.work_order">工单</th>
+          <th v-if="visibleInspectionColumns.cutting" class="cutting-col">裁床单号</th>
           <th v-for="col in optionalInspectionColumns" :key="col.key">{{ col.label }}</th>
           <th class="fixed-col fixed-action">操作</th>
         </tr></thead>
         <tbody>
           <tr v-for="item in inspections" :key="item.id">
             <td class="fixed-col fixed-no"><strong>{{ item.inspection_no }}</strong></td>
-            <td class="fixed-col fixed-wo">{{ item.work_order_code }}</td>
+            <td v-if="visibleInspectionColumns.work_order">{{ item.work_order_code }}</td>
+            <td v-if="visibleInspectionColumns.cutting" class="cutting-col">{{ item.cutting_no || '—' }}</td>
             <td v-for="col in optionalInspectionColumns" :key="col.key">
-              <template v-if="col.key === 'cutting_no'">{{ item.cutting_no || '—' }}</template>
-              <template v-else-if="col.key === 'product'"><strong>{{ item.product_code || '—' }}</strong><small class="text-muted" style="display:block">{{ item.product_name || '—' }}</small></template>
-              <template v-else-if="col.key === 'spec_color'">{{ [item.spec, item.color, item.size].filter(Boolean).join(' / ') || '—' }}</template>
+              <template v-if="col.key === 'product'"><strong>{{ item.style_no || '—' }}</strong><small class="text-muted" style="display:block">{{ item.product_name || '—' }}</small></template>
+              <template v-else-if="col.key === 'spec_color'">{{ [item.color, item.spec, item.size].filter(Boolean).join(' / ') || '—' }}</template>
               <template v-else-if="col.key === 'part'">{{ item.inspection_part || item.part_text || '—' }}</template>
               <template v-else-if="col.key === 'bundle'">{{ item.bundle_no }}<small class="text-muted" style="display:block">{{ item.color }} / {{ item.size }}</small></template>
               <template v-else-if="col.key === 'process'">{{ item.process_code }} · {{ item.process_name }}</template>
@@ -184,7 +294,7 @@ onMounted(load)
               <template v-else-if="col.key === 'inspector'">{{ item.inspector_name || '未记录' }}</template>
               <template v-else-if="col.key === 'status'"><span class="status" :class="item.status">{{ statusTextMap[item.status] || statusText[item.status] || item.status }}</span></template>
             </td>
-            <td class="fixed-col fixed-action"><button v-if="canWrite && item.status === 'pending'" class="button link" @click="confirmInspection(item)">确认</button><button v-if="canWrite && item.status === 'confirmed' && item.rework_qty > 0" class="button link text-danger" @click="createRework(item)">生成返工单</button><EvidenceCapture biz-type="line_inspection" :biz-id="item.id" label="线检取证" /></td>
+            <td class="fixed-col fixed-action"><button v-if="canWrite && item.status === 'pending'" class="button link" @click="confirmInspection(item)">确认</button><button v-if="canWrite && item.status === 'confirmed' && item.scrapped_qty > 0" class="button link" @click="createRemake(item)">生成补做单</button><button v-if="canWrite && item.status === 'confirmed' && item.scrapped_qty > 0" class="button link text-danger" @click="convertToShortage(item)">转缺件</button><EvidenceCapture biz-type="line_inspection" :biz-id="item.id" label="线检取证" /></td>
           </tr>
         </tbody>
       </table>
@@ -194,24 +304,25 @@ onMounted(load)
 
   <ModalDialog v-if="modal" title="新增过程巡检" :width="modalWidth" bodyClass="inspection-modal" @close="modal = false">
     <div v-if="error" class="notice error">{{ error }}</div>
+    <BundleEntryPicker style="margin-bottom: 14px" @select="onEntryBundle" />
     <div class="form-grid">
       <div class="field"><label>巡检单号</label><input v-model.trim="form.inspection_no" placeholder="留空自动生成"></div>
-      <div class="field"><label class="required">生产工单</label><FilterSelect v-model="form.work_order_id" :options="workOrderOptions" placeholder="选择工单" @change="loadTasks" /></div>
-      <div class="field"><label class="required">工序</label><FilterSelect v-model="form.process_snapshot_id" :options="processOptions" placeholder="选择工序" /></div>
-      <div class="field"><label class="required">扎</label><FilterSelect v-model="form.bundle_id" :options="bundleOptions" placeholder="选择扎" @change="onBundleChange" /></div>
+      <div class="field"><label class="required">生产工单</label><FilterSelect v-model="form.work_order_id" :options="workOrderOptions" wide placeholder="选择工单" @change="loadTasks" /></div>
+      <div class="field"><label class="required">工序</label><FilterSelect v-model="form.process_snapshot_id" :options="processOptions" wide placeholder="选择工序（仅含该扎已报工的工序）" @change="onProcessChange" /><small v-if="form.bundle_id && !reportedTasks.length" class="text-danger">该扎还没有报工记录，不能巡检</small></div>
+      <div class="field"><label class="required">扎</label><FilterSelect v-model="form.bundle_id" :options="bundleOptions" wide placeholder="选择扎" @change="onBundleChange" /></div>
       <div class="field"><label>裁床单号</label><input class="readonly-input" :value="selectedBundleSummary.cuttingNo" readonly></div>
       <div class="field"><label>款号/产品名称</label><input class="readonly-input" :value="selectedBundleSummary.product" readonly></div>
-      <div class="field"><label>规格/颜色</label><input class="readonly-input" :value="selectedBundleSummary.specColor" readonly></div>
-      <div class="field form-field-wide"><label class="required">部位</label><FilterSelect v-model="form.part_text" :options="partOptions.map(value => ({ value, label: value }))" placeholder="请选择部位" wide wrap :panel-width="540" /></div>
-      <div class="field"><label class="required">巡检数</label><input v-model.number="form.inspected_qty" type="number" min="1"></div>
-      <div class="field"><label>合格</label><input v-model.number="form.passed_qty" type="number" min="0"></div>
-      <div class="field"><label>返工</label><input v-model.number="form.rework_qty" type="number" min="0"></div>
-      <div class="field"><label>报废</label><input v-model.number="form.scrapped_qty" type="number" min="0"></div>
-      <div class="field"><label>巡检人</label><FilterSelect v-model="form.inspector_employee_id" :options="employeeOptions" :placeholder="`默认 ${currentUser.employee_name || '当前用户'}`" /></div>
+      <div class="field"><label>颜色/规格</label><input class="readonly-input" :value="selectedBundleSummary.specColor" readonly></div>
+      <div class="field"><label class="required">实际件数（审核后）</label><input class="readonly-input" :value="actualQty" readonly></div>
+      <div class="field"><label>合格数（自动计算）</label><input class="readonly-input" :value="passedQty" readonly></div>
+      <div class="field"><label class="required">不合格数</label><input v-model.number="form.rework_qty" type="number" min="0" :max="actualQty"></div>
+      <div class="field"><label class="required">报废数</label><input v-model.number="form.scrapped_qty" type="number" min="0" :max="actualQty"></div>
+      <div class="field"><label>巡检人</label><input class="readonly-input" :value="currentUser.employee_name || '当前登录用户'" readonly></div>
       <div class="field full"><label>备注</label><input v-model.trim="form.remark"></div>
     </div>
-    <div class="notice">巡检合计：{{ total }} / 巡检数 {{ form.inspected_qty }}；返工数大于 0 时，确认后可生成返工单。</div>
-    <template #footer><button class="button secondary" @click="modal = false">取消</button><button class="button" :disabled="saving || Number(form.inspected_qty) !== total || !form.part_text" @click="createInspection">保存</button></template>
+    <div v-if="qualitySplitText" class="notice">该扎质量分量：{{ qualitySplitText }}</div>
+    <div class="notice">实际件数为该扎该工序审核后合格件数；合格数 = 实际件数 - 不合格数 - 报废数；确认后不合格品自动返工给相关车工。</div>
+    <template #footer><button class="button secondary" @click="modal = false">取消</button><button class="button" :disabled="saving || actualQty <= 0 || Number(form.rework_qty) + Number(form.scrapped_qty) > actualQty || !form.process_snapshot_id" @click="createInspection">保存</button></template>
   </ModalDialog>
 </template>
 
@@ -224,20 +335,25 @@ onMounted(load)
 .column-panel input[type="checkbox"] { flex: 0 0 16px; width: 16px; min-width: 0; height: 16px; margin: 0; padding: 0; border: 1px solid #c7dcff; border-radius: 4px; box-shadow: none; accent-color: var(--primary); cursor: pointer; }
 .column-panel .button.link { align-self: flex-end; margin-top: 6px; }
 .inspection-list-wrap { max-width: 100%; overflow: auto; border-top: 1px solid var(--border); }
-.inspection-list-table { width: max-content; min-width: 1500px; border-collapse: separate; border-spacing: 0; }
+.inspection-list-table { width: max-content; min-width: 1660px; border-collapse: separate; border-spacing: 0; }
 .inspection-list-table th, .inspection-list-table td { padding: 10px 12px; text-align: left; vertical-align: middle; white-space: nowrap; background: #fff; border-bottom: 1px solid #e2e8f0; border-right: 1px solid #f1f5f9; }
 .inspection-list-table thead th { position: sticky; top: 0; z-index: 5; color: #475569; font-weight: 600; background: #f8fafc; }
 .inspection-list-table .fixed-col { position: sticky; z-index: 3; }
 .inspection-list-table thead .fixed-col { z-index: 6; }
 .inspection-list-table .fixed-no { left: 0; width: 170px; min-width: 170px; }
-.inspection-list-table .fixed-wo { left: 170px; width: 150px; min-width: 150px; }
-.inspection-list-table .fixed-action { right: 0; width: 220px; min-width: 220px; border-left: 1px solid #e2e8f0; }
+.inspection-list-table .cutting-col { width: 120px; min-width: 120px; max-width: 120px; white-space: normal; word-break: break-all; line-height: 1.25; }
+.inspection-list-table .fixed-action { right: 0; width: 120px; min-width: 120px; max-width: 120px; white-space: normal; border-left: 1px solid #e2e8f0; }
+.inspection-list-table .fixed-action button { margin: 2px 4px 2px 0; }
 .inspection-list-table tbody tr:hover .fixed-col { background: #f8fafc; }
 .readonly-input { background: #f8fafc; color: #475569; }
-.inspection-modal { font-size: 12pt; }
+/* 页面与弹窗字体最小 12pt */
+.page-header, .page-header button,
+.panel, .panel button, .panel input, .panel select, .panel th, .panel td, .panel label,
+.inspection-modal, .inspection-modal button, .inspection-modal input, .inspection-modal select, .inspection-modal label, .inspection-modal small { font-size: 12pt; }
 .inspection-modal .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .inspection-modal .form-field-wide { grid-column: 1 / -1; }
-.inspection-modal .field > input,
-.inspection-modal .field > .filter-select { width: 100%; }
-.inspection-modal .field > .filter-select > input { width: 100%; min-width: 0; }
+/* 表单项占满剩余宽度 */
+.inspection-modal .field > input { display: block; width: 100%; box-sizing: border-box; }
+.form-grid :deep(.filter-select) { display: block; width: 100%; }
+.form-grid :deep(.filter-select) > input { width: 100%; min-width: 0; box-sizing: border-box; }
 </style>

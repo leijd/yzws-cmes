@@ -17,28 +17,25 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-/* firstHandle 取双写事务的第一个可用库句柄（secure 优先）做只读校验。 */
+/* firstHandle 取双写事务的读句柄（secure 优先）；写操作经适配器自动双写。 */
 func firstHandle(tx *dualwrite.Tx) pgx.Tx {
-	if tx.Secure() != nil {
-		return tx.Secure()
-	}
-	return tx.Plain()
+	return dualwrite.NewPgxTx(tx)
 }
 
-/* withIdentityWrites 身份配置类写入统一入口：同一份写在两个库各执行一次。
- * 禁止直接用 api.DB.Begin/Exec 写业务表——api.DB 是读库，单写会造成 secure/plain 漂移。
- * writes 内不得再生成随机 ID（两库会不一致）；需要新 ID 时在闭包外预生成。
- * audit 仅在 secure（无 secure 则 plain）执行一次，避免审计 ID 两库分叉。 */
+/* withIdentityWrites 身份配置类写入统一入口：所有 Exec 经双写适配器同时落两库。
+ * writes 内不得再生成随机 ID（两库会不一致）；需要新 ID 时在闭包外预生成。 */
 func withIdentityWrites(api *httpapi.API, ctx context.Context, tenantID, aggregateType, aggregateID string,
 	writes func(tx pgx.Tx) error, audit func(tx pgx.Tx) error) error {
 	if api.Writer == nil {
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
-		if err := writes(tx); err != nil {
-			return err
+		if writes != nil {
+			if err := writes(tx); err != nil {
+				return err
+			}
 		}
 		if audit != nil {
 			if err := audit(tx); err != nil {
@@ -53,35 +50,23 @@ func withIdentityWrites(api *httpapi.API, ctx context.Context, tenantID, aggrega
 	}
 	defer tx.Rollback(ctx)
 	tx.MarkAggregate(aggregateType, aggregateID)
-	if err := func() error {
-		if t := tx.Plain(); t != nil {
-			if err := writes(t); err != nil {
-				return err
-			}
+	q := dualwrite.NewPgxTx(tx)
+	if writes != nil {
+		if err := writes(q); err != nil {
+			return err
 		}
-		if t := tx.Secure(); t != nil {
-			if err := writes(t); err != nil {
-				return err
-			}
+	}
+	if audit != nil {
+		if err := audit(q); err != nil {
+			return err
 		}
-		if audit != nil {
-			if t := tx.Secure(); t != nil {
-				return audit(t)
-			}
-			if t := tx.Plain(); t != nil {
-				return audit(t)
-			}
-		}
-		return nil
-	}(); err != nil {
-		return err
 	}
 	return tx.Commit(ctx)
 }
 
 func registerIdentity(api *httpapi.API) {
 	api.Handle("GET /api/v1/permissions", "identity:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT code,module,name,kind,COALESCE(description,''),admin_only,sort_no FROM platform_permission ORDER BY sort_no,code`)
+		rows, err := api.DBW.Query(r.Context(), `SELECT code,module,name,kind,COALESCE(description,''),admin_only,sort_no FROM platform_permission ORDER BY sort_no,code`)
 		if err != nil {
 			return err
 		}
@@ -99,7 +84,7 @@ func registerIdentity(api *httpapi.API) {
 		return httpapi.JSON(w, 200, map[string]any{"items": items})
 	})
 	api.Handle("GET /api/v1/roles", "identity:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT r.id,r.code,r.name,COALESCE(r.description,''),r.is_system,r.version,r.source,r.platform_template_id,COALESCE(r.default_data_scope,''),COUNT(DISTINCT ur.user_id)
+		rows, err := api.DBW.Query(r.Context(), `SELECT r.id,r.code,r.name,COALESCE(r.description,''),r.is_system,r.version,r.source,r.platform_template_id,COALESCE(r.default_data_scope,''),COUNT(DISTINCT ur.user_id)
 			FROM role r LEFT JOIN user_role ur ON ur.tenant_id=r.tenant_id AND ur.role_id=r.id
 			WHERE r.tenant_id=$1
 			GROUP BY r.id,r.code,r.name,r.description,r.is_system,r.version,r.source,r.platform_template_id,r.default_data_scope
@@ -135,7 +120,7 @@ func registerIdentity(api *httpapi.API) {
 		var system bool
 		var currentVersion int64
 		var currentScope string
-		if err := api.DB.QueryRow(r.Context(), `SELECT is_system,version,COALESCE(default_data_scope,'') FROM role WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&system, &currentVersion, &currentScope); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT is_system,version,COALESCE(default_data_scope,'') FROM role WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&system, &currentVersion, &currentScope); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "角色不存在")
 		}
 		scope := strings.TrimSpace(in.DefaultDataScope)
@@ -158,7 +143,7 @@ func registerIdentity(api *httpapi.API) {
 			return httpapi.Error(400, "VALIDATION_ERROR", "角色名称必填")
 		}
 		var duplicated bool
-		if err := api.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM role WHERE tenant_id=$1 AND id<>$2 AND lower(btrim(name))=lower($3))`, p.TenantID, r.PathValue("id"), name).Scan(&duplicated); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM role WHERE tenant_id=$1 AND id<>$2 AND lower(btrim(name))=lower($3))`, p.TenantID, r.PathValue("id"), name).Scan(&duplicated); err != nil {
 			return err
 		}
 		if duplicated {
@@ -185,7 +170,7 @@ func registerIdentity(api *httpapi.API) {
 	})
 	/* 管理级别字典（设计 4.17.1）：L1～L4，供人员建档选择。 */
 	api.Handle("GET /api/v1/mgmt-levels", "identity:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,level_code,level_name,COALESCE(description,''),sort_no,status
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,level_code,level_name,COALESCE(description,''),sort_no,status
 			FROM mgmt_level WHERE tenant_id=$1 AND status='active' ORDER BY sort_no`, p.TenantID)
 		if err != nil {
 			return err
@@ -216,7 +201,7 @@ func registerIdentity(api *httpapi.API) {
 		}
 		userID := r.PathValue("id")
 		var exists bool
-		if err := api.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM user_account WHERE tenant_id=$1 AND id=$2)`, p.TenantID, userID).Scan(&exists); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM user_account WHERE tenant_id=$1 AND id=$2)`, p.TenantID, userID).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
@@ -265,7 +250,7 @@ func registerIdentity(api *httpapi.API) {
 	})
 	/* 读取用户数据范围补充，供人员管理页回显。 */
 	api.Handle("GET /api/v1/users/{id}/scopes", "identity:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT scope_type,scope_value,effect FROM user_scope
+		rows, err := api.DBW.Query(r.Context(), `SELECT scope_type,scope_value,effect FROM user_scope
 			WHERE tenant_id=$1 AND user_id=$2 ORDER BY scope_type,scope_value`, p.TenantID, r.PathValue("id"))
 		if err != nil {
 			return err
@@ -295,7 +280,7 @@ func registerIdentity(api *httpapi.API) {
 		}
 		/* 同厂不允许同名（忽略大小写与首尾空格）；编码由服务端生成，不接受前端传入 */
 		var duplicated bool
-		if err := api.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM role WHERE tenant_id=$1 AND lower(btrim(name))=lower($2))`, p.TenantID, name).Scan(&duplicated); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM role WHERE tenant_id=$1 AND lower(btrim(name))=lower($2))`, p.TenantID, name).Scan(&duplicated); err != nil {
 			return err
 		}
 		if duplicated {
@@ -329,7 +314,7 @@ func registerIdentity(api *httpapi.API) {
 		return httpapi.JSON(w, 201, map[string]any{"id": id, "code": code, "version": 1})
 	})
 	api.Handle("GET /api/v1/roles/{id}/permissions", "identity:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT p.code FROM role_permission rp JOIN permission p ON p.tenant_id=rp.tenant_id AND p.id=rp.permission_id WHERE rp.tenant_id=$1 AND rp.role_id=$2 ORDER BY p.code`, p.TenantID, r.PathValue("id"))
+		rows, err := api.DBW.Query(r.Context(), `SELECT p.code FROM role_permission rp JOIN permission p ON p.tenant_id=rp.tenant_id AND p.id=rp.permission_id WHERE rp.tenant_id=$1 AND rp.role_id=$2 ORDER BY p.code`, p.TenantID, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
@@ -352,7 +337,7 @@ func registerIdentity(api *httpapi.API) {
 			return err
 		}
 		var system bool
-		if err := api.DB.QueryRow(r.Context(), "SELECT is_system FROM role WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&system); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT is_system FROM role WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&system); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return httpapi.Error(404, "NOT_FOUND", "角色不存在")
 			}
@@ -373,7 +358,7 @@ func registerIdentity(api *httpapi.API) {
 			}
 			seen[code] = true
 			var resource, action string
-			if err := api.DB.QueryRow(r.Context(), "SELECT split_part(permission_code,':',1),split_part(permission_code,':',2) FROM platform_module WHERE permission_code=$1 AND status='active' AND is_admin_only=FALSE", code).Scan(&resource, &action); err != nil {
+			if err := api.DBW.QueryRow(r.Context(), "SELECT split_part(permission_code,':',1),split_part(permission_code,':',2) FROM platform_module WHERE permission_code=$1 AND status='active' AND is_admin_only=FALSE", code).Scan(&resource, &action); err != nil {
 				return httpapi.Error(400, "INVALID_PERMISSION", "权限点不存在、已停用或仅限固定租户管理员使用："+code)
 			}
 			planned = append(planned, permPlan{code: code, resource: resource, action: action, permissionID: platform.ID(), grantID: platform.ID()})
@@ -407,14 +392,14 @@ func registerIdentity(api *httpapi.API) {
 	api.Handle("DELETE /api/v1/roles/{id}", "identity:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var system bool
 		var source string
-		if err := api.DB.QueryRow(r.Context(), "SELECT is_system,source FROM role WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&system, &source); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT is_system,source FROM role WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&system, &source); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "角色不存在")
 		}
 		if system {
 			return httpapi.Error(409, "SYSTEM_ROLE_IMMUTABLE", "固定租户管理员角色不能删除")
 		}
 		var userCount int
-		if err := api.DB.QueryRow(r.Context(), "SELECT COUNT(*) FROM user_role WHERE tenant_id=$1 AND role_id=$2", p.TenantID, r.PathValue("id")).Scan(&userCount); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT COUNT(*) FROM user_role WHERE tenant_id=$1 AND role_id=$2", p.TenantID, r.PathValue("id")).Scan(&userCount); err != nil {
 			return err
 		}
 		if userCount > 0 {
@@ -438,7 +423,7 @@ func registerIdentity(api *httpapi.API) {
 		return httpapi.JSON(w, 200, map[string]any{"deleted": true, "source": source})
 	})
 	api.Handle("GET /api/v1/users", "identity:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT u.id,u.login_name,u.employee_id,e.employee_no,e.name,e.position,u.status,
+		rows, err := api.DBW.Query(r.Context(), `SELECT u.id,u.login_name,u.employee_id,e.employee_no,e.name,e.position,u.status,
 			(SELECT w.name FROM org_unit w WHERE w.tenant_id=e.tenant_id AND w.id=e.workshop_org_id) AS workshop_name,
 			(SELECT l.name FROM org_unit l WHERE l.tenant_id=e.tenant_id AND l.id=e.line_org_id) AS line_name,
 			COALESCE(json_agg(r.id) FILTER(WHERE r.id IS NOT NULL),'[]'),
@@ -519,7 +504,7 @@ func registerIdentity(api *httpapi.API) {
 		}
 		defer tx.Rollback(r.Context())
 		var employeeExists bool
-		if err := api.DB.QueryRow(r.Context(), "SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND employee_no=$2)", p.TenantID, in.EmployeeNo).Scan(&employeeExists); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND employee_no=$2)", p.TenantID, in.EmployeeNo).Scan(&employeeExists); err != nil {
 			return err
 		}
 		if employeeExists {
@@ -538,10 +523,7 @@ func registerIdentity(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		auditTx := tx.Secure()
-		if auditTx == nil {
-			auditTx = tx.Plain()
-		}
+		auditTx := dualwrite.NewPgxTx(tx)
 		if err := httpapi.Audit(r.Context(), auditTx, p, api.Config.NodeID, "create_user", "user_account", id, nil, map[string]any{"employee_id": employeeID, "login_name": in.LoginName}, ""); err != nil {
 			return err
 		}
@@ -562,7 +544,7 @@ func registerIdentity(api *httpapi.API) {
 			return httpapi.Error(400, "VALIDATION_ERROR", "用户状态不合法")
 		}
 		var currentStatus string
-		if err := api.DB.QueryRow(r.Context(), "SELECT status FROM user_account WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&currentStatus); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT status FROM user_account WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&currentStatus); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return httpapi.Error(404, "NOT_FOUND", "用户不存在")
 			}
@@ -614,7 +596,7 @@ func registerIdentity(api *httpapi.API) {
 			return httpapi.Error(400, "CANNOT_DELETE_SELF", "不能删除当前登录管理员")
 		}
 		var employeeID string
-		if err := api.DB.QueryRow(r.Context(), "SELECT employee_id FROM user_account WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&employeeID); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT employee_id FROM user_account WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&employeeID); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "用户不存在")
 		}
 		err := withIdentityWrites(api, r.Context(), p.TenantID, "user_account", r.PathValue("id"), func(tx pgx.Tx) error {
@@ -712,10 +694,7 @@ func registerIdentity(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		auditTx := tx.Secure()
-		if auditTx == nil {
-			auditTx = tx.Plain()
-		}
+		auditTx := dualwrite.NewPgxTx(tx)
 		if err := httpapi.Audit(r.Context(), auditTx, p, api.Config.NodeID, "create_account", "user_account", id, nil, map[string]any{"employee_id": r.PathValue("id"), "login_name": loginName, "auto_password": generated}, ""); err != nil {
 			return err
 		}
@@ -739,7 +718,7 @@ func registerIdentity(api *httpapi.API) {
 			return httpapi.Error(500, "DUALWRITE_REQUIRED", "双写存储未配置，无法重置密码")
 		}
 		var accountID, loginName string
-		if err := api.DB.QueryRow(r.Context(), "SELECT id,login_name FROM user_account WHERE tenant_id=$1 AND employee_id=$2", p.TenantID, r.PathValue("id")).Scan(&accountID, &loginName); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT id,login_name FROM user_account WHERE tenant_id=$1 AND employee_id=$2", p.TenantID, r.PathValue("id")).Scan(&accountID, &loginName); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return httpapi.Error(404, "ACCOUNT_NOT_FOUND", "该员工尚未开通账号")
 			}
@@ -765,10 +744,7 @@ func registerIdentity(api *httpapi.API) {
 		if err := api.Auth.ResetAccountPassword(r.Context(), tx, p.TenantID, accountID, password, p.UserID); err != nil {
 			return err
 		}
-		auditTx := tx.Secure()
-		if auditTx == nil {
-			auditTx = tx.Plain()
-		}
+		auditTx := dualwrite.NewPgxTx(tx)
 		if err := httpapi.Audit(r.Context(), auditTx, p, api.Config.NodeID, "reset_password", "user_account", accountID, nil, map[string]any{"employee_id": r.PathValue("id"), "auto_password": generated}, ""); err != nil {
 			return err
 		}

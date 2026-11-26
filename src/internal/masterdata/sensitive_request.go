@@ -117,7 +117,7 @@ func registerSensitiveViewRequests(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "VALIDATION_ERROR", "请选择要查看的员工档案")
 		}
 		var employeeName string
-		if err := api.DB.QueryRow(ctx, `SELECT name FROM employee WHERE tenant_id=$1 AND id=$2`, p.TenantID, employeeID).Scan(&employeeName); err == pgx.ErrNoRows {
+		if err := api.DBW.QueryRow(ctx, `SELECT name FROM employee WHERE tenant_id=$1 AND id=$2`, p.TenantID, employeeID).Scan(&employeeName); err == pgx.ErrNoRows {
 			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "员工档案不存在")
 		} else if err != nil {
 			return err
@@ -134,7 +134,7 @@ func registerSensitiveViewRequests(api *httpapi.API) {
 
 		/* 复用最近 30 分钟内仍待审批的同一申请人+同一员工申请 */
 		var existing viewRequest
-		rows, err := api.DB.Query(ctx, `SELECT `+viewRequestColumns+` FROM sensitive_view_request
+		rows, err := api.DBW.Query(ctx, `SELECT `+viewRequestColumns+` FROM sensitive_view_request
 			WHERE tenant_id=$1 AND requester_user_id=$2 AND employee_id=$3 AND status='pending' AND created_at>$4
 			ORDER BY created_at DESC LIMIT 1`, p.TenantID, p.UserID, employeeID, platform.Now()-int64(viewRequestPendingTTL/time.Microsecond))
 		if err != nil {
@@ -151,7 +151,7 @@ func registerSensitiveViewRequests(api *httpapi.API) {
 			newPhone := firstNonEmpty(phone, existing.RequesterPhone)
 			newReason := firstNonEmpty(reason, existing.Reason)
 			if newPhone != existing.RequesterPhone || newReason != existing.Reason {
-				if _, err := api.DB.Exec(ctx, `UPDATE sensitive_view_request SET requester_phone=$1,reason=$2,updated_at=$3
+				if _, err := api.DBW.Exec(ctx, `UPDATE sensitive_view_request SET requester_phone=$1,reason=$2,updated_at=$3
 					WHERE tenant_id=$4 AND id=$5`, newPhone, newReason, platform.Now(), p.TenantID, existing.ID); err != nil {
 					return err
 				}
@@ -172,7 +172,7 @@ func registerSensitiveViewRequests(api *httpapi.API) {
 			FieldLabel: strings.TrimSpace(in.FieldLabel), Reason: strings.TrimSpace(in.Reason),
 			Status: "pending", CreatedAt: now, UpdatedAt: now,
 		}
-		if _, err := api.DB.Exec(ctx, `INSERT INTO sensitive_view_request(id,tenant_id,requester_user_id,requester_name,requester_phone,
+		if _, err := api.DBW.Exec(ctx, `INSERT INTO sensitive_view_request(id,tenant_id,requester_user_id,requester_name,requester_phone,
 			employee_id,employee_name,field_key,field_label,reason,status,created_at,updated_at)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11,$11)`,
 			v.ID, v.TenantID, v.RequesterUserID, v.RequesterName, v.RequesterPhone, v.EmployeeID,
@@ -214,7 +214,7 @@ func registerSensitiveViewRequests(api *httpapi.API) {
 			where += ` AND employee_id=$` + fmt.Sprint(len(args))
 		}
 		args = append(args, 30)
-		rows, err := api.DB.Query(r.Context(), `SELECT `+viewRequestColumns+` FROM sensitive_view_request WHERE `+where+`
+		rows, err := api.DBW.Query(r.Context(), `SELECT `+viewRequestColumns+` FROM sensitive_view_request WHERE `+where+`
 			ORDER BY created_at DESC LIMIT $`+fmt.Sprint(len(args)), args...)
 		if err != nil {
 			return err
@@ -243,7 +243,7 @@ func registerSensitiveViewRequests(api *httpapi.API) {
 			where += ` AND status=$` + fmt.Sprint(len(args))
 		}
 		args = append(args, 50)
-		rows, err := api.DB.Query(r.Context(), `SELECT `+viewRequestColumns+` FROM sensitive_view_request WHERE `+where+`
+		rows, err := api.DBW.Query(r.Context(), `SELECT `+viewRequestColumns+` FROM sensitive_view_request WHERE `+where+`
 			ORDER BY created_at DESC LIMIT $`+fmt.Sprint(len(args)), args...)
 		if err != nil {
 			return err
@@ -261,7 +261,7 @@ func registerSensitiveViewRequests(api *httpapi.API) {
 			return err
 		}
 		var pending int64
-		if err := api.DB.QueryRow(r.Context(), `SELECT COUNT(*) FROM sensitive_view_request WHERE tenant_id=$1 AND status='pending'`, p.TenantID).Scan(&pending); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT COUNT(*) FROM sensitive_view_request WHERE tenant_id=$1 AND status='pending'`, p.TenantID).Scan(&pending); err != nil {
 			return err
 		}
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"items": items, "pending_count": pending})
@@ -315,12 +315,12 @@ func registerSensitiveViewRequests(api *httpapi.API) {
 		}
 
 		grantID := platform.ID()
-		if _, err := api.DB.Exec(ctx, `INSERT INTO sensitive_view_grant(id,tenant_id,table_name,row_id,code_hash,status,expires_at,created_by,created_at)
+		if _, err := api.DBW.Exec(ctx, `INSERT INTO sensitive_view_grant(id,tenant_id,table_name,row_id,code_hash,status,expires_at,created_by,created_at)
 			VALUES($1,$2,'employee',$3,$4,'active',$5,$6,$7)`,
 			grantID, p.TenantID, v.EmployeeID, sha256Hex(code), expiresAt, p.UserID, now); err != nil {
 			return err
 		}
-		if _, err := api.DB.Exec(ctx, `UPDATE sensitive_view_request SET status='approved',grant_id=$1,demo_code=$2,
+		if _, err := api.DBW.Exec(ctx, `UPDATE sensitive_view_request SET status='approved',grant_id=$1,demo_code=$2,
 			code_expires_at=$3,sms_sent=$4,reviewed_by=$5,reviewed_at=$6,updated_at=$6
 			WHERE tenant_id=$7 AND id=$8 AND status='pending'`,
 			grantID, demoCode, expiresAt, smsSent, p.UserID, now, p.TenantID, v.ID); err != nil {
@@ -367,7 +367,7 @@ func registerSensitiveViewRequests(api *httpapi.API) {
 			return httpapi.Error(http.StatusConflict, "REQUEST_HANDLED", "该申请已处理，请刷新后重试")
 		}
 		now := platform.Now()
-		if _, err := api.DB.Exec(ctx, `UPDATE sensitive_view_request SET status='rejected',reviewed_by=$1,
+		if _, err := api.DBW.Exec(ctx, `UPDATE sensitive_view_request SET status='rejected',reviewed_by=$1,
 			reviewed_at=$2,updated_at=$2 WHERE tenant_id=$3 AND id=$4 AND status='pending'`,
 			p.UserID, now, p.TenantID, v.ID); err != nil {
 			return err
@@ -387,7 +387,7 @@ func registerSensitiveViewRequests(api *httpapi.API) {
 }
 
 func loadViewRequest(ctx context.Context, api *httpapi.API, tenantID, id string) (viewRequest, error) {
-	rows, err := api.DB.Query(ctx, `SELECT `+viewRequestColumns+` FROM sensitive_view_request WHERE tenant_id=$1 AND id=$2`, tenantID, id)
+	rows, err := api.DBW.Query(ctx, `SELECT `+viewRequestColumns+` FROM sensitive_view_request WHERE tenant_id=$1 AND id=$2`, tenantID, id)
 	if err != nil {
 		return viewRequest{}, err
 	}
@@ -407,7 +407,7 @@ func loadViewRequest(ctx context.Context, api *httpapi.API, tenantID, id string)
 
 /* tenantAdminUserIDs 该厂全部启用状态的租户管理员账号；角色缺失时用租户登记的管理员工号兜底。 */
 func tenantAdminUserIDs(ctx context.Context, api *httpapi.API, tenantID string) ([]string, error) {
-	rows, err := api.DB.Query(ctx, `SELECT DISTINCT u.id FROM user_account u
+	rows, err := api.DBW.Query(ctx, `SELECT DISTINCT u.id FROM user_account u
 		JOIN user_role ur ON ur.tenant_id=u.tenant_id AND ur.user_id=u.id
 		JOIN role r ON r.tenant_id=ur.tenant_id AND r.id=ur.role_id AND r.code='tenant_admin'
 		WHERE u.tenant_id=$1 AND u.status='active'`, tenantID)
@@ -432,7 +432,7 @@ func tenantAdminUserIDs(ctx context.Context, api *httpapi.API, tenantID string) 
 		return ids, nil
 	}
 	fallback := []string{}
-	rows, err = api.DB.Query(ctx, `SELECT u.id FROM user_account u WHERE u.tenant_id=$1 AND u.status='active'
+	rows, err = api.DBW.Query(ctx, `SELECT u.id FROM user_account u WHERE u.tenant_id=$1 AND u.status='active'
 		AND u.employee_id=(SELECT admin_employee_id FROM tenant WHERE id=$1)`, tenantID)
 	if err != nil {
 		return nil, err
@@ -456,7 +456,7 @@ func insertNotifications(ctx context.Context, api *httpapi.API, tenantID string,
 		if strings.TrimSpace(userID) == "" {
 			continue
 		}
-		if _, err := api.DB.Exec(ctx, `INSERT INTO notification(id,tenant_id,user_id,notification_type,owner_type,owner_id,title,body,created_at,updated_at)
+		if _, err := api.DBW.Exec(ctx, `INSERT INTO notification(id,tenant_id,user_id,notification_type,owner_type,owner_id,title,body,created_at,updated_at)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)`,
 			platform.ID(), tenantID, userID, kind, ownerType, ownerID, title, body, now); err != nil {
 			return err
@@ -468,7 +468,7 @@ func insertNotifications(ctx context.Context, api *httpapi.API, tenantID string,
 func requesterDisplayName(ctx context.Context, api *httpapi.API, p auth.Principal) string {
 	if p.EmployeeID != "" {
 		var name string
-		if err := api.DB.QueryRow(ctx, `SELECT name FROM employee WHERE tenant_id=$1 AND id=$2`, p.TenantID, p.EmployeeID).Scan(&name); err == nil && name != "" {
+		if err := api.DBW.QueryRow(ctx, `SELECT name FROM employee WHERE tenant_id=$1 AND id=$2`, p.TenantID, p.EmployeeID).Scan(&name); err == nil && name != "" {
 			return name
 		}
 	}
@@ -481,7 +481,7 @@ func requesterProfilePhone(ctx context.Context, api *httpapi.API, p auth.Princip
 		return ""
 	}
 	var raw map[string]any
-	if err := api.DB.QueryRow(ctx, `SELECT row_to_json(t) FROM (SELECT * FROM employee WHERE tenant_id=$1 AND id=$2) t`,
+	if err := api.DBW.QueryRow(ctx, `SELECT row_to_json(t) FROM (SELECT * FROM employee WHERE tenant_id=$1 AND id=$2) t`,
 		p.TenantID, p.EmployeeID).Scan(&raw); err != nil {
 		return ""
 	}

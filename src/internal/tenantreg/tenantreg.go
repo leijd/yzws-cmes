@@ -295,7 +295,7 @@ func registerFactoryAndTrial(api *httpapi.API) {
 		if err := verifyRegCode(contactPhone, strings.TrimSpace(in.SmsCode)); err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -418,7 +418,7 @@ func registerFactoryAndTrial(api *httpapi.API) {
 		/* 记录手机号码：该手机号已提交过体验厂时不再重复建厂，直接返回既有体验厂（待审/已通过均返回）。 */
 		var existID, existCode, existName, existShortCode, existAdminLogin, existRegStatus string
 		var existTrialEnds int64
-		err := api.DB.QueryRow(r.Context(), `SELECT t.id,t.code,t.name,t.short_code,COALESCE(t.admin_login_name,''),
+		err := api.DBW.QueryRow(r.Context(), `SELECT t.id,t.code,t.name,t.short_code,COALESCE(t.admin_login_name,''),
 			COALESCE(s.trial_ends_at,0),t.registration_status
 			FROM tenant t LEFT JOIN tenant_subscription s ON s.tenant_id=t.id
 			WHERE t.contact_phone=$1 AND t.customer_type='trial' AND t.status='active' AND t.registration_status<>'rejected'
@@ -463,7 +463,7 @@ func registerFactoryAndTrial(api *httpapi.API) {
 				trialEnds                             int64
 			}
 			var candidates []trialCandidate
-			candRows, qerr := api.DB.Query(r.Context(), `SELECT t.id,t.code,t.name,t.short_code,COALESCE(t.admin_login_name,''),
+			candRows, qerr := api.DBW.Query(r.Context(), `SELECT t.id,t.code,t.name,t.short_code,COALESCE(t.admin_login_name,''),
 				COALESCE(s.trial_ends_at,0)
 				FROM tenant t LEFT JOIN tenant_subscription s ON s.tenant_id=t.id
 				WHERE t.customer_type='trial' AND t.status='active' AND t.registration_status='approved'
@@ -490,7 +490,7 @@ func registerFactoryAndTrial(api *httpapi.API) {
 					if herr != nil {
 						return herr
 					}
-					if serr := api.DB.QueryRow(r.Context(), `SELECT EXISTS(
+					if serr := api.DBW.QueryRow(r.Context(), `SELECT EXISTS(
 						SELECT 1 FROM user_account u
 						LEFT JOIN employee e ON e.tenant_id=u.tenant_id AND e.id=u.employee_id
 						WHERE u.tenant_id=$1 AND u.status='active'
@@ -499,7 +499,7 @@ func registerFactoryAndTrial(api *httpapi.API) {
 						return serr
 					}
 				} else {
-					if serr := api.DB.QueryRow(r.Context(), `SELECT EXISTS(
+					if serr := api.DBW.QueryRow(r.Context(), `SELECT EXISTS(
 						SELECT 1 FROM user_account u
 						LEFT JOIN employee e ON e.tenant_id=u.tenant_id AND e.id=u.employee_id
 						WHERE u.tenant_id=$1 AND u.status='active'
@@ -549,7 +549,7 @@ func registerFactoryAndTrial(api *httpapi.API) {
 			regMu.Unlock()
 		}
 
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -608,7 +608,7 @@ func registerFactoryAndTrial(api *httpapi.API) {
 		result := map[string]any{
 			"id": tenantID, "code": code, "name": name, "short_code": shortCode,
 			"trial_days": 30, "trial_ends_at": trialEnds, "status": "pending", "registration_status": "pending",
-			"message": "体验注册申请已提交：平台管理员审核通过后，将以该手机号作为体验厂管理员账户开通，并开始 30 天体验期",
+			"message":             "体验注册申请已提交：平台管理员审核通过后，将以该手机号作为体验厂管理员账户开通，并开始 30 天体验期",
 			"has_factory_account": hasFactoryAccount, "factory_names": factoryNames,
 		}
 		/* entry_token 仅在手机号已验证时签发（未验证时审核通过后需验证手机号进入） */
@@ -672,7 +672,7 @@ func defaultTrialContent() trialPageContent {
 func registerTrialExperience(api *httpapi.API) {
 	api.Public("GET /api/v1/public/trial-content", func(w http.ResponseWriter, r *http.Request) error {
 		var raw json.RawMessage
-		err := api.DB.QueryRow(r.Context(), `SELECT setting_value FROM platform_setting
+		err := api.DBW.QueryRow(r.Context(), `SELECT setting_value FROM platform_setting
 			WHERE setting_key=$1 ORDER BY version DESC LIMIT 1`, trialContentSettingKey).Scan(&raw)
 		content := defaultTrialContent()
 		if err == nil {
@@ -697,7 +697,7 @@ func registerTrialExperience(api *httpapi.API) {
 		var features map[string]any
 		var subStatus string
 		var trialEnds *int64
-		err := api.DB.QueryRow(r.Context(), `SELECT ts.features,ts.status,ts.trial_ends_at FROM tenant_subscription ts
+		err := api.DBW.QueryRow(r.Context(), `SELECT ts.features,ts.status,ts.trial_ends_at FROM tenant_subscription ts
 			JOIN tenant t ON t.id=ts.tenant_id WHERE t.code=$1`, tenantCode).Scan(&features, &subStatus, &trialEnds)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "体验厂不存在")
@@ -705,7 +705,7 @@ func registerTrialExperience(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT code,name,COALESCE(path,'') FROM platform_module
+		rows, err := api.DBW.Query(r.Context(), `SELECT code,name,COALESCE(path,'') FROM platform_module
 			WHERE module_type='menu' AND parent_id IS NULL AND status='active' ORDER BY sort_no,code`)
 		if err != nil {
 			return err
@@ -742,7 +742,7 @@ func registerTrialExperience(api *httpapi.API) {
 		if tenantCode == "" || featureCode == "" {
 			return httpapi.Error(http.StatusBadRequest, "VALIDATION_ERROR", "缺少体验厂编码或功能编码")
 		}
-		tag, err := api.DB.Exec(r.Context(), `UPDATE tenant_subscription SET
+		tag, err := api.DBW.Exec(r.Context(), `UPDATE tenant_subscription SET
 			features=jsonb_set(COALESCE(features,'{}'::jsonb), ARRAY[$2::text], '1'::jsonb, true),
 			updated_at=$3, updated_by='trial-user', version=version+1
 			WHERE tenant_id=(SELECT id FROM tenant WHERE code=$1) AND status='trial'`,
@@ -792,7 +792,7 @@ func registerPlatform(api *httpapi.API) {
 		if _, ok := registrationSet[status]; !ok {
 			return httpapi.Error(http.StatusBadRequest, "VALIDATION_ERROR", "status 只能为 pending 或 approved")
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT t.id,t.code,t.name,t.short_code,COALESCE(t.contact_name,''),
+		rows, err := api.DBW.Query(r.Context(), `SELECT t.id,t.code,t.name,t.short_code,COALESCE(t.contact_name,''),
 			COALESCE(t.contact_phone,''),COALESCE(t.contact_wechat,''),COALESCE(t.contact_qq,''),COALESCE(t.contact_alipay,''),
 			COALESCE(t.address,''),COALESCE(t.region,''),COALESCE(t.scale,''),
 			COALESCE(t.remark,''),t.registration_status,t.created_at,t.approved_at,t.customer_type,
@@ -870,7 +870,7 @@ func registerPlatform(api *httpapi.API) {
 		var code, name, currentShort, regStatus, contactPhone, oldCustomerType, oldTimezone string
 		var isTrial bool
 		var oldExpediteAt *int64
-		err := api.DB.QueryRow(ctx, `SELECT code,name,COALESCE(short_code,''),registration_status,COALESCE(contact_phone,''),
+		err := api.DBW.QueryRow(ctx, `SELECT code,name,COALESCE(short_code,''),registration_status,COALESCE(contact_phone,''),
 			COALESCE(customer_type,'paid'),expedite_requested_at,timezone,
 			EXISTS(SELECT 1 FROM tenant_subscription ts WHERE ts.tenant_id=tenant.id AND ts.customer_type='trial')
 			FROM tenant WHERE id=$1`, tenantID).
@@ -905,7 +905,7 @@ func registerPlatform(api *httpapi.API) {
 		 * 标量子查询保证恒返回一行：普通注册无订阅行时 COALESCE 落 ''——
 		 * 直接 SELECT ... FROM (子查询) 在无行时返回 0 行，QueryRow 会抛 ErrNoRows。 */
 		var oldSubscription string
-		if err := api.DB.QueryRow(ctx, `SELECT COALESCE((SELECT row_to_json(s)::text FROM
+		if err := api.DBW.QueryRow(ctx, `SELECT COALESCE((SELECT row_to_json(s)::text FROM
 			(SELECT * FROM tenant_subscription WHERE tenant_id=$1) s),'')`, tenantID).Scan(&oldSubscription); err != nil {
 			return err
 		}
@@ -928,56 +928,18 @@ func registerPlatform(api *httpapi.API) {
 		}
 		stageBoth := func(stage func(context.Context, pgx.Tx) error) func(context.Context, *dualwrite.Tx) error {
 			return func(ctx context.Context, tx *dualwrite.Tx) error {
-				if tx.Plain() != nil {
-					if err := stage(ctx, tx.Plain()); err != nil {
-						return err
-					}
-				}
-				if tx.Secure() != nil {
-					if err := stage(ctx, tx.Secure()); err != nil {
-						return err
-					}
-				}
-				return nil
+				return stage(ctx, dualwrite.NewPgxTx(tx))
 			}
 		}
 		steps := tenantApproveSteps(payload, map[string]func(context.Context, *dualwrite.Tx) error{
 			"claim": func(ctx context.Context, tx *dualwrite.Tx) error {
 				casSQL := `UPDATE tenant SET registration_status='approving',version=version+1 WHERE id=$1 AND registration_status='pending'`
-				if tx.Plain() != nil {
-					result, err := tx.Plain().Exec(ctx, casSQL, tenantID)
-					if err != nil {
-						return err
-					}
-					if result.RowsAffected() == 0 {
-						/* 单写期（read_source=secure 直接写读库）注册的租户可能尚未同步到
-						 * 明文库：降级为存在性检查，缺行时改由 secure 侧做权威 CAS；
-						 * 行存在但非 pending 才是真正的重复审批。 */
-						var exists bool
-						if err := tx.Plain().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenant WHERE id=$1)`, tenantID).Scan(&exists); err != nil {
-							return err
-						}
-						if exists {
-							return httpapi.Error(http.StatusConflict, "NOT_PENDING", "该注册申请已处理，不能重复审批")
-						}
-						if tx.Secure() != nil {
-							res, err := tx.Secure().Exec(ctx, casSQL, tenantID)
-							if err != nil {
-								return err
-							}
-							if res.RowsAffected() == 0 {
-								return httpapi.Error(http.StatusConflict, "NOT_PENDING", "该注册申请已处理，不能重复审批")
-							}
-						}
-					}
-				} else if tx.Secure() != nil {
-					res, err := tx.Secure().Exec(ctx, casSQL, tenantID)
-					if err != nil {
-						return err
-					}
-					if res.RowsAffected() == 0 {
-						return httpapi.Error(http.StatusConflict, "NOT_PENDING", "该注册申请已处理，不能重复审批")
-					}
+				affected, err := dualwrite.ExecBothResult(ctx, tx, casSQL, tenantID)
+				if err != nil {
+					return err
+				}
+				if affected == 0 {
+					return httpapi.Error(http.StatusConflict, "NOT_PENDING", "该注册申请已处理，不能重复审批")
 				}
 				return nil
 			},
@@ -1026,17 +988,12 @@ func registerPlatform(api *httpapi.API) {
 						if v, ok := enc["phone"].(string); ok && v != "" {
 							trialPhoneEnc = v
 						}
-						if tx.Plain() != nil {
-							if _, err := tx.Plain().Exec(ctx, `UPDATE employee SET phone=$1,phone_hash=NULLIF($2,''),updated_at=$3
-								WHERE tenant_id=$4 AND id=$5`, trialPhone, trialPhoneHash, now, tenantID, plan.EmployeeID); err != nil {
-								return err
-							}
-						}
-						if tx.Secure() != nil {
-							if _, err := tx.Secure().Exec(ctx, `UPDATE employee SET phone=$1,phone_hash=NULLIF($2,''),updated_at=$3
-								WHERE tenant_id=$4 AND id=$5`, trialPhoneEnc, trialPhoneHash, now, tenantID, plan.EmployeeID); err != nil {
-								return err
-							}
+						updatePhoneSQL := `UPDATE employee SET phone=$1,phone_hash=NULLIF($2,''),updated_at=$3
+							WHERE tenant_id=$4 AND id=$5`
+						if _, err := dualwrite.ExecBothPairResult(ctx, tx, updatePhoneSQL, updatePhoneSQL,
+							[]any{trialPhone, trialPhoneHash, now, tenantID, plan.EmployeeID},
+							[]any{trialPhoneEnc, trialPhoneHash, now, tenantID, plan.EmployeeID}); err != nil {
+							return err
 						}
 					}
 					/* 体验厂管理员以手机号/微信登录，不强制改密；初始密码供其他员工首次短信/微信登录使用。 */
@@ -1066,14 +1023,11 @@ func registerPlatform(api *httpapi.API) {
 					ON CONFLICT(tenant_id,wrap_key_type,key_version) DO NOTHING`, keyMat.indexID, tenantID, keyMat.indexWrapped, now, "platform:"+p.AdminID)
 			},
 			"lead_audit": func(ctx context.Context, tx *dualwrite.Tx) error {
-				if tx.Plain() == nil {
-					return nil
-				}
-				if _, err := tx.Plain().Exec(ctx, `UPDATE visitor_lead SET intent_status='won',updated_at=$1,updated_by=$2
+				if err := execBothTx(ctx, tx, `UPDATE visitor_lead SET intent_status='won',updated_at=$1,updated_by=$2
 					WHERE converted_tenant_id=$3 AND intent_status NOT IN ('won','lost')`, now, "platform:"+p.AdminID, tenantID); err != nil {
 					return err
 				}
-				return platformAudit(ctx, tx.Plain(), p.AdminID, "tenant_registration_approve", "tenant", tenantID,
+				return platformAudit(ctx, dualwrite.NewPgxTx(tx), p.AdminID, "tenant_registration_approve", "tenant", tenantID,
 					map[string]any{"registration_status": "pending"},
 					map[string]any{"registration_status": "approved", "customer_type": customerType, "edition": in.Edition,
 						"user_limit": in.UserLimit, "admin_login_name": plan.AdminLogin}, in.Reason)
@@ -1101,7 +1055,7 @@ func registerPlatform(api *httpapi.API) {
 		if strings.TrimSpace(in.Reason) == "" {
 			return httpapi.Error(http.StatusBadRequest, "REASON_REQUIRED", "驳回必须填写原因")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -1146,7 +1100,7 @@ func ensureSecureTenantRoot(ctx context.Context, api *httpapi.API, tenantID stri
 	if tx.Secure() == nil && tx.Plain() == nil {
 		return nil
 	}
-	rows, err := api.DB.Query(ctx, `SELECT * FROM tenant WHERE id=$1`, tenantID)
+	rows, err := api.DBW.Query(ctx, `SELECT * FROM tenant WHERE id=$1`, tenantID)
 	if err != nil {
 		return err
 	}
@@ -1166,58 +1120,35 @@ func ensureSecureTenantRoot(ctx context.Context, api *httpapi.API, tenantID stri
 		row[columns[i]] = values[i]
 	}
 	var colList, ph []string
-	args := make([]any, len(columns))
-	for i, col := range columns {
+	for _, col := range columns {
 		colList = append(colList, `"`+col+`"`)
-		ph = append(ph, fmt.Sprintf("$%d", i+1))
-		args[i] = row[col]
+		ph = append(ph, fmt.Sprintf("$%d", len(colList)))
 	}
 	insertSQL := fmt.Sprintf(`INSERT INTO tenant(%s) VALUES(%s) ON CONFLICT(id) DO NOTHING`,
 		strings.Join(colList, ","), strings.Join(ph, ","))
-	if tx.Secure() != nil {
-		secureRow := row
-		if api.Crypto != nil {
-			rowCrypto := dualwrite.NewRowCrypto(api.Crypto)
-			encrypted, err := rowCrypto.ForSecure(ctx, tenantID, "tenant", tenantID, row)
-			if err != nil {
-				return err
-			}
-			secureRow = encrypted
-		}
-		secureArgs := make([]any, len(columns))
-		for i, col := range columns {
-			secureArgs[i] = secureRow[col]
-		}
-		if _, err := tx.Secure().Exec(ctx, insertSQL, secureArgs...); err != nil {
+	secureRow := row
+	plainRow := row
+	if api.Crypto != nil {
+		rowCrypto := dualwrite.NewRowCrypto(api.Crypto)
+		encrypted, err := rowCrypto.ForSecure(ctx, tenantID, "tenant", tenantID, row)
+		if err != nil {
 			return err
 		}
+		secureRow = encrypted
+		decrypted, err := rowCrypto.FromSecure(ctx, tenantID, "tenant", tenantID, row)
+		if err != nil {
+			return err
+		}
+		plainRow = decrypted
 	}
-	if tx.Plain() != nil {
-		/* 单写期注册的租户可能仅存在于 secure（读库）：明文库缺根行时幂等补行，
-		 * 否则后续 seed/approve_core 在 plain 侧 UPDATE 空转、订阅 INSERT 撞 FK。
-		 * 敏感列若是 enc:v1 密文则先解密回明文（明文值透传）。 */
-		var exists bool
-		if err := tx.Plain().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenant WHERE id=$1)`, tenantID).Scan(&exists); err != nil {
-			return err
-		}
-		if !exists {
-			plainRow := row
-			if api.Crypto != nil {
-				rowCrypto := dualwrite.NewRowCrypto(api.Crypto)
-				decrypted, err := rowCrypto.FromSecure(ctx, tenantID, "tenant", tenantID, row)
-				if err != nil {
-					return err
-				}
-				plainRow = decrypted
-			}
-			plainArgs := make([]any, len(columns))
-			for i, col := range columns {
-				plainArgs[i] = plainRow[col]
-			}
-			if _, err := tx.Plain().Exec(ctx, insertSQL, plainArgs...); err != nil {
-				return err
-			}
-		}
+	plainArgs := make([]any, len(columns))
+	secureArgs := make([]any, len(columns))
+	for i, col := range columns {
+		plainArgs[i] = plainRow[col]
+		secureArgs[i] = secureRow[col]
+	}
+	if _, err := dualwrite.ExecBothPairResult(ctx, tx, insertSQL, insertSQL, plainArgs, secureArgs); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1330,7 +1261,7 @@ func registerTenantProfile(api *httpapi.API) {
 		var userLimit *int
 		var expiresAt *int64
 		var version int64
-		err := api.DB.QueryRow(r.Context(), `SELECT t.code,t.name,t.short_code,t.customer_type,t.registration_status,t.registered_at,
+		err := api.DBW.QueryRow(r.Context(), `SELECT t.code,t.name,t.short_code,t.customer_type,t.registration_status,t.registered_at,
 			t.contact_name,t.contact_phone,t.contact_wechat,t.contact_qq,t.contact_alipay,t.address,t.region,t.scale,t.remark,t.version,
 			s.edition,s.user_limit,s.status,s.expires_at
 			FROM tenant t LEFT JOIN tenant_subscription s ON s.tenant_id=t.id WHERE t.id=$1`, p.TenantID).Scan(
@@ -1341,7 +1272,7 @@ func registerTenantProfile(api *httpapi.API) {
 			return err
 		}
 		var activeUsers int64
-		if err := api.DB.QueryRow(r.Context(), "SELECT COUNT(*) FROM user_account WHERE tenant_id=$1 AND status='active'", p.TenantID).Scan(&activeUsers); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT COUNT(*) FROM user_account WHERE tenant_id=$1 AND status='active'", p.TenantID).Scan(&activeUsers); err != nil {
 			return err
 		}
 		/* 密文库敏感列解密回明文（迁移过渡期明文透传；*string 先归一为 string 解密，
@@ -1413,7 +1344,7 @@ func registerTenantProfile(api *httpapi.API) {
 		if len(contactName) > 30 || len(contactPhone) > 20 || len(contactWechat) > 64 || len(contactQQ) > 32 || len(contactAlipay) > 64 {
 			return httpapi.Error(http.StatusBadRequest, "VALIDATION_ERROR", "联系人/电话/微信/QQ/支付宝信息过长")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}

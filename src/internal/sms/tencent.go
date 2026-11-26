@@ -33,12 +33,12 @@ import (
 const tencentURLScheme = "tencentcloud"
 
 type TencentEnv struct {
-	SecretID  string
-	SecretKey string
-	SDKAppID  string
-	SignName  string
+	SecretID   string
+	SecretKey  string
+	SDKAppID   string
+	SignName   string
 	TemplateID string
-	Region    string
+	Region     string
 }
 
 func TencentFromEnv() *TencentEnv {

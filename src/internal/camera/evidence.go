@@ -35,7 +35,7 @@ func registerEvidence(api *httpapi.API) {
 			args = append(args, v)
 			where += fmt.Sprintf(" AND e.status=$%d", len(args))
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT e.id,COALESCE(e.seal_no,''),e.source_type,COALESCE(e.camera_id,''),COALESCE(c.name,''),
+		rows, err := api.DBW.Query(r.Context(), `SELECT e.id,COALESCE(e.seal_no,''),e.source_type,COALESCE(e.camera_id,''),COALESCE(c.name,''),
 			COALESCE(e.captured_by,''),COALESCE(emp.name,''),COALESCE(e.capture_at,0),e.biz_type,COALESCE(e.biz_id,''),
 			COALESCE(e.start_at,0),COALESCE(e.end_at,0),e.status,COALESCE(e.sha256,''),COALESCE(e.remark,''),e.created_at,
 			e.attachment_id IS NOT NULL AND e.attachment_id<>''
@@ -81,7 +81,7 @@ func registerEvidence(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "INPUT_INVALID", "附件与业务类型为必填项")
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}
@@ -153,7 +153,7 @@ func registerEvidence(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "INPUT_INVALID", "摄像头、起止时间与业务类型为必填项")
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}
@@ -203,7 +203,7 @@ func registerEvidence(api *httpapi.API) {
 	api.Handle("POST /api/v1/evidence/{id}/export", "evidence:export", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		ctx := r.Context()
 		var status, storageKey, expectHash string
-		err := api.DB.QueryRow(ctx, `SELECT status,storage_key,COALESCE(sha256,'') FROM evidence_clip WHERE tenant_id=$1 AND id=$2`,
+		err := api.DBW.QueryRow(ctx, `SELECT status,storage_key,COALESCE(sha256,'') FROM evidence_clip WHERE tenant_id=$1 AND id=$2`,
 			p.TenantID, r.PathValue("id")).Scan(&status, &storageKey, &expectHash)
 		if err == pgx.ErrNoRows {
 			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "证据不存在")
@@ -227,7 +227,7 @@ func registerEvidence(api *httpapi.API) {
 		}
 		ticket := platform.Token(32)
 		now := platform.Now()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}
@@ -255,7 +255,7 @@ func registerEvidence(api *httpapi.API) {
 		ctx := r.Context()
 		now := platform.Now()
 		var logID, storageKey string
-		err := api.DB.QueryRow(ctx, `SELECT l.id,e.storage_key FROM evidence_export_log l
+		err := api.DBW.QueryRow(ctx, `SELECT l.id,e.storage_key FROM evidence_export_log l
 			JOIN evidence_clip e ON e.tenant_id=l.tenant_id AND e.id=l.evidence_id
 			WHERE l.tenant_id=$1 AND l.evidence_id=$2 AND l.ticket_hash=$3 AND l.consumed_at IS NULL AND l.expires_at>$4`,
 			p.TenantID, r.PathValue("id"), hashTicket(ticket), now).Scan(&logID, &storageKey)
@@ -265,7 +265,7 @@ func registerEvidence(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		if _, err := api.DB.Exec(ctx, `UPDATE evidence_export_log SET consumed_at=$3 WHERE tenant_id=$1 AND id=$2`,
+		if _, err := api.DBW.Exec(ctx, `UPDATE evidence_export_log SET consumed_at=$3 WHERE tenant_id=$1 AND id=$2`,
 			p.TenantID, logID, now); err != nil {
 			return err
 		}
@@ -277,7 +277,7 @@ func registerEvidence(api *httpapi.API) {
 /* sealEvidence 绑定单据并封存：生成 ZJ 编号、锁定只读。 */
 func sealEvidence(w http.ResponseWriter, r *http.Request, api *httpapi.API, p auth.Principal, bizType, bizID string) error {
 	ctx := r.Context()
-	tx, err := api.DB.Begin(ctx)
+	tx, err := api.DBW.Begin(ctx)
 	if err != nil {
 		return err
 	}

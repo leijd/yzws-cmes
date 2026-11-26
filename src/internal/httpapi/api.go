@@ -26,6 +26,7 @@ type HandlerFunc func(http.ResponseWriter, *http.Request, auth.Principal) error
 
 type API struct {
 	DB     *pgxpool.Pool
+	DBW    *dualwrite.PgxDB
 	Auth   *auth.Service
 	Config config.Config
 	SMS    *sms.Router
@@ -66,7 +67,7 @@ func RetryableError(status int, code, message string) *AppError {
 }
 
 func New(db *pgxpool.Pool, authService *auth.Service, cfg config.Config) *API {
-	api := &API{DB: db, Auth: authService, Config: cfg, SMS: sms.NewRouter(cfg.SMS), mux: http.NewServeMux()}
+	api := &API{DB: db, DBW: dualwrite.NewPgxDB(db, nil), Auth: authService, Config: cfg, SMS: sms.NewRouter(cfg.SMS), mux: http.NewServeMux()}
 	api.Public("GET /api/v1/system/health/live", func(w http.ResponseWriter, r *http.Request) error {
 		return JSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	})
@@ -95,6 +96,7 @@ func (a *API) Handle(pattern, permission string, handler HandlerFunc) {
 			case "/api/v1/auth/password/change", "/api/v1/me", "/api/v1/auth/logout":
 			default:
 				err = Error(http.StatusForbidden, "PASSWORD_CHANGE_REQUIRED", "请先设置新密码再进入业务系统")
+				a.RecordDenied(r.Context(), principal, "api", r.URL.Path, "PASSWORD_CHANGE_REQUIRED")
 			}
 		}
 		/* permission 支持逗号分隔的多个权限点，任一满足即放行（空串表示无需权限） */
@@ -108,6 +110,7 @@ func (a *API) Handle(pattern, permission string, handler HandlerFunc) {
 			}
 			if !allowed {
 				err = Error(http.StatusForbidden, "FORBIDDEN", "没有执行此操作的权限")
+				a.RecordDenied(r.Context(), principal, "api", r.Method+" "+r.URL.Path, "missing permission: "+permission)
 			}
 		}
 		if err == nil {

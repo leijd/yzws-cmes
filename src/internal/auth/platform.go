@@ -40,7 +40,7 @@ func (s *Service) BootstrapPlatformAdmin(ctx context.Context, password string) e
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(ctx, "INSERT INTO platform_admin(id,login_name,password_verifier,status,created_at) VALUES($1,'platform',$2,'active',$3)", platform.ID(), verifier, platform.Now())
+	_, err = s.dbw.Exec(ctx, "INSERT INTO platform_admin(id,login_name,password_verifier,status,created_at) VALUES($1,'platform',$2,'active',$3)", platform.ID(), verifier, platform.Now())
 	return err
 }
 
@@ -56,7 +56,7 @@ func (s *Service) PlatformLogin(ctx context.Context, input PlatformLoginInput) (
 	}
 	sessionID := platform.ID()
 	expiresAt := time.Now().Add(s.accessTokenTTL)
-	if _, err := s.db.Exec(ctx, "INSERT INTO platform_session(id,admin_id,expires_at,created_at) VALUES($1,$2,$3,$4)", sessionID, adminID, expiresAt.UnixMicro(), platform.Now()); err != nil {
+	if _, err := s.dbw.Exec(ctx, "INSERT INTO platform_session(id,admin_id,expires_at,created_at) VALUES($1,$2,$3,$4)", sessionID, adminID, expiresAt.UnixMicro(), platform.Now()); err != nil {
 		return nil, err
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims{
@@ -67,11 +67,11 @@ func (s *Service) PlatformLogin(ctx context.Context, input PlatformLoginInput) (
 	if err != nil {
 		return nil, err
 	}
-	_, _ = s.db.Exec(ctx, "UPDATE platform_admin SET last_login_at=$1 WHERE id=$2", platform.Now(), adminID)
+	_, _ = s.dbw.Exec(ctx, "UPDATE platform_admin SET last_login_at=$1 WHERE id=$2", platform.Now(), adminID)
 	return map[string]any{
 		"access_token": accessToken, "expires_at": expiresAt.UnixMicro(),
-		"admin":        map[string]any{"id": adminID, "login_name": input.LoginName, "role": role, "name": name, "permissions": permissions},
-		"session":      map[string]any{"id": sessionID},
+		"admin":   map[string]any{"id": adminID, "login_name": input.LoginName, "role": role, "name": name, "permissions": permissions},
+		"session": map[string]any{"id": sessionID},
 	}, nil
 }
 
@@ -137,6 +137,6 @@ func (s *Service) AuthenticatePlatformRequest(r *http.Request) (PlatformPrincipa
 }
 
 func (s *Service) PlatformLogout(ctx context.Context, principal PlatformPrincipal) error {
-	_, err := s.db.Exec(ctx, "UPDATE platform_session SET revoked_at=$1 WHERE id=$2 AND admin_id=$3", platform.Now(), principal.SessionID, principal.AdminID)
+	_, err := s.dbw.Exec(ctx, "UPDATE platform_session SET revoked_at=$1 WHERE id=$2 AND admin_id=$3", platform.Now(), principal.SessionID, principal.AdminID)
 	return err
 }

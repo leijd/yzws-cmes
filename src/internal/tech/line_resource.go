@@ -161,7 +161,7 @@ func registerLineResource(api *httpapi.API) {
 				now, in.Remark, p.UserID, api.Config.NodeID); err != nil {
 				return err
 			}
-			return httpapi.Audit(ctx, tx.Plain(), p, api.Config.NodeID, "configure_line_resource", "line_resource", resourceID, nil, in, "")
+			return httpapi.Audit(ctx, dualwrite.NewPgxTx(tx), p, api.Config.NodeID, "configure_line_resource", "line_resource", resourceID, nil, in, "")
 		})
 		if err != nil {
 			return err
@@ -203,15 +203,5 @@ func withDualTx(ctx context.Context, api *httpapi.API, tenantID, aggregateType, 
 
 /* execBoth 无敏感列的表：同一语句写两库。 */
 func execBoth(ctx context.Context, tx *dualwrite.Tx, sql string, args ...any) error {
-	if tx.Plain() != nil {
-		if _, err := tx.Plain().Exec(ctx, sql, args...); err != nil {
-			return err
-		}
-	}
-	if tx.Secure() != nil {
-		if _, err := tx.Secure().Exec(ctx, sql, args...); err != nil {
-			return err
-		}
-	}
-	return nil
+	return dualwrite.ExecBoth(ctx, tx, sql, args...)
 }

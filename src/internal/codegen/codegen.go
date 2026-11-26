@@ -19,7 +19,6 @@ import (
 	"clothp/internal/platform"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mozillazg/go-pinyin"
 )
 
@@ -133,7 +132,7 @@ func resolvePrefix(ctx context.Context, db dbtx, writer *dualwrite.Writer, owner
 /* Generate 为留空的编码字段生成 {前缀}-{5位流水}。
  * table/column 为内部常量（非用户输入）；serial 取该租户下该前缀现有最大流水 +1，
  * 并发冲突由业务表唯一索引兜底（调用方按既有 409 处理）。 */
-func Generate(ctx context.Context, db *pgxpool.Pool, writer *dualwrite.Writer, table, column, tenantID, ownerCode string) (string, error) {
+func Generate(ctx context.Context, db dbtx, writer *dualwrite.Writer, table, column, tenantID, ownerCode string) (string, error) {
 	prefix, err := resolvePrefix(ctx, db, writer, ownerCode)
 	if err != nil {
 		return "", err

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"clothp/internal/auth"
+	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
 	"clothp/internal/platform"
 	"clothp/internal/scenario"
@@ -80,13 +81,17 @@ func registerWorkOrderResources(api *httpapi.API) {
 			return err
 		}
 		workOrderID := r.PathValue("id")
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.Writer.Begin(r.Context(), p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(r.Context())
+		rd := tx.Secure()
+		if rd == nil {
+			rd = tx.Plain()
+		}
 		var projectID, status string
-		if err := tx.QueryRow(r.Context(), "SELECT project_id,status FROM work_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, workOrderID).Scan(&projectID, &status); err != nil {
+		if err := rd.QueryRow(r.Context(), "SELECT project_id,status FROM work_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, workOrderID).Scan(&projectID, &status); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return httpapi.Error(404, "NOT_FOUND", "工单不存在")
 			}
@@ -95,48 +100,52 @@ func registerWorkOrderResources(api *httpapi.API) {
 		if status == "completed" || status == "cancelled" {
 			return httpapi.Error(409, "INVALID_STATE", "工单已结束，不能再调整裁床单")
 		}
-		ids, err := validateWorkOrderSheets(r.Context(), tx, p.TenantID, projectID, in.CuttingSheetIDs)
+		ids, err := validateWorkOrderSheets(r.Context(), rd, p.TenantID, projectID, in.CuttingSheetIDs)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), "DELETE FROM work_order_cutting_sheet WHERE tenant_id=$1 AND work_order_id=$2", p.TenantID, workOrderID); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, "DELETE FROM work_order_cutting_sheet WHERE tenant_id=$1 AND work_order_id=$2", p.TenantID, workOrderID); err != nil {
 			return err
 		}
 		now := platform.Now()
 		for _, sheetID := range ids {
-			if _, err := tx.Exec(r.Context(), `INSERT INTO work_order_cutting_sheet(tenant_id,work_order_id,cutting_sheet_id,created_at,created_by)
+			if err := dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO work_order_cutting_sheet(tenant_id,work_order_id,cutting_sheet_id,created_at,created_by)
 				VALUES($1,$2,$3,$4,$5)`, p.TenantID, workOrderID, sheetID, now, p.UserID); err != nil {
 				return err
 			}
 		}
-		/* 工单勾选裁床单只建立关联：把裁床发布时生成的未归属扎号回填到当前工单，并重生成带工单号的菲票码。 */
-		rows, err := tx.Query(r.Context(), `UPDATE bundle b SET work_order_id=$3
-			WHERE b.tenant_id=$1 AND b.work_order_id IS NULL AND EXISTS (
+		/* 工单勾选裁床单只建立关联：把裁床发布时生成的未归属扎号回填到当前工单，并重生成带工单号的菲票码。
+		 * UPDATE 先两库执行，再读回扎号清单（D-05 统一双写）。 */
+		if err := dualwrite.ExecBoth(r.Context(), tx, `UPDATE bundle SET work_order_id=$3
+			WHERE tenant_id=$1 AND work_order_id IS NULL AND EXISTS (
 				SELECT 1 FROM work_order_cutting_sheet w
 				JOIN cutting_sheet cs ON cs.tenant_id=w.tenant_id AND cs.id=w.cutting_sheet_id
 				JOIN cutting_bed bed ON bed.tenant_id=cs.tenant_id AND bed.sheet_id=cs.id
-				WHERE w.tenant_id=$1 AND w.work_order_id=$2 AND bed.bed_no=b.bed_no
+				WHERE w.tenant_id=$1 AND w.work_order_id=$2 AND bed.bed_no=bundle.bed_no
 				  AND cs.status='published' AND bed.status='published'
-			)
-			RETURNING b.id`, p.TenantID, workOrderID, workOrderID)
+			)`, p.TenantID, workOrderID, workOrderID); err != nil {
+			return err
+		}
+		idRows, err := rd.Query(r.Context(), `SELECT b.id FROM bundle b
+			WHERE b.tenant_id=$1 AND b.work_order_id=$2`, p.TenantID, workOrderID)
 		if err != nil {
 			return err
 		}
 		assigned := []string{}
-		for rows.Next() {
+		for idRows.Next() {
 			var bundleID string
-			if err := rows.Scan(&bundleID); err != nil {
-				rows.Close()
+			if err := idRows.Scan(&bundleID); err != nil {
+				idRows.Close()
 				return err
 			}
 			assigned = append(assigned, bundleID)
 		}
-		rows.Close()
+		idRows.Close()
 		if err := scenario.RegenerateTicketCodesForWorkOrder(r.Context(), tx, p, workOrderID, assigned); err != nil {
 			return err
 		}
 		response := map[string]any{"work_order_id": workOrderID, "cutting_sheet_ids": ids, "count": len(ids)}
-		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "update_work_order_cutting_sheets", "work_order", workOrderID, nil, response, ""); err != nil {
+		if err := httpapi.Audit(r.Context(), rd, p, api.Config.NodeID, "update_work_order_cutting_sheets", "work_order", workOrderID, nil, response, ""); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {

@@ -9,6 +9,7 @@ import (
 
 	"clothp/internal/auth"
 	"clothp/internal/codegen"
+	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
 	"clothp/internal/platform"
 	"github.com/jackc/pgx/v5"
@@ -27,6 +28,7 @@ func Register(api *httpapi.API) {
 	registerMarkers(api)
 	registerWorkOrderReview(api)
 	registerBundleParts(api)
+	registerProcessSnapshots(api)
 	registerBundleLabels(api)
 	registerAssignments(api)
 	registerWorkOrderGroups(api)
@@ -39,6 +41,7 @@ func Register(api *httpapi.API) {
 	registerProcessInspections(api)
 	registerShipmentReturns(api)
 	registerRework(api)
+	registerQualitySplit(api)
 	registerTickets(api)
 	registerReportOptions(api)
 	registerNotifications(api)
@@ -73,7 +76,7 @@ func registerCatalog(api *httpapi.API) {
 		}
 		if in.ProductCode == "" {
 			/* 编码留空自动生成：{类型名拼音首字母}-{5位流水}（产品→CP-00001） */
-			code, err := codegen.Generate(r.Context(), api.DB, api.Writer, "product", "product_code", p.TenantID, "production.product")
+			code, err := codegen.Generate(r.Context(), api.DBW, api.Writer, "product", "product_code", p.TenantID, "production.product")
 			if err != nil {
 				return err
 			}
@@ -85,7 +88,7 @@ func registerCatalog(api *httpapi.API) {
 			}
 		}
 		id, now := platform.ID(), platform.Now()
-		_, err := api.DB.Exec(r.Context(), `INSERT INTO product(tenant_id,id,product_code,name,spec,unit,category_id,accessory_combination,customer_id,development_date,sale_price,remark,created_at,created_by,created_node,updated_at,updated_by,updated_node)
+		_, err := dwExecOne(r, api, p, `INSERT INTO product(tenant_id,id,product_code,name,spec,unit,category_id,accessory_combination,customer_id,development_date,sale_price,remark,created_at,created_by,created_node,updated_at,updated_by,updated_node)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$13,$14,$15)`, p.TenantID, id, in.ProductCode, in.Name, in.Spec, in.Unit, in.CategoryID, in.AccessoryCombination, in.CustomerID, in.DevelopmentDate, in.SalePrice, in.Remark, now, p.UserID, api.Config.NodeID)
 		if err != nil {
 			return httpapi.Error(409, "DUPLICATE_PRODUCT", "产品编号已存在")
@@ -102,10 +105,16 @@ func registerCatalog(api *httpapi.API) {
 		}
 		if keyword := r.URL.Query().Get("keyword"); keyword != "" {
 			args = append(args, "%"+keyword+"%")
-			where += fmt.Sprintf(" AND (p.name ILIKE $%d OR p.product_code ILIKE $%d)", len(args), len(args))
+			where += fmt.Sprintf(` AND (p.name ILIKE $%d OR p.product_code ILIKE $%d
+			OR EXISTS (SELECT 1 FROM project pr WHERE pr.tenant_id=p.tenant_id
+				AND (pr.product_id=p.id OR (pr.product_id IS NULL AND pr.product_name=p.name))
+				AND pr.style_no ILIKE $%d))`, len(args), len(args), len(args))
 		}
 		args = append(args, limit+1)
 		rows, err := api.DB.Query(r.Context(), fmt.Sprintf(`SELECT p.id,p.product_code,p.name,p.spec,p.unit,p.status,p.version,
+			(SELECT string_agg(DISTINCT NULLIF(pr.style_no,''), '、' ORDER BY NULLIF(pr.style_no,''))
+				FROM project pr WHERE pr.tenant_id=p.tenant_id
+				AND (pr.product_id=p.id OR (pr.product_id IS NULL AND pr.product_name=p.name))) AS style_no,
 			COALESCE(p.image_attachment_id,(SELECT l.attachment_id FROM attachment_link l WHERE l.tenant_id=p.tenant_id AND l.owner_type='product' AND l.owner_id=p.id AND l.is_deleted=FALSE ORDER BY CASE WHEN l.usage_type='standard' THEN 0 ELSE 1 END,l.sort_no,l.id LIMIT 1)) AS image_attachment_id,
 			(SELECT COUNT(*) FROM product_process pp WHERE pp.tenant_id=p.tenant_id AND pp.product_id=p.id AND pp.product_version=p.version),
 			COALESCE((SELECT SUM(pp.unit_price*pp.report_ratio) FROM product_process pp WHERE pp.tenant_id=p.tenant_id AND pp.product_id=p.id AND pp.product_version=p.version),0)::text,
@@ -119,13 +128,13 @@ func registerCatalog(api *httpapi.API) {
 		items := []map[string]any{}
 		for rows.Next() {
 			var id, code, name, unit, status, price string
-			var spec, imageID, configurerName *string
+			var spec, imageID, configurerName, styleNos *string
 			var configuredAt *int64
 			var version, count int64
-			if err := rows.Scan(&id, &code, &name, &spec, &unit, &status, &version, &imageID, &count, &price, &configurerName, &configuredAt); err != nil {
+			if err := rows.Scan(&id, &code, &name, &spec, &unit, &status, &version, &styleNos, &imageID, &count, &price, &configurerName, &configuredAt); err != nil {
 				return err
 			}
-			items = append(items, map[string]any{"id": id, "product_code": code, "name": name, "spec": spec, "unit": unit, "status": status, "version": version, "image_attachment_id": imageID, "process_count": count, "theoretical_price": price, "configurer_name": configurerName, "configured_at": configuredAt})
+			items = append(items, map[string]any{"id": id, "product_code": code, "name": name, "spec": spec, "unit": unit, "status": status, "version": version, "style_no": styleNos, "image_attachment_id": imageID, "process_count": count, "theoretical_price": price, "configurer_name": configurerName, "configured_at": configuredAt})
 		}
 		hasMore := len(items) > limit
 		if hasMore {
@@ -139,7 +148,11 @@ func registerCatalog(api *httpapi.API) {
 	})
 	api.Handle("GET /api/v1/products/{id}", "product:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var item map[string]any
-		err := api.DB.QueryRow(r.Context(), "SELECT row_to_json(t) FROM (SELECT * FROM product WHERE tenant_id=$1 AND id=$2) t", p.TenantID, r.PathValue("id")).Scan(&item)
+		err := api.DB.QueryRow(r.Context(), `SELECT row_to_json(t) FROM (SELECT prod.*,
+			(SELECT string_agg(DISTINCT NULLIF(pr.style_no,''), '、' ORDER BY NULLIF(pr.style_no,''))
+				FROM project pr WHERE pr.tenant_id=prod.tenant_id
+				AND (pr.product_id=prod.id OR (pr.product_id IS NULL AND pr.product_name=prod.name))) AS style_no
+			FROM product prod WHERE prod.tenant_id=$1 AND prod.id=$2) t`, p.TenantID, r.PathValue("id")).Scan(&item)
 		if err == pgx.ErrNoRows {
 			return httpapi.Error(404, "NOT_FOUND", "产品不存在")
 		}
@@ -160,22 +173,22 @@ func registerCatalog(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := dwBegin(r.Context(), api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(r.Context())
 		var current int64
-		if err := tx.QueryRow(r.Context(), "SELECT version FROM product WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&current); err != nil {
+		if err := dwQ(tx).QueryRow(r.Context(), "SELECT version FROM product WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&current); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "产品不存在")
 		}
 		if current != in.Version {
 			return httpapi.Error(409, "VERSION_CONFLICT", "产品已变更")
 		}
-		if err := copyProductRoutes(r.Context(), tx, p.TenantID, r.PathValue("id"), current, current+1); err != nil {
+		if err := copyProductRoutes(r.Context(), dwQ(tx), p.TenantID, r.PathValue("id"), current, current+1); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), `UPDATE product SET name=$1,spec=$2,unit=$3,sale_price=$4,remark=$5,version=$6,updated_at=$7,updated_by=$8,updated_node=$9 WHERE tenant_id=$10 AND id=$11`, in.Name, in.Spec, in.Unit, in.SalePrice, in.Remark, current+1, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id")); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, `UPDATE product SET name=$1,spec=$2,unit=$3,sale_price=$4,remark=$5,version=$6,updated_at=$7,updated_by=$8,updated_node=$9 WHERE tenant_id=$10 AND id=$11`, in.Name, in.Spec, in.Unit, in.SalePrice, in.Remark, current+1, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id")); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {
@@ -213,25 +226,29 @@ func registerCatalog(api *httpapi.API) {
 		if !imageViewTypes[in.ViewType] {
 			return httpapi.Error(400, "INVALID_IMAGE_VIEW", "图片视角不合法")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := dwBegin(r.Context(), api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(r.Context())
+		/* 历史附件可能只存在于单库，登记图片链接前先补齐另一侧，避免 attachment_link 外键失败。 */
+		if err := ensureAttachmentBoth(r.Context(), tx, p.TenantID, in.AttachmentID); err != nil {
+			return httpapi.Error(400, "ATTACHMENT_PENDING", "图片不存在或尚未上传完成")
+		}
 		var ready string
-		if err := tx.QueryRow(r.Context(), "SELECT process_status FROM attachment WHERE tenant_id=$1 AND id=$2", p.TenantID, in.AttachmentID).Scan(&ready); err != nil || ready != "ready" {
+		if err := dwQ(tx).QueryRow(r.Context(), "SELECT process_status FROM attachment WHERE tenant_id=$1 AND id=$2", p.TenantID, in.AttachmentID).Scan(&ready); err != nil || ready != "ready" {
 			return httpapi.Error(400, "ATTACHMENT_PENDING", "图片不存在或尚未上传完成")
 		}
 		linkID := platform.ID()
-		if _, err := tx.Exec(r.Context(), `INSERT INTO attachment_link(tenant_id,id,attachment_id,owner_type,owner_id,usage_type,sort_no) VALUES($1,$2,$3,'product',$4,$5,$6) ON CONFLICT DO NOTHING`, p.TenantID, linkID, in.AttachmentID, r.PathValue("id"), in.ViewType, in.SortNo); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO attachment_link(tenant_id,id,attachment_id,owner_type,owner_id,usage_type,sort_no) VALUES($1,$2,$3,'product',$4,$5,$6) ON CONFLICT DO NOTHING`, p.TenantID, linkID, in.AttachmentID, r.PathValue("id"), in.ViewType, in.SortNo); err != nil {
 			return err
 		}
 		if in.ViewType == "standard" {
-			if _, err := tx.Exec(r.Context(), "UPDATE product SET image_attachment_id=$1,updated_at=$2,updated_by=$3,updated_node=$4 WHERE tenant_id=$5 AND id=$6", in.AttachmentID, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id")); err != nil {
+			if err := dualwrite.ExecBoth(r.Context(), tx, "UPDATE product SET image_attachment_id=$1,updated_at=$2,updated_by=$3,updated_node=$4 WHERE tenant_id=$5 AND id=$6", in.AttachmentID, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id")); err != nil {
 				return err
 			}
 		}
-		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "upload_image", "product", r.PathValue("id"), nil, map[string]any{"attachment_id": in.AttachmentID, "view_type": in.ViewType}, ""); err != nil {
+		if err := httpapi.Audit(r.Context(), dwQ(tx), p, api.Config.NodeID, "upload_image", "product", r.PathValue("id"), nil, map[string]any{"attachment_id": in.AttachmentID, "view_type": in.ViewType}, ""); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {
@@ -240,28 +257,28 @@ func registerCatalog(api *httpapi.API) {
 		return httpapi.JSON(w, 201, map[string]any{"link_id": linkID, "attachment_id": in.AttachmentID, "view_type": in.ViewType})
 	})
 	api.Handle("DELETE /api/v1/products/{id}/images/{link_id}", "product:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := dwBegin(r.Context(), api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(r.Context())
 		var attachmentID, usageType string
-		err = tx.QueryRow(r.Context(), "SELECT attachment_id,usage_type FROM attachment_link WHERE tenant_id=$1 AND owner_type='product' AND owner_id=$2 AND id=$3 AND is_deleted=FALSE FOR UPDATE", p.TenantID, r.PathValue("id"), r.PathValue("link_id")).Scan(&attachmentID, &usageType)
+		err = dwQ(tx).QueryRow(r.Context(), "SELECT attachment_id,usage_type FROM attachment_link WHERE tenant_id=$1 AND owner_type='product' AND owner_id=$2 AND id=$3 AND is_deleted=FALSE FOR UPDATE", p.TenantID, r.PathValue("id"), r.PathValue("link_id")).Scan(&attachmentID, &usageType)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpapi.Error(404, "NOT_FOUND", "产品图片不存在")
 		}
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), "UPDATE attachment_link SET is_deleted=TRUE WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("link_id")); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, "UPDATE attachment_link SET is_deleted=TRUE WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("link_id")); err != nil {
 			return err
 		}
 		if usageType == "standard" {
-			if _, err := tx.Exec(r.Context(), "UPDATE product SET image_attachment_id=NULL,updated_at=$1,updated_by=$2,updated_node=$3 WHERE tenant_id=$4 AND id=$5 AND image_attachment_id=$6", platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id"), attachmentID); err != nil {
+			if err := dualwrite.ExecBoth(r.Context(), tx, "UPDATE product SET image_attachment_id=NULL,updated_at=$1,updated_by=$2,updated_node=$3 WHERE tenant_id=$4 AND id=$5 AND image_attachment_id=$6", platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id"), attachmentID); err != nil {
 				return err
 			}
 		}
-		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "delete_image", "product", r.PathValue("id"), nil, map[string]any{"attachment_id": attachmentID, "link_id": r.PathValue("link_id"), "usage_type": usageType}, ""); err != nil {
+		if err := httpapi.Audit(r.Context(), dwQ(tx), p, api.Config.NodeID, "delete_image", "product", r.PathValue("id"), nil, map[string]any{"attachment_id": attachmentID, "link_id": r.PathValue("link_id"), "usage_type": usageType}, ""); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {
@@ -277,26 +294,26 @@ func registerCatalog(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := dwBegin(r.Context(), api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(r.Context())
 		var current int64
-		if err := tx.QueryRow(r.Context(), "SELECT version FROM product WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&current); err != nil {
+		if err := dwQ(tx).QueryRow(r.Context(), "SELECT version FROM product WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&current); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "产品不存在")
 		}
 		if current != in.Version {
 			return httpapi.Error(409, "VERSION_CONFLICT", "产品已变更")
 		}
-		if err := copyProductRoutes(r.Context(), tx, p.TenantID, r.PathValue("id"), current, current+1); err != nil {
+		if err := copyProductRoutes(r.Context(), dwQ(tx), p.TenantID, r.PathValue("id"), current, current+1); err != nil {
 			return err
 		}
 		status := "disabled"
 		if in.Visible {
 			status = "active"
 		}
-		if _, err := tx.Exec(r.Context(), "UPDATE product SET status=$1,version=$2,updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$6 AND id=$7", status, current+1, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id")); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, "UPDATE product SET status=$1,version=$2,updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$6 AND id=$7", status, current+1, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id")); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {
@@ -305,32 +322,32 @@ func registerCatalog(api *httpapi.API) {
 		return httpapi.JSON(w, 200, map[string]any{"id": r.PathValue("id"), "status": status, "version": current + 1})
 	})
 	api.Handle("DELETE /api/v1/products/{id}", "product:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := dwBegin(r.Context(), api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(r.Context())
 		var used int
-		if err := tx.QueryRow(r.Context(), "SELECT COUNT(*) FROM work_order WHERE tenant_id=$1 AND product_id=$2", p.TenantID, r.PathValue("id")).Scan(&used); err != nil {
+		if err := dwQ(tx).QueryRow(r.Context(), "SELECT COUNT(*) FROM work_order WHERE tenant_id=$1 AND product_id=$2", p.TenantID, r.PathValue("id")).Scan(&used); err != nil {
 			return err
 		}
 		if used > 0 {
 			return httpapi.Error(409, "PRODUCT_IN_USE", "产品已投入生产，不能删除，可改为隐藏")
 		}
-		if _, err := tx.Exec(r.Context(), "DELETE FROM product_process WHERE tenant_id=$1 AND product_id=$2", p.TenantID, r.PathValue("id")); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, "DELETE FROM product_process WHERE tenant_id=$1 AND product_id=$2", p.TenantID, r.PathValue("id")); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), "UPDATE attachment_link SET is_deleted=TRUE WHERE tenant_id=$1 AND owner_type='product' AND owner_id=$2", p.TenantID, r.PathValue("id")); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, "UPDATE attachment_link SET is_deleted=TRUE WHERE tenant_id=$1 AND owner_type='product' AND owner_id=$2", p.TenantID, r.PathValue("id")); err != nil {
 			return err
 		}
-		result, err := tx.Exec(r.Context(), "DELETE FROM product WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id"))
+		result, err := dualwrite.ExecBothResult(r.Context(), tx, "DELETE FROM product WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
-		if result.RowsAffected() == 0 {
+		if result == 0 {
 			return httpapi.Error(404, "NOT_FOUND", "产品不存在")
 		}
-		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "delete", "product", r.PathValue("id"), nil, nil, "无生产引用，删除产品"); err != nil {
+		if err := httpapi.Audit(r.Context(), dwQ(tx), p, api.Config.NodeID, "delete", "product", r.PathValue("id"), nil, nil, "无生产引用，删除产品"); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {
@@ -437,6 +454,41 @@ func saveProductProcesses(w http.ResponseWriter, r *http.Request, p auth.Princip
 		}
 		processes[item.ProcessID] = true
 	}
+	/* 显式校验工序定义存在，避免数据库外键错误被笼统报成"工序引用无效" */
+	processIDs := make([]string, 0, len(processes))
+	for pid := range processes {
+		processIDs = append(processIDs, pid)
+	}
+	validProcesses := map[string]bool{}
+	queryers := []interface {
+		Query(context.Context, string, ...any) (pgx.Rows, error)
+	}{api.DB}
+	if api.Store != nil && api.Store.Plain != nil {
+		queryers = append(queryers, api.Store.Plain)
+	}
+	for _, q := range queryers {
+		rows, err := q.Query(r.Context(), `SELECT id FROM process_definition WHERE tenant_id=$1 AND id=ANY($2::text[])`, p.TenantID, processIDs)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var pid string
+			if err = rows.Scan(&pid); err != nil {
+				rows.Close()
+				return err
+			}
+			validProcesses[pid] = true
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return err
+		}
+	}
+	for _, pid := range processIDs {
+		if !validProcesses[pid] {
+			return httpapi.Error(400, "INVALID_ROUTE", fmt.Sprintf("工序 %s 不存在或已删除，请重新选择", pid))
+		}
+	}
 	/* edges 端点必须是本次提交的 process_id，且无自环、无重复边 */
 	edgeSeen := map[string]bool{}
 	adj := map[string][]string{}
@@ -484,13 +536,13 @@ func saveProductProcesses(w http.ResponseWriter, r *http.Request, p auth.Princip
 	if visited != len(processes) {
 		return httpapi.Error(400, "CYCLE_IN_ROUTE", "工序拓扑存在循环依赖，请检查连线")
 	}
-	tx, err := api.DB.Begin(r.Context())
+	tx, err := dwBegin(r.Context(), api, p.TenantID)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(r.Context())
 	var current int64
-	err = tx.QueryRow(r.Context(), "SELECT version FROM product WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&current)
+	err = dwQ(tx).QueryRow(r.Context(), "SELECT version FROM product WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&current)
 	if err == pgx.ErrNoRows {
 		return httpapi.Error(404, "NOT_FOUND", "产品不存在")
 	}
@@ -501,19 +553,26 @@ func saveProductProcesses(w http.ResponseWriter, r *http.Request, p auth.Princip
 		return httpapi.Error(409, "VERSION_CONFLICT", "产品已变更")
 	}
 	newVersion := current + 1
+	/* 再次配置时清理同版本残留，避免历史上一次部分保存导致唯一冲突被误判为"工序引用无效" */
+	if err = dualwrite.ExecBoth(r.Context(), tx, `DELETE FROM product_process_edge WHERE tenant_id=$1 AND product_id=$2 AND product_version=$3`, p.TenantID, r.PathValue("id"), newVersion); err != nil {
+		return err
+	}
+	if err = dualwrite.ExecBoth(r.Context(), tx, `DELETE FROM product_process WHERE tenant_id=$1 AND product_id=$2 AND product_version=$3`, p.TenantID, r.PathValue("id"), newVersion); err != nil {
+		return err
+	}
 	/* process_id -> 新生成的 product_process.id，供 edges 与画布坐标落库 */
 	ppIDByProcess := map[string]string{}
 	for _, item := range in.Items {
 		ppID := platform.ID()
 		ppIDByProcess[item.ProcessID] = ppID
-		if _, err = tx.Exec(r.Context(), `INSERT INTO product_process(tenant_id,id,product_id,product_version,process_id,sequence_no,unit_price,report_ratio,department_id,standard_work_seconds,is_parallel,is_critical,is_required,remark,created_by,node_x,node_y)
+		if err = dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO product_process(tenant_id,id,product_id,product_version,process_id,sequence_no,unit_price,report_ratio,department_id,standard_work_seconds,is_parallel,is_critical,is_required,remark,created_by,node_x,node_y)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`, p.TenantID, ppID, r.PathValue("id"), newVersion, item.ProcessID, item.SequenceNo, item.UnitPrice, item.ReportRatio, item.DepartmentID, item.StandardWorkSeconds, item.IsParallel, item.IsCritical, item.IsRequired, item.Remark, p.UserID, item.NodeX, item.NodeY); err != nil {
-			return httpapi.Error(400, "INVALID_ROUTE", "工序引用无效")
+			return httpapi.Error(400, "INVALID_ROUTE", "工序引用无效: "+err.Error())
 		}
 	}
 	/* 写入 DAG 边：from/to 用 product_process.id */
 	for _, e := range in.Edges {
-		if _, err = tx.Exec(r.Context(), `INSERT INTO product_process_edge(tenant_id,id,product_id,product_version,from_id,to_id,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+		if err = dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO product_process_edge(tenant_id,id,product_id,product_version,from_id,to_id,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,
 			p.TenantID, platform.ID(), r.PathValue("id"), newVersion, ppIDByProcess[e.From], ppIDByProcess[e.To], platform.Now()); err != nil {
 			return err
 		}
@@ -522,10 +581,13 @@ func saveProductProcesses(w http.ResponseWriter, r *http.Request, p auth.Princip
 	if len(in.Items) == 0 {
 		status = "draft"
 	}
-	if _, err = tx.Exec(r.Context(), `UPDATE product SET version=$1,status=$2,updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$6 AND id=$7`, newVersion, status, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id")); err != nil {
+	if err = dualwrite.ExecBoth(r.Context(), tx, `UPDATE product SET version=$1,status=$2,updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$6 AND id=$7`, newVersion, status, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id")); err != nil {
 		return err
 	}
-	if err = httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "save_processes", "product", r.PathValue("id"), map[string]any{"version": current}, in, ""); err != nil {
+	if err = createWorkOrderProcessSnapshotVersions(r.Context(), tx, p.TenantID, r.PathValue("id"), newVersion, p.UserID, api.Config.NodeID); err != nil {
+		return err
+	}
+	if err = httpapi.Audit(r.Context(), dwQ(tx), p, api.Config.NodeID, "save_processes", "product", r.PathValue("id"), map[string]any{"version": current}, in, ""); err != nil {
 		return err
 	}
 	if err = tx.Commit(r.Context()); err != nil {
@@ -564,14 +626,14 @@ func registerProcessDefinitions(api *httpapi.API) {
 		}
 		if in.ProcessCode == "" {
 			/* 编码留空自动生成：{类型名拼音首字母}-{5位流水}（工序→GX-00001） */
-			code, err := codegen.Generate(r.Context(), api.DB, api.Writer, "process_definition", "process_code", p.TenantID, "production.process")
+			code, err := codegen.Generate(r.Context(), api.DBW, api.Writer, "process_definition", "process_code", p.TenantID, "production.process")
 			if err != nil {
 				return err
 			}
 			in.ProcessCode = code
 		}
 		id, now := platform.ID(), platform.Now()
-		_, err := api.DB.Exec(r.Context(), `INSERT INTO process_definition(tenant_id,id,process_code,name,default_unit_price,default_report_ratio,default_department_id,standard_work_seconds,remark,created_at,created_by,created_node,updated_at,updated_by,updated_node) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$10,$11,$12)`, p.TenantID, id, in.ProcessCode, in.Name, in.DefaultUnitPrice, in.DefaultReportRatio, in.DefaultDepartmentID, in.StandardWorkSeconds, in.Remark, now, p.UserID, api.Config.NodeID)
+		_, err := dwExecOne(r, api, p, `INSERT INTO process_definition(tenant_id,id,process_code,name,default_unit_price,default_report_ratio,default_department_id,standard_work_seconds,remark,created_at,created_by,created_node,updated_at,updated_by,updated_node) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$10,$11,$12)`, p.TenantID, id, in.ProcessCode, in.Name, in.DefaultUnitPrice, in.DefaultReportRatio, in.DefaultDepartmentID, in.StandardWorkSeconds, in.Remark, now, p.UserID, api.Config.NodeID)
 		if err != nil {
 			return httpapi.Error(409, "DUPLICATE_PROCESS", "工序编码已存在")
 		}
@@ -612,45 +674,45 @@ func registerProcessDefinitions(api *httpapi.API) {
 		if in.ID != "" && in.ID != r.PathValue("id") {
 			return httpapi.Error(400, "INVALID_ID", "请求体记录ID与路径ID不一致")
 		}
-		result, err := api.DB.Exec(r.Context(), `UPDATE process_definition SET process_code=$1,name=$2,default_unit_price=$3,default_report_ratio=$4,standard_work_seconds=$5,remark=$6,version=version+1,updated_at=$7,updated_by=$8,updated_node=$9 WHERE tenant_id=$10 AND id=$11 AND version=$12`, in.ProcessCode, in.Name, in.DefaultUnitPrice, in.DefaultReportRatio, in.StandardWorkSeconds, in.Remark, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id"), in.Version)
+		result, err := dwExecOne(r, api, p, `UPDATE process_definition SET process_code=$1,name=$2,default_unit_price=$3,default_report_ratio=$4,standard_work_seconds=$5,remark=$6,version=version+1,updated_at=$7,updated_by=$8,updated_node=$9 WHERE tenant_id=$10 AND id=$11 AND version=$12`, in.ProcessCode, in.Name, in.DefaultUnitPrice, in.DefaultReportRatio, in.StandardWorkSeconds, in.Remark, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id"), in.Version)
 		if isUniqueViolation(err) {
 			return httpapi.Error(409, "DUPLICATE_PROCESS", "工序编码已存在")
 		}
 		if err != nil {
 			return err
 		}
-		if result.RowsAffected() == 0 {
+		if result == 0 {
 			return httpapi.Error(409, "VERSION_CONFLICT", "工序已变更")
 		}
 		return httpapi.JSON(w, 200, map[string]any{"id": r.PathValue("id"), "version": in.Version + 1})
 	})
 	api.Handle("DELETE /api/v1/process-definitions/{id}", "process:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := dwBegin(r.Context(), api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(r.Context())
 		var used int
-		if err := tx.QueryRow(r.Context(), `SELECT (SELECT COUNT(*) FROM production_task t JOIN product_process pp ON pp.tenant_id=t.tenant_id AND pp.id=t.product_process_id WHERE t.tenant_id=$1 AND pp.process_id=$2)+(SELECT COUNT(*) FROM work_order_process_snapshot s JOIN product_process pp ON pp.tenant_id=s.tenant_id AND pp.id=s.product_process_id WHERE s.tenant_id=$1 AND pp.process_id=$2)`, p.TenantID, r.PathValue("id")).Scan(&used); err != nil {
+		if err := dwQ(tx).QueryRow(r.Context(), `SELECT (SELECT COUNT(*) FROM production_task t JOIN product_process pp ON pp.tenant_id=t.tenant_id AND pp.id=t.product_process_id WHERE t.tenant_id=$1 AND pp.process_id=$2)+(SELECT COUNT(*) FROM work_order_process_snapshot s JOIN product_process pp ON pp.tenant_id=s.tenant_id AND pp.id=s.product_process_id WHERE s.tenant_id=$1 AND pp.process_id=$2)`, p.TenantID, r.PathValue("id")).Scan(&used); err != nil {
 			return err
 		}
 		if used > 0 {
 			return httpapi.Error(409, "PROCESS_IN_USE", "该工序已用于生产记录，不能删除")
 		}
-		if _, err := tx.Exec(r.Context(), "DELETE FROM employee_skill WHERE tenant_id=$1 AND process_id=$2", p.TenantID, r.PathValue("id")); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, "DELETE FROM employee_skill WHERE tenant_id=$1 AND process_id=$2", p.TenantID, r.PathValue("id")); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), "DELETE FROM product_process WHERE tenant_id=$1 AND process_id=$2", p.TenantID, r.PathValue("id")); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, "DELETE FROM product_process WHERE tenant_id=$1 AND process_id=$2", p.TenantID, r.PathValue("id")); err != nil {
 			return err
 		}
-		result, err := tx.Exec(r.Context(), "DELETE FROM process_definition WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id"))
+		result, err := dualwrite.ExecBothResult(r.Context(), tx, "DELETE FROM process_definition WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
-		if result.RowsAffected() == 0 {
+		if result == 0 {
 			return httpapi.Error(404, "NOT_FOUND", "工序不存在")
 		}
-		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "delete", "process_definition", r.PathValue("id"), nil, nil, "无生产引用，删除工序"); err != nil {
+		if err := httpapi.Audit(r.Context(), dwQ(tx), p, api.Config.NodeID, "delete", "process_definition", r.PathValue("id"), nil, nil, "无生产引用，删除工序"); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {

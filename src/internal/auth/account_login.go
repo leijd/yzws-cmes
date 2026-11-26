@@ -24,33 +24,33 @@ var (
 
 /* AccountLoginInput 工号/手机号 + 密码登录（设计 5.6.1/5.6.3）。 */
 type AccountLoginInput struct {
-	TenantCode string `json:"tenant_code"`         // 必填：工号/手机号均租户内唯一
-	Account    string `json:"account"`             // 工号（login_name）或手机号
-	Password   string `json:"password"`            //
-	ClientType string `json:"client_type"`         // pc/mobile；空按 pc
-	NodeID     string `json:"node_id"`             //
-	RequestID  string                            // 请求关联（登录日志）
-	IP         string                            // 客户端 IP（密文库加密列，明文库同结构）
-	DeviceInfo map[string]any                    // 设备摘要，不存 token
+	TenantCode string         `json:"tenant_code"` // 必填：工号/手机号均租户内唯一
+	Account    string         `json:"account"`     // 工号（login_name）或手机号
+	Password   string         `json:"password"`    //
+	ClientType string         `json:"client_type"` // pc/mobile；空按 pc
+	NodeID     string         `json:"node_id"`     //
+	RequestID  string         // 请求关联（登录日志）
+	IP         string         // 客户端 IP（密文库加密列，明文库同结构）
+	DeviceInfo map[string]any // 设备摘要，不存 token
 }
 
 var accountPhonePattern = regexp.MustCompile(`^1[3-9]\d{9}$`)
 
 /* loginLogAttempt 登录日志行（auth_login_log，只允许 INSERT）。 */
 type loginLogAttempt struct {
-	TenantID           *string
-	UserID             *string
-	IdentifierMasked   string
-	IdentifierHash     string
-	Method             string
-	ClientType         string
-	Device             map[string]any
-	IP                 string
-	Result             string
-	FailureCode        string
-	FailureReason      string
-	RequestID          string
-	SessionID          *string
+	TenantID         *string
+	UserID           *string
+	IdentifierMasked string
+	IdentifierHash   string
+	Method           string
+	ClientType       string
+	Device           map[string]any
+	IP               string
+	Result           string
+	FailureCode      string
+	FailureReason    string
+	RequestID        string
+	SessionID        *string
 }
 
 /* AccountLogin 固定顺序校验（设计 5.6.3）：
@@ -127,6 +127,9 @@ func (s *Service) AccountLogin(ctx context.Context, in AccountLoginInput, crypto
 	if !found {
 		/* 未知账号固定伪验证器：减小时序差（设计 5.6.3） */
 		_ = verifyPassword(dummyVerifier, in.Password)
+		if knownElsewhere, probeErr := s.accountExistsAnywhere(ctx, account, isPhone, crypto); probeErr == nil && knownElsewhere {
+			return nil, fail("NO_TENANT_ACCESS", "无本租户访问权限")
+		}
 		return nil, fail("ACCOUNT_NOT_FOUND", "账号或手机号未注册")
 	}
 	/* 顺序 2：是否属于指定租户 */
@@ -213,10 +216,59 @@ func (s *Service) lookupAccount(ctx context.Context, tenantID, account string, i
 	return "", "", "", "", "", "", false, err
 }
 
+/* accountExistsAnywhere 全系统存在性探测（设计 5.6.3 顺序 1）：
+ * 工号直接查 user_account.login_name；手机号按 3.6 第 7 条盲索引口径逐厂计算哈希匹配。
+ * 仅失败路径触发，租户数量级小；最多探测 maxProbeTenants 个厂。 */
+func (s *Service) accountExistsAnywhere(ctx context.Context, account string, isPhone bool, crypto *seccrypto.Service) (bool, error) {
+	if !isPhone {
+		var exists bool
+		if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM user_account WHERE login_name=$1)`, account).Scan(&exists); err != nil {
+			return false, err
+		}
+		return exists, nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT id FROM tenant ORDER BY created_at LIMIT 200`)
+	if err != nil {
+		return false, err
+	}
+	tenantIDs := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return false, err
+		}
+		tenantIDs = append(tenantIDs, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, tid := range tenantIDs {
+		empHash, errH := crypto.PhoneHash(ctx, tid, "employee.phone", account)
+		if errH != nil {
+			continue
+		}
+		var empExists bool
+		if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND phone_hash=$2)`, tid, empHash).Scan(&empExists); err == nil && empExists {
+			return true, nil
+		}
+		contactHash, errC := crypto.PhoneHash(ctx, tid, "tenant.contact_phone", account)
+		if errC != nil {
+			continue
+		}
+		var adminExists bool
+		if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenant WHERE id=$1 AND contact_phone_hash=$2 AND admin_employee_id IS NOT NULL)`, tid, contactHash).Scan(&adminExists); err == nil && adminExists {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 /* writeLoginLog 写登录日志（只允许 INSERT；失败仅告警——日志失败不改变认证结果，设计 5.6.4）。 */
 func (s *Service) writeLoginLog(ctx context.Context, a *loginLogAttempt) {
 	device, _ := json.Marshal(a.Device)
-	_, err := s.db.Exec(ctx, `INSERT INTO auth_login_log(id,tenant_id,user_id,login_identifier_masked,login_identifier_hash,
+	_, err := s.dbw.Exec(ctx, `INSERT INTO auth_login_log(id,tenant_id,user_id,login_identifier_masked,login_identifier_hash,
 		login_method,client_type,device_info,ip,result,failure_code,failure_reason,request_id,session_id,occurred_at)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
 		platform.ID(), a.TenantID, a.UserID, a.IdentifierMasked, a.IdentifierHash, a.Method, a.ClientType,

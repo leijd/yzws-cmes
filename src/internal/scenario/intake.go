@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"clothp/internal/auth"
+	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
 )
 
@@ -47,7 +48,7 @@ func registerIntake(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "SOURCE_ORDER_REF_REQUIRED", "受托场景必须填写对方单号")
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -60,7 +61,7 @@ func registerIntake(api *httpapi.API) {
 		}
 		/* 商务单价为 4.15 敏感列：本向导不采集、不写入，交由列默认值（0）处理；
 		 * 后续由订单商务模块经 RowCrypto.ForSecure 维护，避免新增明文写入路径。 */
-		if _, err := tx.Exec(ctx, `INSERT INTO project(tenant_id,id,project_code,customer_id,product_id,received_date,order_qty,
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO project(tenant_id,id,project_code,customer_id,product_id,received_date,order_qty,
 			required_delivery_date,status,scene_type,scene_sub,
 			created_at,created_by,created_node,updated_at,updated_by,updated_node)
 			VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),'confirmed',$9,$10,$6,$11,$12,$6,$11,$12)`,
@@ -71,7 +72,7 @@ func registerIntake(api *httpapi.API) {
 		if in.CreateWorkOrder {
 			workOrderID = platformNewID()
 			/* C 场景 product_id 可空、product_version 用 0 占位；工序快照仅受托工序由后续流程生成 */
-			if _, err := tx.Exec(ctx, `INSERT INTO work_order(tenant_id,id,work_order_code,project_id,product_id,product_version,
+			if _, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO work_order(tenant_id,id,work_order_code,project_id,product_id,product_version,
 				planned_product_qty,status,priority,completion_policy,scene_type,scene_sub,order_source,source_order_ref,
 				created_at,created_by,created_node,updated_at,updated_by,updated_node)
 				VALUES($1,$2,$3,$4,$5,$6,$7,'draft','normal','all_required',$8,$9,$10,NULLIF($11,''),$12,$13,$14,$12,$13,$14)`,
@@ -81,7 +82,7 @@ func registerIntake(api *httpapi.API) {
 				return err
 			}
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "intake_create_project", "project", projectID, nil,
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "intake_create_project", "project", projectID, nil,
 			map[string]any{"scene_type": in.SceneType, "scene_sub": in.SceneSub, "project_code": in.ProjectCode,
 				"order_qty": in.OrderQty, "source_order_ref": in.SourceOrderRef}, ""); err != nil {
 			return err

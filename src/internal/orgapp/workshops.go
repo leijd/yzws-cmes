@@ -39,17 +39,7 @@ func withDualTx(ctx context.Context, api *httpapi.API, tenantID, aggregateType, 
 
 /* execBoth 在无敏感列的表上把同一语句写入两库（本事务内）。 */
 func execBoth(ctx context.Context, tx *dualwrite.Tx, sql string, args ...any) error {
-	if tx.Plain() != nil {
-		if _, err := tx.Plain().Exec(ctx, sql, args...); err != nil {
-			return err
-		}
-	}
-	if tx.Secure() != nil {
-		if _, err := tx.Secure().Exec(ctx, sql, args...); err != nil {
-			return err
-		}
-	}
-	return nil
+	return dualwrite.ExecBoth(ctx, tx, sql, args...)
 }
 
 func registerWorkshops(api *httpapi.API) {
@@ -115,7 +105,7 @@ func registerWorkshops(api *httpapi.API) {
 		}
 		if code == "" {
 			/* 编码留空自动生成：{类型名拼音首字母}-{5位流水}（车间→CJ-00001） */
-			generated, err := codegen.Generate(r.Context(), api.DB, api.Writer, "org_unit", "code", p.TenantID, "org.workshop")
+			generated, err := codegen.Generate(r.Context(), api.DBW, api.Writer, "org_unit", "code", p.TenantID, "org.workshop")
 			if err != nil {
 				return err
 			}
@@ -199,7 +189,7 @@ func registerWorkshops(api *httpapi.API) {
 		}
 		now := platform.Now()
 		err := withDualTx(r.Context(), api, p.TenantID, "workshop", id, func(tx *dualwrite.Tx) error {
-			result, err := tx.Plain().Exec(r.Context(), `UPDATE org_unit SET name=COALESCE(NULLIF($3,''),name),
+			rowsAffected, err := dualwrite.ExecBothResult(r.Context(), tx, `UPDATE org_unit SET name=COALESCE(NULLIF($3,''),name),
 				manager_employee_id=NULLIF($4,''),workshop_nature=$5,outsourced_partner=NULLIF($6,''),
 				capacity_note=NULLIF($7,''),remark=NULLIF($8,''),version=version+1,updated_at=$9,updated_by=$10,updated_node=$11
 				WHERE tenant_id=$1 AND id=$2 AND org_type='workshop' AND version=$12`,
@@ -207,16 +197,8 @@ func registerWorkshops(api *httpapi.API) {
 			if err != nil {
 				return err
 			}
-			if result.RowsAffected() == 0 {
+			if rowsAffected == 0 {
 				return httpapi.Error(http.StatusConflict, "VERSION_CONFLICT", "车间信息已变更，请刷新后重试")
-			}
-			if tx.Secure() != nil {
-				_, err = tx.Secure().Exec(r.Context(), `UPDATE org_unit SET name=COALESCE(NULLIF($3,''),name),
-					manager_employee_id=NULLIF($4,''),workshop_nature=$5,outsourced_partner=NULLIF($6,''),
-					capacity_note=NULLIF($7,''),remark=NULLIF($8,''),version=version+1,updated_at=$9,updated_by=$10,updated_node=$11
-					WHERE tenant_id=$1 AND id=$2 AND org_type='workshop' AND version=$12`,
-					p.TenantID, id, in.Name, in.ManagerEmployeeID, newNature, in.OutsourcedPartner, in.CapacityNote, in.Remark, now, p.UserID, api.Config.NodeID, in.Version)
-				return err
 			}
 			return nil
 		})
@@ -297,7 +279,7 @@ func registerWorkshops(api *httpapi.API) {
 		}
 		code := strings.TrimSpace(in.Code)
 		if code == "" {
-			generated, err := codegen.Generate(r.Context(), api.DB, api.Writer, "org_unit", "code", p.TenantID, "org.team")
+			generated, err := codegen.Generate(r.Context(), api.DBW, api.Writer, "org_unit", "code", p.TenantID, "org.team")
 			if err != nil {
 				return err
 			}
@@ -515,7 +497,7 @@ func registerLines(api *httpapi.API) {
 		}
 		if code == "" {
 			/* 编码留空自动生成：{类型名拼音首字母}-{5位流水}（产线→CX-00001） */
-			generated, err := codegen.Generate(r.Context(), api.DB, api.Writer, "org_unit", "code", p.TenantID, "org.line")
+			generated, err := codegen.Generate(r.Context(), api.DBW, api.Writer, "org_unit", "code", p.TenantID, "org.line")
 			if err != nil {
 				return err
 			}
@@ -623,7 +605,7 @@ func registerLines(api *httpapi.API) {
 		}
 		now := platform.Now()
 		err := withDualTx(r.Context(), api, p.TenantID, "line", id, func(tx *dualwrite.Tx) error {
-			result, err := tx.Plain().Exec(r.Context(), `UPDATE org_unit SET name=COALESCE(NULLIF($3,''),name),
+			rowsAffected, err := dualwrite.ExecBothResult(r.Context(), tx, `UPDATE org_unit SET name=COALESCE(NULLIF($3,''),name),
 				manager_employee_id=NULLIF($4,''),default_process_segment=NULLIF($5,''),remark=NULLIF($6,''),
 				status=$7,line_nature=COALESCE(NULLIF($8,''),line_nature),
 				version=version+1,updated_at=$9,updated_by=$10,updated_node=$11
@@ -633,18 +615,8 @@ func registerLines(api *httpapi.API) {
 			if err != nil {
 				return err
 			}
-			if result.RowsAffected() == 0 {
+			if rowsAffected == 0 {
 				return httpapi.Error(http.StatusConflict, "VERSION_CONFLICT", "产线信息已变更，请刷新后重试")
-			}
-			if tx.Secure() != nil {
-				_, err = tx.Secure().Exec(r.Context(), `UPDATE org_unit SET name=COALESCE(NULLIF($3,''),name),
-					manager_employee_id=NULLIF($4,''),default_process_segment=NULLIF($5,''),remark=NULLIF($6,''),
-					status=$7,line_nature=COALESCE(NULLIF($8,''),line_nature),
-					version=version+1,updated_at=$9,updated_by=$10,updated_node=$11
-					WHERE tenant_id=$1 AND id=$2 AND org_type='line' AND version=$12`,
-					p.TenantID, id, in.Name, in.ManagerEmployeeID, in.DefaultProcessSegment, in.Remark,
-					targetStatus, in.LineNature, now, p.UserID, api.Config.NodeID, in.Version)
-				return err
 			}
 			return nil
 		})
@@ -773,10 +745,10 @@ func registerLines(api *httpapi.API) {
 			currentSet[id] = true
 		}
 		type memberChange struct {
-			EmployeeID                 string
-			Version                    int64
+			EmployeeID                                string
+			Version                                   int64
 			OldWorkshop, OldLine, OldTeam, OldOrgUnit string
-			Add                        bool
+			Add                                       bool
 		}
 		changes := []memberChange{}
 		for _, id := range members {
@@ -854,7 +826,7 @@ func registerLines(api *httpapi.API) {
 					return err
 				}
 			}
-			return httpapi.Audit(r.Context(), tx.Plain(), p, api.Config.NodeID, "assign_line_members", "line", lineID, nil, map[string]any{"member_employee_ids": members, "reason": reason}, "")
+			return httpapi.Audit(r.Context(), dualwrite.NewPgxTx(tx), p, api.Config.NodeID, "assign_line_members", "line", lineID, nil, map[string]any{"member_employee_ids": members, "reason": reason}, "")
 		})
 		if err != nil {
 			return err
@@ -863,7 +835,7 @@ func registerLines(api *httpapi.API) {
 	})
 }
 
-/* validateManager 负责人必须是本厂 active 管理人员（设计 4.3/4.5）。 */
+/* validateManager 负责人必须是本厂在职人员；功能与数据权限由角色决定。 */
 func validateManager(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, tenantID, employeeID string) error {
@@ -871,12 +843,12 @@ func validateManager(ctx context.Context, db interface {
 		return nil
 	}
 	var ok bool
-	err := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND id=$2 AND person_type='manager' AND status='active')`, tenantID, employeeID).Scan(&ok)
+	err := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND id=$2 AND status='active')`, tenantID, employeeID).Scan(&ok)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return httpapi.Error(http.StatusBadRequest, "MANAGER_INVALID", "负责人必须是本厂在职管理人员")
+		return httpapi.Error(http.StatusBadRequest, "MANAGER_INVALID", "负责人必须是本厂在职人员")
 	}
 	return nil
 }

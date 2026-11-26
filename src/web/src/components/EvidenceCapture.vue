@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { api } from '../api'
+import { sha256Hex } from '../utils/crypto'
 import ModalDialog from './ModalDialog.vue'
 
 /* 取证入口（设计 6.12.8）：线检/总检/审核报工/成品入库/发货/外协回货验收等环节内嵌。
@@ -79,8 +80,7 @@ async function capturePhoto() {
     try {
       /* 与 EvidencePage 一致：分片上传（init → chunks → complete）后登记证据元数据 */
       const bytes = new Uint8Array(await file.arrayBuffer())
-      const digest = await crypto.subtle.digest('SHA-256', bytes)
-      const sha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+      const sha256 = await sha256Hex(bytes)
       const init = await api<{ attachment_id: string; chunk_size: number }>('/attachments/init', { method: 'POST',
         body: JSON.stringify({ sha256, size_bytes: file.size, mime_type: file.type || 'image/jpeg', owner_type: 'evidence' }) })
       const chunkSize = init.chunk_size || 4 * 1024 * 1024

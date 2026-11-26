@@ -1,6 +1,16 @@
 import { ref } from "vue";
 import { request } from "./request";
 
+/** App 端（nvue/App 运行时）没有 URLSearchParams，用简单拼接代替 */
+export function buildQueryString(params: Record<string, unknown>): string {
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || v === "") continue;
+    parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+  }
+  return parts.join("&");
+}
+
 export interface PagedResult<T> {
   items: T[];
   next_cursor?: string;
@@ -21,12 +31,9 @@ export function usePagedList<T = Record<string, unknown>>(
   const error = ref("");
 
   function buildQuery(reset: boolean): string {
-    const q = new URLSearchParams();
-    for (const [k, v] of Object.entries(params)) {
-      if (v !== undefined && v !== null && v !== "") q.set(k, String(v));
-    }
-    if (!reset && cursor.value) q.set("cursor", cursor.value);
-    const s = q.toString();
+    const q: Record<string, unknown> = { ...params };
+    if (!reset && cursor.value) q.cursor = cursor.value;
+    const s = buildQueryString(q);
     return s ? `${path}?${s}` : path;
   }
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
+import { sha256Hex } from '../utils/crypto'
 import { usePermissions } from '../permissions'
 import PageState from '../components/PageState.vue'
 import FilterSelect from '../components/FilterSelect.vue'
@@ -60,8 +61,7 @@ async function uploadImport(event: Event) {
   uploading.value = true; error.value = ''
   try {
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const digest = await crypto.subtle.digest('SHA-256', bytes)
-    const sha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+    const sha256 = await sha256Hex(bytes)
     const init = await api<{ attachment_id: string; chunk_size: number }>('/attachments/init', { method: 'POST', body: JSON.stringify({ sha256, size_bytes: file.size, mime_type: file.type || 'text/csv', owner_type: 'import' }) })
     const chunkSize = init.chunk_size || 4 * 1024 * 1024
     let index = 0

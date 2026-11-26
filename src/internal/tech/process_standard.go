@@ -52,7 +52,7 @@ func registerProcessStandard(api *httpapi.API) {
 			where += fmt.Sprintf(" AND (s.created_by=$%d OR EXISTS(SELECT 1 FROM process_standard_grant g WHERE g.tenant_id=s.tenant_id AND g.sheet_id=s.id AND g.grantee_user_id=$%d AND g.revoked_at IS NULL AND (g.valid_to IS NULL OR g.valid_to>$%d)))", len(args), len(args), len(args)+1)
 			args = append(args, platform.Now())
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT s.id,s.sheet_no,COALESCE(s.product_ref,''),COALESCE(s.project_ref,''),s.version_no,s.revision,s.status,
+		rows, err := api.DBW.Query(r.Context(), `SELECT s.id,s.sheet_no,COALESCE(s.product_ref,''),COALESCE(s.project_ref,''),s.version_no,s.revision,s.status,
 			s.confirmed_round,COALESCE(s.effective_at,0),COALESCE(s.remark,''),s.created_by,COALESCE(u.login_name,''),s.updated_at,
 			(SELECT COUNT(*) FROM process_standard_line l WHERE l.tenant_id=s.tenant_id AND l.sheet_id=s.id)
 			FROM process_standard s LEFT JOIN user_account u ON u.tenant_id=s.tenant_id AND u.id=s.created_by
@@ -80,11 +80,11 @@ func registerProcessStandard(api *httpapi.API) {
 	/* 新建草稿 */
 	api.Handle("POST /api/v1/process-standards", "process:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var in struct {
-			ProductRef  string             `json:"product_ref"`
-			ProjectRef  string             `json:"project_ref"`
-			Remark      string             `json:"remark"`
-			CopiedFrom  string             `json:"copied_from_id"`
-			Lines       []processLineInput `json:"lines"`
+			ProductRef string             `json:"product_ref"`
+			ProjectRef string             `json:"project_ref"`
+			Remark     string             `json:"remark"`
+			CopiedFrom string             `json:"copied_from_id"`
+			Lines      []processLineInput `json:"lines"`
 		}
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
@@ -99,7 +99,7 @@ func registerProcessStandard(api *httpapi.API) {
 		}
 		sheetID := platform.ID()
 		now := platform.Now()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}
@@ -127,7 +127,7 @@ func registerProcessStandard(api *httpapi.API) {
 		sheetID := r.PathValue("id")
 		ctx := r.Context()
 		var sheet map[string]any
-		err := api.DB.QueryRow(ctx, `SELECT row_to_json(t) FROM (SELECT s.id,s.sheet_no,COALESCE(s.product_ref,'') AS product_ref,
+		err := api.DBW.QueryRow(ctx, `SELECT row_to_json(t) FROM (SELECT s.id,s.sheet_no,COALESCE(s.product_ref,'') AS product_ref,
 			COALESCE(s.project_ref,'') AS project_ref,s.version_no,s.revision,s.status,s.confirmed_round,
 			COALESCE(s.effective_at,0) AS effective_at,COALESCE(s.remark,'') AS remark,s.created_by,
 			COALESCE(s.copied_from_id,'') AS copied_from_id,COALESCE(s.superseded_by,'') AS superseded_by,s.updated_at
@@ -141,7 +141,7 @@ func registerProcessStandard(api *httpapi.API) {
 		if err := ensureSheetVisible(ctx, api, p, sheetID, fmt.Sprint(sheet["created_by"])); err != nil {
 			return err
 		}
-		rows, err := api.DB.Query(ctx, `SELECT id,seq_no,COALESCE(process_id,''),process_code,process_name,COALESCE(category,''),
+		rows, err := api.DBW.Query(ctx, `SELECT id,seq_no,COALESCE(process_id,''),process_code,process_name,COALESCE(category,''),
 			COALESCE(work_seconds::text,''),COALESCE(unit_price::text,''),COALESCE(equipment,''),COALESCE(instruction,''),COALESCE(remark,'')
 			FROM process_standard_line WHERE tenant_id=$1 AND sheet_id=$2 ORDER BY seq_no`, p.TenantID, sheetID)
 		if err != nil {
@@ -186,7 +186,7 @@ func registerProcessStandard(api *httpapi.API) {
 			return err
 		}
 		now := platform.Now()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}
@@ -231,7 +231,7 @@ func registerProcessStandard(api *httpapi.API) {
 		if status != "standard" {
 			return httpapi.Error(http.StatusConflict, "SHEET_NOT_STANDARD", "只有已生效的生产标准可以发起修订")
 		}
-		result, err := api.DB.Exec(ctx, `UPDATE process_standard SET status='revising',revision=revision+1,effective_at=NULL,
+		result, err := api.DBW.Exec(ctx, `UPDATE process_standard SET status='revising',revision=revision+1,effective_at=NULL,
 			version=version+1,updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$1 AND id=$2 AND status='standard'`,
 			p.TenantID, sheetID, platform.Now(), p.UserID, api.Config.NodeID)
 		if err != nil {
@@ -259,13 +259,13 @@ func registerProcessStandard(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "VALIDATION_ERROR", "被授权账号必填")
 		}
 		var ok bool
-		if err := api.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM process_standard WHERE tenant_id=$1 AND id=$2)`, p.TenantID, sheetID).Scan(&ok); err != nil {
+		if err := api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM process_standard WHERE tenant_id=$1 AND id=$2)`, p.TenantID, sheetID).Scan(&ok); err != nil {
 			return err
 		}
 		if !ok {
 			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "工序表不存在")
 		}
-		if err := api.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM user_account WHERE tenant_id=$1 AND id=$2 AND status='active')`, p.TenantID, grantee).Scan(&ok); err != nil {
+		if err := api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM user_account WHERE tenant_id=$1 AND id=$2 AND status='active')`, p.TenantID, grantee).Scan(&ok); err != nil {
 			return err
 		}
 		if !ok {
@@ -278,14 +278,14 @@ func registerProcessStandard(api *httpapi.API) {
 			validTo = &value
 		}
 		grantID := platform.ID()
-		if _, err := api.DB.Exec(ctx, `INSERT INTO process_standard_grant(tenant_id,id,sheet_id,grantee_user_id,grantee_role,granted_by,scope,valid_from,valid_to,reason,created_at)
+		if _, err := api.DBW.Exec(ctx, `INSERT INTO process_standard_grant(tenant_id,id,sheet_id,grantee_user_id,grantee_role,granted_by,scope,valid_from,valid_to,reason,created_at)
 			VALUES($1,$2,$3,$4,NULL,$5,'view',$6,$7,$8,$6)`, p.TenantID, grantID, sheetID, grantee, p.UserID, now, validTo, in.Reason); err != nil {
 			return err
 		}
 		return httpapi.JSON(w, http.StatusCreated, map[string]any{"id": grantID, "valid_to": validTo})
 	})
 	api.Handle("GET /api/v1/process-standards/{id}/grants", "process:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT g.id,g.grantee_user_id,COALESCE(u.login_name,''),COALESCE(g.granted_by,''),
+		rows, err := api.DBW.Query(r.Context(), `SELECT g.id,g.grantee_user_id,COALESCE(u.login_name,''),COALESCE(g.granted_by,''),
 			COALESCE(g.valid_to,0),COALESCE(g.reason,''),COALESCE(g.revoked_at,0),g.created_at
 			FROM process_standard_grant g LEFT JOIN user_account u ON u.tenant_id=g.tenant_id AND u.id=g.grantee_user_id
 			WHERE g.tenant_id=$1 AND g.sheet_id=$2 ORDER BY g.created_at DESC`, p.TenantID, r.PathValue("id"))
@@ -306,7 +306,7 @@ func registerProcessStandard(api *httpapi.API) {
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"items": items})
 	})
 	api.Handle("DELETE /api/v1/process-standards/{id}/grants/{grantID}", "process:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		result, err := api.DB.Exec(r.Context(), `UPDATE process_standard_grant SET revoked_at=$4,revoked_by=$5
+		result, err := api.DBW.Exec(r.Context(), `UPDATE process_standard_grant SET revoked_at=$4,revoked_by=$5
 			WHERE tenant_id=$1 AND sheet_id=$2 AND id=$3 AND revoked_at IS NULL`, p.TenantID, r.PathValue("id"), r.PathValue("grantID"), platform.Now(), p.UserID)
 		if err != nil {
 			return err
@@ -324,7 +324,7 @@ func ensureSheetVisible(ctx context.Context, api *httpapi.API, p auth.Principal,
 		return nil
 	}
 	var granted bool
-	if err := api.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM process_standard_grant
+	if err := api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM process_standard_grant
 		WHERE tenant_id=$1 AND sheet_id=$2 AND grantee_user_id=$3 AND revoked_at IS NULL
 		AND (valid_to IS NULL OR valid_to>$4))`, p.TenantID, sheetID, p.UserID, platform.Now()).Scan(&granted); err != nil {
 		return err
@@ -346,7 +346,7 @@ func confirmSheet(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 	_ = httpapi.Decode(r, &in)
 	var status, createdBy string
 	var revision, confirmedRound int64
-	if err := api.DB.QueryRow(ctx, `SELECT status,created_by,revision,confirmed_round FROM process_standard WHERE tenant_id=$1 AND id=$2`, p.TenantID, sheetID).Scan(&status, &createdBy, &revision, &confirmedRound); err != nil {
+	if err := api.DBW.QueryRow(ctx, `SELECT status,created_by,revision,confirmed_round FROM process_standard WHERE tenant_id=$1 AND id=$2`, p.TenantID, sheetID).Scan(&status, &createdBy, &revision, &confirmedRound); err != nil {
 		return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "工序表不存在")
 	}
 	now := platform.Now()
@@ -356,16 +356,16 @@ func confirmSheet(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 			return httpapi.Error(http.StatusConflict, "SHEET_STATUS_INVALID", "只有草稿或修订中的工序表可以提交确认")
 		}
 		/* 第一确认：再次提交前清除上一轮未完成的确认记录 */
-		if _, err := api.DB.Exec(ctx, `DELETE FROM process_standard_confirm WHERE tenant_id=$1 AND sheet_id=$2 AND round_no=$3`,
+		if _, err := api.DBW.Exec(ctx, `DELETE FROM process_standard_confirm WHERE tenant_id=$1 AND sheet_id=$2 AND round_no=$3`,
 			p.TenantID, sheetID, confirmedRound+1); err != nil {
 			return err
 		}
-		if _, err := api.DB.Exec(ctx, `INSERT INTO process_standard_confirm(tenant_id,id,sheet_id,revision,round_no,confirm_seq,confirmer_id,confirmer_role,action,opinion,created_at)
+		if _, err := api.DBW.Exec(ctx, `INSERT INTO process_standard_confirm(tenant_id,id,sheet_id,revision,round_no,confirm_seq,confirmer_id,confirmer_role,action,opinion,created_at)
 			VALUES($1,$2,$3,$4,$5,1,$6,'process_engineer','submit',$7,$8)`,
 			p.TenantID, platform.ID(), sheetID, revision, confirmedRound+1, p.UserID, in.Opinion, now); err != nil {
 			return err
 		}
-		if _, err := api.DB.Exec(ctx, `UPDATE process_standard SET status='pending_confirm',version=version+1,updated_at=$3,updated_by=$4,updated_node=$5
+		if _, err := api.DBW.Exec(ctx, `UPDATE process_standard SET status='pending_confirm',version=version+1,updated_at=$3,updated_by=$4,updated_node=$5
 			WHERE tenant_id=$1 AND id=$2`, p.TenantID, sheetID, now, p.UserID, api.Config.NodeID); err != nil {
 			return err
 		}
@@ -378,14 +378,14 @@ func confirmSheet(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 			return httpapi.Error(http.StatusConflict, "CONFIRM_SAME_USER", "两次确认人不得相同，请由线长确认")
 		}
 		var submitted bool
-		if err := api.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM process_standard_confirm
+		if err := api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM process_standard_confirm
 			WHERE tenant_id=$1 AND sheet_id=$2 AND round_no=$3 AND confirm_seq=1)`, p.TenantID, sheetID, confirmedRound+1).Scan(&submitted); err != nil {
 			return err
 		}
 		if !submitted {
 			return httpapi.Error(http.StatusConflict, "SHEET_NOT_SUBMITTED", "缺少工艺员提交确认记录")
 		}
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}
@@ -421,12 +421,12 @@ func confirmSheet(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 		if status != "pending_confirm" {
 			return httpapi.Error(http.StatusConflict, "SHEET_STATUS_INVALID", "只有待确认的工序表可以驳回")
 		}
-		if _, err := api.DB.Exec(ctx, `INSERT INTO process_standard_confirm(tenant_id,id,sheet_id,revision,round_no,confirm_seq,confirmer_id,confirmer_role,action,opinion,created_at)
+		if _, err := api.DBW.Exec(ctx, `INSERT INTO process_standard_confirm(tenant_id,id,sheet_id,revision,round_no,confirm_seq,confirmer_id,confirmer_role,action,opinion,created_at)
 			VALUES($1,$2,$3,$4,$5,2,$6,'group_leader','reject',$7,$8)`,
 			p.TenantID, platform.ID(), sheetID, revision, confirmedRound+1, p.UserID, in.Opinion, now); err != nil {
 			return err
 		}
-		if _, err := api.DB.Exec(ctx, `UPDATE process_standard SET status=CASE WHEN revision>0 THEN 'revising' ELSE 'draft' END,
+		if _, err := api.DBW.Exec(ctx, `UPDATE process_standard SET status=CASE WHEN revision>0 THEN 'revising' ELSE 'draft' END,
 			version=version+1,updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$1 AND id=$2`,
 			p.TenantID, sheetID, now, p.UserID, api.Config.NodeID); err != nil {
 			return err
@@ -476,13 +476,13 @@ func insertProcessLines(ctx context.Context, tx pgx.Tx, tenantID, sheetID string
 func nextSheetNo(ctx context.Context, api *httpapi.API, tenantID string) (string, error) {
 	prefix := "GZB" + time.UnixMilli(platform.Now()).Format("200601")
 	var count int
-	if err := api.DB.QueryRow(ctx, `SELECT COUNT(*) FROM process_standard WHERE tenant_id=$1 AND sheet_no LIKE $2`, tenantID, prefix+"%").Scan(&count); err != nil {
+	if err := api.DBW.QueryRow(ctx, `SELECT COUNT(*) FROM process_standard WHERE tenant_id=$1 AND sheet_no LIKE $2`, tenantID, prefix+"%").Scan(&count); err != nil {
 		return "", err
 	}
 	for seq := count + 1; seq < count+1000; seq++ {
 		candidate := fmt.Sprintf("%s%03d", prefix, seq)
 		var exists bool
-		if err := api.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM process_standard WHERE tenant_id=$1 AND sheet_no=$2)`, tenantID, candidate).Scan(&exists); err != nil {
+		if err := api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM process_standard WHERE tenant_id=$1 AND sheet_no=$2)`, tenantID, candidate).Scan(&exists); err != nil {
 			return "", err
 		}
 		if !exists {
@@ -494,7 +494,7 @@ func nextSheetNo(ctx context.Context, api *httpapi.API, tenantID string) (string
 
 func sheetStatus(ctx context.Context, api *httpapi.API, tenantID, sheetID string) (string, error) {
 	var status string
-	if err := api.DB.QueryRow(ctx, `SELECT status FROM process_standard WHERE tenant_id=$1 AND id=$2`, tenantID, sheetID).Scan(&status); err != nil {
+	if err := api.DBW.QueryRow(ctx, `SELECT status FROM process_standard WHERE tenant_id=$1 AND id=$2`, tenantID, sheetID).Scan(&status); err != nil {
 		return "", httpapi.Error(http.StatusNotFound, "NOT_FOUND", "工序表不存在")
 	}
 	return status, nil

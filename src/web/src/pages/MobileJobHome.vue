@@ -9,7 +9,6 @@ import { confirmLogout } from '../session'
 
 const userName = ref('')
 const tenantName = ref('')
-const personType = ref('')
 const roleCodes = ref<string[]>([])
 const entries = ref<{ key: string; label: string; route: string; icon: string }[]>([])
 
@@ -73,18 +72,19 @@ async function load() {
       const brand = await api<{ tenant_name?: string }>('/tenant/branding', {}, { silent: true })
       tenantName.value = brand.tenant_name || ''
     } catch { /* 品牌加载失败只用中性标题 */ }
-    /* 身份类型由 /me 返回当前登录人的 person_type，不再拉全厂人员列表取首条 */
-    personType.value = me.user.person_type || ''
     roleCodes.value = me.user.role_codes || []
-    /* 固定岗位入口：优先按有效角色编码匹配岗位模板（person_type 只有 manager/worker，
-     * 无法区分组长、仓管、总检等岗位），无匹配时再按人员类型兜底；最后按权限过滤。 */
-    const matched = roleCodes.value
+    /* 固定岗位入口完全由角色模板与权限决定：一人多角色即可拥有多岗位入口。 */
+    const templates = roleCodes.value
       .map(code => ROLE_ALIASES[code] || code)
-      .find(code => ROLE_ENTRIES[code])
-    const template = (matched ? ROLE_ENTRIES[matched] : undefined)
-      || (personType.value === 'worker' ? ROLE_ENTRIES.worker : ROLE_ENTRIES.factory_head)
-      || ROLE_ENTRIES.worker
-    entries.value = template.filter(e => !e.permission || perms.actions[e.permission])
+      .filter(code => ROLE_ENTRIES[code])
+      .map(code => ROLE_ENTRIES[code])
+    const chosen = templates.length ? templates : Object.values(ROLE_ENTRIES)
+    const seen = new Set<string>()
+    entries.value = chosen.flat().filter(e => {
+      if (seen.has(e.key)) return false
+      seen.add(e.key)
+      return !e.permission || perms.actions[e.permission]
+    })
   } catch {
     entries.value = []
   }

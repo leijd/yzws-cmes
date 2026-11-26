@@ -21,7 +21,7 @@ func registerCustomFields(api *httpapi.API) {
 			args = append(args, owner)
 			where += " AND owner_type=$2"
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT id,owner_type,field_key,label,data_type,required,options::text,display_scope::text,COALESCE(permission_code,''),sort_no,status,version FROM custom_field_definition WHERE `+where+` ORDER BY owner_type,sort_no,field_key`, args...)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,owner_type,field_key,label,data_type,required,options::text,display_scope::text,COALESCE(permission_code,''),sort_no,status,version FROM custom_field_definition WHERE `+where+` ORDER BY owner_type,sort_no,field_key`, args...)
 		if err != nil {
 			return err
 		}
@@ -73,7 +73,7 @@ func registerCustomFields(api *httpapi.API) {
 			display = json.RawMessage(`{}`)
 		}
 		id := platform.ID()
-		if _, err := api.DB.Exec(r.Context(), `INSERT INTO custom_field_definition(tenant_id,id,owner_type,field_key,label,data_type,required,options,display_scope,permission_code,sort_no,status,version,created_at,updated_at)
+		if _, err := api.DBW.Exec(r.Context(), `INSERT INTO custom_field_definition(tenant_id,id,owner_type,field_key,label,data_type,required,options,display_scope,permission_code,sort_no,status,version,created_at,updated_at)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'active',1,$12,$12)`, p.TenantID, id, in.OwnerType, in.FieldKey, in.Label, in.DataType, in.Required, options, display, in.PermissionCode, in.SortNo, platform.Now()); err != nil {
 			if isUniqueViolation(err) {
 				return httpapi.Error(409, "DUPLICATE_FIELD", "同一对象下的字段键已存在")
@@ -95,7 +95,7 @@ func registerCustomFields(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -145,7 +145,7 @@ func registerCustomFields(api *httpapi.API) {
 	})
 
 	api.Handle("GET /api/v1/custom-field-values/{ownerType}/{ownerId}", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT d.id,d.field_key,d.label,d.data_type,d.required,d.options::text,COALESCE(v.value_text,''),COALESCE(v.value_number::text,''),COALESCE(v.value_date,0),COALESCE(v.value_bool,false)
+		rows, err := api.DBW.Query(r.Context(), `SELECT d.id,d.field_key,d.label,d.data_type,d.required,d.options::text,COALESCE(v.value_text,''),COALESCE(v.value_number::text,''),COALESCE(v.value_date,0),COALESCE(v.value_bool,false)
 			FROM custom_field_definition d
 			LEFT JOIN custom_field_value v ON v.tenant_id=d.tenant_id AND v.definition_id=d.id AND v.owner_id=$3
 			WHERE d.tenant_id=$1 AND d.owner_type=$2 AND d.status='active' ORDER BY d.sort_no,d.field_key`, p.TenantID, r.PathValue("ownerType"), r.PathValue("ownerId"))
@@ -193,7 +193,7 @@ func registerCustomFields(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -251,7 +251,7 @@ func registerCustomFields(api *httpapi.API) {
 
 	api.Handle("GET /api/v1/audit-logs/{id}", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var item map[string]any
-		if err := api.DB.QueryRow(r.Context(), `SELECT row_to_json(t) FROM (SELECT id,request_id,actor_type,actor_id,action,owner_type,owner_id,before_values,after_values,reason,ip,device_info,created_node,created_at FROM audit_log WHERE tenant_id=$1 AND id=$2) t`, p.TenantID, r.PathValue("id")).Scan(&item); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT row_to_json(t) FROM (SELECT id,request_id,actor_type,actor_id,action,owner_type,owner_id,before_values,after_values,reason,ip,device_info,created_node,created_at FROM audit_log WHERE tenant_id=$1 AND id=$2) t`, p.TenantID, r.PathValue("id")).Scan(&item); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return httpapi.Error(404, "NOT_FOUND", "审计记录不存在")
 			}

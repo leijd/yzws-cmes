@@ -22,14 +22,14 @@ func registerPayroll(api *httpapi.API) {
 			period = time.UnixMicro(now).Format("2006-01")
 		}
 		var employeeName string
-		if err := api.DB.QueryRow(r.Context(), "SELECT name FROM employee WHERE tenant_id=$1 AND id=$2", p.TenantID, p.EmployeeID).Scan(&employeeName); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT name FROM employee WHERE tenant_id=$1 AND id=$2", p.TenantID, p.EmployeeID).Scan(&employeeName); err != nil {
 			return httpapi.Error(400, "NO_EMPLOYEE_PROFILE", "当前账号未关联员工档案，无法查询工资")
 		}
 		entries := []map[string]any{}
-		rows, err := api.DB.Query(r.Context(), `SELECT pe.created_at,pe.qty,pe.unit_price::text,pe.amount::text,pe.entry_kind,s.process_name
+		rows, err := api.DBW.Query(r.Context(), `SELECT pe.created_at,pe.qty,pe.unit_price::text,pe.amount::text,pe.entry_kind,s.process_name
 			FROM piecework_entry pe JOIN work_report wr ON wr.tenant_id=pe.tenant_id AND wr.id=pe.report_id
 			JOIN production_task t ON t.tenant_id=wr.tenant_id AND t.id=wr.task_id
-			JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id
+			JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id AND s.snapshot_version=t.snapshot_version
 			WHERE pe.tenant_id=$1 AND pe.employee_id=$2 AND pe.payroll_period=$3 ORDER BY pe.created_at DESC`, p.TenantID, p.EmployeeID, period)
 		if err != nil {
 			return err
@@ -50,11 +50,11 @@ func registerPayroll(api *httpapi.API) {
 		var sheet map[string]any
 		var sheetID string
 		var periodValue, gross, net, paid, outstanding, status string
-		err = api.DB.QueryRow(r.Context(), `SELECT id,payroll_period,gross_amount::text,net_amount::text,paid_amount::text,outstanding_amount::text,status
+		err = api.DBW.QueryRow(r.Context(), `SELECT id,payroll_period,gross_amount::text,net_amount::text,paid_amount::text,outstanding_amount::text,status
 			FROM payroll_sheet WHERE tenant_id=$1 AND employee_id=$2 AND payroll_period=$3 ORDER BY version DESC LIMIT 1`, p.TenantID, p.EmployeeID, period).Scan(&sheetID, &periodValue, &gross, &net, &paid, &outstanding, &status)
 		if err == nil {
 			payments := []map[string]any{}
-			prows, err := api.DB.Query(r.Context(), `SELECT amount::text,paid_at,payment_method FROM payment WHERE tenant_id=$1 AND payroll_sheet_id=$2 ORDER BY paid_at DESC`, p.TenantID, sheetID)
+			prows, err := api.DBW.Query(r.Context(), `SELECT amount::text,paid_at,payment_method FROM payment WHERE tenant_id=$1 AND payroll_sheet_id=$2 ORDER BY paid_at DESC`, p.TenantID, sheetID)
 			if err != nil {
 				return err
 			}
@@ -86,7 +86,7 @@ func registerPayroll(api *httpapi.API) {
 		if len(in.Period) != 7 {
 			return httpapi.Error(400, "VALIDATION_ERROR", "工资期间格式应为 YYYY-MM")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -151,10 +151,10 @@ func registerPayroll(api *httpapi.API) {
 	})
 	api.Handle("GET /api/v1/payroll-sheets/{id}", "payroll:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var sheet map[string]any
-		if err := api.DB.QueryRow(r.Context(), "SELECT row_to_json(t) FROM (SELECT * FROM payroll_sheet WHERE tenant_id=$1 AND id=$2) t", p.TenantID, r.PathValue("id")).Scan(&sheet); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT row_to_json(t) FROM (SELECT * FROM payroll_sheet WHERE tenant_id=$1 AND id=$2) t", p.TenantID, r.PathValue("id")).Scan(&sheet); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "工资单不存在")
 		}
-		rows, err := api.DB.Query(r.Context(), "SELECT item_type,item_code,item_name,qty::text,amount::text,source_reference FROM payroll_item WHERE tenant_id=$1 AND payroll_sheet_id=$2", p.TenantID, r.PathValue("id"))
+		rows, err := api.DBW.Query(r.Context(), "SELECT item_type,item_code,item_name,qty::text,amount::text,source_reference FROM payroll_item WHERE tenant_id=$1 AND payroll_sheet_id=$2", p.TenantID, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
@@ -179,7 +179,7 @@ func registerPayroll(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		result, err := api.DB.Exec(r.Context(), `UPDATE payroll_sheet SET status='confirmed',confirmed_by=$1,confirmed_at=$2,version=version+1,updated_at=$2,updated_by=$1,updated_node=$3 WHERE tenant_id=$4 AND id=$5 AND version=$6 AND status='draft' AND source_snapshot_hash=$7`, p.UserID, platform.Now(), api.Config.NodeID, p.TenantID, r.PathValue("id"), in.Version, in.SourceSnapshotHash)
+		result, err := api.DBW.Exec(r.Context(), `UPDATE payroll_sheet SET status='confirmed',confirmed_by=$1,confirmed_at=$2,version=version+1,updated_at=$2,updated_by=$1,updated_node=$3 WHERE tenant_id=$4 AND id=$5 AND version=$6 AND status='draft' AND source_snapshot_hash=$7`, p.UserID, platform.Now(), api.Config.NodeID, p.TenantID, r.PathValue("id"), in.Version, in.SourceSnapshotHash)
 		if err != nil {
 			return err
 		}
@@ -190,7 +190,7 @@ func registerPayroll(api *httpapi.API) {
 	})
 	api.Handle("POST /api/v1/payroll-sheets/{id}/payments", "payroll:pay", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error { return addPayment(api, w, r, p) })
 	api.Handle("GET /api/v1/payroll-sheets/{id}/payments", "payroll:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,amount::text,paid_at,payment_method,operator_employee_id,external_reference,reversal_of_id,remark FROM payment WHERE tenant_id=$1 AND payroll_sheet_id=$2 ORDER BY created_at`, p.TenantID, r.PathValue("id"))
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,amount::text,paid_at,payment_method,operator_employee_id,external_reference,reversal_of_id,remark FROM payment WHERE tenant_id=$1 AND payroll_sheet_id=$2 ORDER BY created_at`, p.TenantID, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
@@ -236,7 +236,7 @@ func addPayment(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth
 	if in.PaymentMethod == "" {
 		return httpapi.Error(400, "VALIDATION_ERROR", "付款方式必填")
 	}
-	tx, err := api.DB.Begin(r.Context())
+	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}

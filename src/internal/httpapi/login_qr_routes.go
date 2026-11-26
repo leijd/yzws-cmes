@@ -311,7 +311,7 @@ func resolveWechatTenant(ctx context.Context, a *API, phone, shortCode string) s
 		args = append(args, shortCode)
 	}
 	query += ` ORDER BY t.registered_at DESC`
-	rows, err := a.DB.Query(ctx, query, args...)
+	rows, err := a.DBW.Query(ctx, query, args...)
 	if err != nil {
 		return ""
 	}

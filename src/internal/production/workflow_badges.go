@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"clothp/internal/auth"
+	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
 	"clothp/internal/platform"
 )
@@ -84,7 +85,7 @@ func registerWorkflowBadges(api *httpapi.API) {
 		}
 		type nextStep struct {
 			id, name, menuPath, permission string
-			roles                        []string
+			roles                          []string
 		}
 		steps := []nextStep{}
 		for stepRows.Next() {
@@ -156,25 +157,61 @@ func listWorkflowBadges(api *httpapi.API, w http.ResponseWriter, r *http.Request
 		return rowErr
 	}
 
-	rows, err := api.DB.Query(r.Context(), `SELECT s.menu_path,s.permission_code,s.recipient_role_codes,s.count_kind
+	rows, err := api.DB.Query(r.Context(), `SELECT s.id,s.menu_path,s.permission_code,s.recipient_role_codes,s.count_kind
 		FROM workflow_badge_step s JOIN workflow_badge_flow f ON f.tenant_id=s.tenant_id AND f.id=s.flow_id
 		WHERE s.tenant_id=$1 AND f.status='active' AND s.enabled=TRUE AND s.menu_path<>''`, p.TenantID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	badges := map[string]int64{}
+	type stepRow struct {
+		id, menuPath, permissionCode, countKind string
+		roles                                   []string
+	}
+	stepList := []stepRow{}
 	for rows.Next() {
-		var menuPath, permissionCode, countKind string
+		var s stepRow
 		var rolesRaw []byte
-		if err := rows.Scan(&menuPath, &permissionCode, &rolesRaw, &countKind); err != nil {
+		if err := rows.Scan(&s.id, &s.menuPath, &s.permissionCode, &rolesRaw, &s.countKind); err != nil {
 			return err
 		}
-		var roles []string
-		_ = json.Unmarshal(rolesRaw, &roles)
-		relevant := permissionCode != "" && p.Permissions[permissionCode]
+		_ = json.Unmarshal(rolesRaw, &s.roles)
+		stepList = append(stepList, s)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+
+	/* 拓扑推导所需的入边触发事件：to_step_id → 各上游环节的 trigger_event */
+	triggerRows, err := api.DB.Query(r.Context(), `SELECT e.to_step_id, sf.trigger_event
+		FROM workflow_badge_edge e
+		JOIN workflow_badge_step sf ON sf.tenant_id=e.tenant_id AND sf.id=e.from_step_id
+		JOIN workflow_badge_flow f ON f.tenant_id=e.tenant_id AND f.id=e.flow_id
+		WHERE e.tenant_id=$1 AND f.status='active' AND sf.enabled=TRUE AND sf.trigger_event<>''`, p.TenantID)
+	if err != nil {
+		return err
+	}
+	stepTriggers := map[string][]string{}
+	for triggerRows.Next() {
+		var toID, trig string
+		if err := triggerRows.Scan(&toID, &trig); err != nil {
+			triggerRows.Close()
+			return err
+		}
+		stepTriggers[toID] = append(stepTriggers[toID], trig)
+	}
+	rowErr = triggerRows.Err()
+	triggerRows.Close()
+	if rowErr != nil {
+		return rowErr
+	}
+
+	badges := map[string]int64{}
+	for _, s := range stepList {
+		relevant := s.permissionCode != "" && p.Permissions[s.permissionCode]
 		if !relevant {
-			for _, code := range roles {
+			for _, code := range s.roles {
 				if roleSet[code] {
 					relevant = true
 					break
@@ -184,16 +221,64 @@ func listWorkflowBadges(api *httpapi.API, w http.ResponseWriter, r *http.Request
 		if !relevant {
 			continue
 		}
-		count, err := workflowBadgeCount(r, api, p, countKind)
+		var count int64
+		if s.countKind != "" && s.countKind != "none" {
+			// 显式配置的计数来源（兼容旧配置）
+			count, err = workflowBadgeCount(r, api, p, s.countKind)
+		} else {
+			// 默认规则：上游环节提交的记录，在本环节尚无对应业务记录的计数
+			count, err = topologyBadgeCount(r, api, p.TenantID, s.menuPath, stepTriggers[s.id])
+		}
 		if err != nil {
 			return err
 		}
-		badges[menuPath] += count
-	}
-	if err := rows.Err(); err != nil {
-		return err
+		badges[s.menuPath] += count
 	}
 	return httpapi.JSON(w, http.StatusOK, map[string]any{"badges": badges})
+}
+
+/* 触发事件 → 该事件产生/仍处于待处理的源记录集合（SQL 片段，$1=tenant_id，输出列 id） */
+var badgeSources = map[string]string{
+	"project.confirmed":      "SELECT pj.id FROM project pj WHERE pj.tenant_id=$1 AND pj.status='confirmed'",
+	"material_issue.created": "SELECT mi.id FROM material_issue mi WHERE mi.tenant_id=$1 AND mi.status='pending_confirm'",
+	"work_report.created":    "SELECT wr.id FROM work_report wr WHERE wr.tenant_id=$1 AND wr.review_status='pending' AND wr.report_kind<>'reversal'",
+}
+
+/* 菜单路径 → “本环节已有对应业务记录”的判定（相关子查询，$1=租户，src.id=源记录 id）。
+ * 未配置的菜单路径默认不消费源记录（源集合本身已是待处理集合，如待审报工）。 */
+var badgeConsumed = map[string]string{
+	"/materials/receipts": "SELECT 1 FROM material_receipt mr WHERE mr.tenant_id=$1 AND mr.project_id=src.id",
+	"/cutting/sheets":     "SELECT 1 FROM cutting_sheet cs WHERE cs.tenant_id=$1 AND cs.project_id=src.id AND cs.status IN ('saved','published')",
+	"/products/B01": `SELECT 1 FROM project pj
+		JOIN product pr ON pr.tenant_id=pj.tenant_id AND (pr.id=pj.product_id OR (pj.product_id IS NULL AND pr.name=pj.product_name))
+		JOIN product_process pp ON pp.tenant_id=pr.tenant_id AND pp.product_id=pr.id AND pp.product_version=pr.version
+		WHERE pj.tenant_id=$1 AND pj.id=src.id`,
+}
+
+/* 默认计数规则：取当前环节所有入边上游的触发事件，汇总其源记录（去重），
+ * 再排除本环节已有对应业务记录的（按菜单路径判定）。 */
+func topologyBadgeCount(r *http.Request, api *httpapi.API, tenantID, menuPath string, triggers []string) (int64, error) {
+	srcs := []string{}
+	seen := map[string]bool{}
+	for _, t := range triggers {
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		if s, ok := badgeSources[t]; ok {
+			srcs = append(srcs, s)
+		}
+	}
+	if len(srcs) == 0 {
+		return 0, nil
+	}
+	q := "SELECT COUNT(*) FROM (" + strings.Join(srcs, " UNION ") + ") src"
+	if cons, ok := badgeConsumed[menuPath]; ok {
+		q += " WHERE NOT EXISTS (" + cons + ")"
+	}
+	var count int64
+	err := api.DB.QueryRow(r.Context(), q, tenantID).Scan(&count)
+	return count, err
 }
 
 func workflowBadgeCount(r *http.Request, api *httpapi.API, p auth.Principal, kind string) (int64, error) {
@@ -209,6 +294,13 @@ func workflowBadgeCount(r *http.Request, api *httpapi.API, p auth.Principal, kin
 	case "project_confirmed_pending_receipt":
 		err = api.DB.QueryRow(r.Context(), `SELECT COUNT(*) FROM project pj WHERE pj.tenant_id=$1 AND pj.status='confirmed'
 			AND NOT EXISTS (SELECT 1 FROM material_receipt mr WHERE mr.tenant_id=pj.tenant_id AND mr.project_id=pj.id)`, p.TenantID).Scan(&count)
+	case "project_confirmed_pending_cutting":
+		err = api.DB.QueryRow(r.Context(), `SELECT COUNT(*) FROM project pj WHERE pj.tenant_id=$1 AND pj.status='confirmed'
+			AND NOT EXISTS (SELECT 1 FROM cutting_sheet cs WHERE cs.tenant_id=pj.tenant_id AND cs.project_id=pj.id AND cs.status IN ('saved','published'))`, p.TenantID).Scan(&count)
+	case "project_confirmed_pending_process":
+		err = api.DB.QueryRow(r.Context(), `SELECT COUNT(*) FROM project pj WHERE pj.tenant_id=$1 AND pj.status='confirmed'
+			AND NOT EXISTS (SELECT 1 FROM product pr JOIN product_process pp ON pp.tenant_id=pr.tenant_id AND pp.product_id=pr.id AND pp.product_version=pr.version
+				WHERE pr.tenant_id=pj.tenant_id AND (pr.id=pj.product_id OR (pj.product_id IS NULL AND pr.name=pj.product_name)))`, p.TenantID).Scan(&count)
 	case "material_receipt_draft":
 		err = api.DB.QueryRow(r.Context(), "SELECT COUNT(*) FROM material_receipt WHERE tenant_id=$1 AND status='draft'", p.TenantID).Scan(&count)
 	case "report_pending_review":
@@ -288,25 +380,25 @@ func getWorkflowBadgeConfig(api *httpapi.API, w http.ResponseWriter, r *http.Req
 
 func putWorkflowBadgeConfig(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 	var in struct {
-		Flows []workflowBadgeFlow  `json:"flows"`
-		Steps []workflowBadgeStep  `json:"steps"`
-		Edges []workflowBadgeEdge  `json:"edges"`
+		Flows []workflowBadgeFlow `json:"flows"`
+		Steps []workflowBadgeStep `json:"steps"`
+		Edges []workflowBadgeEdge `json:"edges"`
 	}
 	if err := httpapi.Decode(r, &in); err != nil {
 		return err
 	}
-	tx, err := api.DB.Begin(r.Context())
+	tx, err := dwBegin(r.Context(), api, p.TenantID)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(r.Context())
-	if _, err := tx.Exec(r.Context(), "DELETE FROM workflow_badge_edge WHERE tenant_id=$1", p.TenantID); err != nil {
+	if err := dualwrite.ExecBoth(r.Context(), tx, "DELETE FROM workflow_badge_edge WHERE tenant_id=$1", p.TenantID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(r.Context(), "DELETE FROM workflow_badge_step WHERE tenant_id=$1", p.TenantID); err != nil {
+	if err := dualwrite.ExecBoth(r.Context(), tx, "DELETE FROM workflow_badge_step WHERE tenant_id=$1", p.TenantID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(r.Context(), "DELETE FROM workflow_badge_flow WHERE tenant_id=$1", p.TenantID); err != nil {
+	if err := dualwrite.ExecBoth(r.Context(), tx, "DELETE FROM workflow_badge_flow WHERE tenant_id=$1", p.TenantID); err != nil {
 		return err
 	}
 	now := platform.Now()
@@ -323,7 +415,7 @@ func putWorkflowBadgeConfig(api *httpapi.API, w http.ResponseWriter, r *http.Req
 			f.Status = "active"
 		}
 		flowIDs[f.ID] = true
-		if _, err := tx.Exec(r.Context(), `INSERT INTO workflow_badge_flow(tenant_id,id,code,name,status,sort_no,created_at,created_by,updated_at,updated_by)
+		if err := dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO workflow_badge_flow(tenant_id,id,code,name,status,sort_no,created_at,created_by,updated_at,updated_by)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$7,$8)`, p.TenantID, f.ID, f.Code, f.Name, f.Status, f.SortNo, now, p.UserID); err != nil {
 			return err
 		}
@@ -342,7 +434,7 @@ func putWorkflowBadgeConfig(api *httpapi.API, w http.ResponseWriter, r *http.Req
 		}
 		stepIDs[s.ID] = true
 		roles, _ := json.Marshal(s.RecipientRoleCodes)
-		if _, err := tx.Exec(r.Context(), `INSERT INTO workflow_badge_step(tenant_id,id,flow_id,step_code,name,menu_path,permission_code,recipient_role_codes,count_kind,trigger_event,enabled,sort_no,node_x,node_y)
+		if err := dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO workflow_badge_step(tenant_id,id,flow_id,step_code,name,menu_path,permission_code,recipient_role_codes,count_kind,trigger_event,enabled,sort_no,node_x,node_y)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, p.TenantID, s.ID, s.FlowID, s.StepCode, s.Name, s.MenuPath, s.PermissionCode, roles, s.CountKind, s.TriggerEvent, s.Enabled, s.SortNo, s.NodeX, s.NodeY); err != nil {
 			return err
 		}
@@ -364,12 +456,12 @@ func putWorkflowBadgeConfig(api *httpapi.API, w http.ResponseWriter, r *http.Req
 		if e.ID == "" {
 			e.ID = platform.ID()
 		}
-		if _, err := tx.Exec(r.Context(), `INSERT INTO workflow_badge_edge(tenant_id,id,flow_id,from_step_id,to_step_id) VALUES($1,$2,$3,$4,$5)`, p.TenantID, e.ID, e.FlowID, e.FromStepID, e.ToStepID); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO workflow_badge_edge(tenant_id,id,flow_id,from_step_id,to_step_id) VALUES($1,$2,$3,$4,$5)`, p.TenantID, e.ID, e.FlowID, e.FromStepID, e.ToStepID); err != nil {
 			return err
 		}
 	}
 	response := map[string]any{"flows": len(in.Flows), "steps": len(in.Steps), "edges": len(in.Edges)}
-	if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "update", "workflow_badge_config", "current", nil, response, ""); err != nil {
+	if err := httpapi.Audit(r.Context(), dwQ(tx), p, api.Config.NodeID, "update", "workflow_badge_config", "current", nil, response, ""); err != nil {
 		return err
 	}
 	if err := tx.Commit(r.Context()); err != nil {

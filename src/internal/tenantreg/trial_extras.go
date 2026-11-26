@@ -32,7 +32,7 @@ func trialIdentityByEntryToken(r *http.Request, api *httpapi.API, entryToken, te
 	/* 不按 status 过滤：注册被驳回时租户已停用，仍需凭有效凭证让申请人查看驳回状态；
 	 * 各写接口（修改/加急/延期）再按 registration_status 分别拦截。 */
 	var tenantID, regStatus string
-	err = api.DB.QueryRow(r.Context(), `SELECT id,registration_status FROM tenant
+	err = api.DBW.QueryRow(r.Context(), `SELECT id,registration_status FROM tenant
 		WHERE code=$1 AND contact_phone=$2 AND customer_type='trial'
 		ORDER BY registered_at DESC LIMIT 1`, tokenTenant, phone).
 		Scan(&tenantID, &regStatus)
@@ -56,7 +56,7 @@ func registerTrialExtras(api *httpapi.API) {
 		}
 		var code, name, region, scale, contactName, contactPhone, contactWechat, contactQQ, contactAlipay, address, remark string
 		var expeditedAt *int64
-		if err := api.DB.QueryRow(r.Context(), `SELECT code,name,COALESCE(region,''),COALESCE(scale,''),COALESCE(contact_name,''),
+		if err := api.DBW.QueryRow(r.Context(), `SELECT code,name,COALESCE(region,''),COALESCE(scale,''),COALESCE(contact_name,''),
 			COALESCE(contact_phone,''),COALESCE(contact_wechat,''),COALESCE(contact_qq,''),COALESCE(contact_alipay,''),
 			COALESCE(address,''),COALESCE(remark,''),expedite_requested_at
 			FROM tenant WHERE id=$1`, tenantID).
@@ -109,7 +109,7 @@ func registerTrialExtras(api *httpapi.API) {
 		if len(contactWechat) > 64 || len(contactQQ) > 32 || len(contactAlipay) > 64 {
 			return httpapi.Error(http.StatusBadRequest, "VALIDATION_ERROR", "微信号/QQ/支付宝账号过长")
 		}
-		tag, err := api.DB.Exec(r.Context(), `UPDATE tenant SET
+		tag, err := api.DBW.Exec(r.Context(), `UPDATE tenant SET
 			name=CASE WHEN $1<>'' THEN $1 ELSE name END,
 			region=NULLIF($2,''),scale=NULLIF($3,''),
 			contact_name=CASE WHEN $4<>'' THEN $4 ELSE contact_name END,
@@ -147,13 +147,13 @@ func registerTrialExtras(api *httpapi.API) {
 			return httpapi.Error(http.StatusConflict, "NOT_PENDING", "该体验厂不在待审批状态，无需加急")
 		}
 		var expeditedAt *int64
-		if err := api.DB.QueryRow(r.Context(), `SELECT expedite_requested_at FROM tenant WHERE id=$1`, tenantID).Scan(&expeditedAt); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT expedite_requested_at FROM tenant WHERE id=$1`, tenantID).Scan(&expeditedAt); err != nil {
 			return err
 		}
 		if expeditedAt != nil {
 			return httpapi.JSON(w, http.StatusOK, map[string]any{"already": true, "message": "已提交过加急申请，平台管理员将优先处理"})
 		}
-		if _, err := api.DB.Exec(r.Context(), `UPDATE tenant SET expedite_requested_at=$1,version=version+1 WHERE id=$2`,
+		if _, err := api.DBW.Exec(r.Context(), `UPDATE tenant SET expedite_requested_at=$1,version=version+1 WHERE id=$2`,
 			platform.Now(), tenantID); err != nil {
 			return err
 		}
@@ -181,13 +181,13 @@ func registerTrialExtras(api *httpapi.API) {
 			return httpapi.Error(http.StatusConflict, "NOT_APPROVED", "体验厂尚在审批中，通过后才能申请延长体验")
 		}
 		var pendingCount int
-		if err := api.DB.QueryRow(r.Context(), `SELECT COUNT(*) FROM trial_extension WHERE tenant_id=$1 AND status='pending'`, tenantID).Scan(&pendingCount); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT COUNT(*) FROM trial_extension WHERE tenant_id=$1 AND status='pending'`, tenantID).Scan(&pendingCount); err != nil {
 			return err
 		}
 		if pendingCount > 0 {
 			return httpapi.Error(http.StatusConflict, "REQUEST_EXISTS", "已有延期申请在审核中，请等待平台管理员处理")
 		}
-		if _, err := api.DB.Exec(r.Context(), `INSERT INTO trial_extension(id,tenant_id,requested_phone,reason,status,created_at)
+		if _, err := api.DBW.Exec(r.Context(), `INSERT INTO trial_extension(id,tenant_id,requested_phone,reason,status,created_at)
 			VALUES($1,$2,$3,NULLIF($4,''),'pending',$5)`,
 			platform.ID(), tenantID, phone, strings.TrimSpace(in.Reason), platform.Now()); err != nil {
 			return err
@@ -204,11 +204,11 @@ func registerTrialExtras(api *httpapi.API) {
 			return err
 		}
 		var trialEnds *int64
-		_ = api.DB.QueryRow(r.Context(), `SELECT trial_ends_at FROM tenant_subscription WHERE tenant_id=$1 AND customer_type='trial'`, tenantID).Scan(&trialEnds)
+		_ = api.DBW.QueryRow(r.Context(), `SELECT trial_ends_at FROM tenant_subscription WHERE tenant_id=$1 AND customer_type='trial'`, tenantID).Scan(&trialEnds)
 		var reqID, reqStatus, reqReason, reviewReason *string
 		var newEnds, reviewedAt *int64
 		var createdAt *int64
-		err = api.DB.QueryRow(r.Context(), `SELECT id,status,NULLIF(reason,''),review_reason,new_trial_ends_at,created_at,reviewed_at
+		err = api.DBW.QueryRow(r.Context(), `SELECT id,status,NULLIF(reason,''),review_reason,new_trial_ends_at,created_at,reviewed_at
 			FROM trial_extension WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 1`, tenantID).
 			Scan(&reqID, &reqStatus, &reqReason, &reviewReason, &newEnds, &createdAt, &reviewedAt)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -242,7 +242,7 @@ func registerTrialPlatform(api *httpapi.API) {
 			args = append(args, status)
 		}
 		query += ` ORDER BY e.created_at DESC LIMIT 200`
-		rows, err := api.DB.Query(r.Context(), query, args...)
+		rows, err := api.DBW.Query(r.Context(), query, args...)
 		if err != nil {
 			return err
 		}
@@ -276,7 +276,7 @@ func registerTrialPlatform(api *httpapi.API) {
 		if in.NewTrialEndsAt <= platform.Now() {
 			return httpapi.Error(http.StatusBadRequest, "VALIDATION_ERROR", "新的体验截止时间必须晚于当前时间")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -330,7 +330,7 @@ func registerTrialPlatform(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		tag, err := api.DB.Exec(r.Context(), `UPDATE trial_extension SET status='rejected',reviewed_at=$1,reviewed_by=$2,
+		tag, err := api.DBW.Exec(r.Context(), `UPDATE trial_extension SET status='rejected',reviewed_at=$1,reviewed_by=$2,
 			review_reason=NULLIF($3,'') WHERE id=$4 AND status='pending'`,
 			platform.Now(), p.AdminID, strings.TrimSpace(in.Reason), r.PathValue("id"))
 		if err != nil {

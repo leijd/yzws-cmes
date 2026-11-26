@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"clothp/internal/dualwrite"
 	"clothp/internal/platform"
 	"clothp/internal/seccrypto"
 	"github.com/golang-jwt/jwt/v5"
@@ -40,6 +41,7 @@ type Principal struct {
 
 type Service struct {
 	db                *pgxpool.Pool
+	dbw               *dualwrite.PgxDB
 	secret            []byte
 	nodeID            string
 	accessTokenTTL    time.Duration
@@ -63,8 +65,10 @@ type LoginInput struct {
 }
 
 func NewService(db *pgxpool.Pool, secret, nodeID string, accessTokenTTL, offlineSessionTTL time.Duration) *Service {
-	return &Service{db: db, secret: []byte(secret), nodeID: nodeID, accessTokenTTL: accessTokenTTL, offlineSessionTTL: offlineSessionTTL}
+	return &Service{db: db, dbw: dualwrite.NewPgxDB(db, nil), secret: []byte(secret), nodeID: nodeID, accessTokenTTL: accessTokenTTL, offlineSessionTTL: offlineSessionTTL}
 }
+
+func (s *Service) SetDualWrite(writer *dualwrite.Writer) { s.dbw.SetWriter(writer) }
 
 func (s *Service) Bootstrap(ctx context.Context, adminPassword string) error {
 	var count int
@@ -84,7 +88,7 @@ func (s *Service) Bootstrap(ctx context.Context, adminPassword string) error {
 		log.Printf("bootstrap: platform admin initialized, skip default tenant seeding")
 		return nil
 	}
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.dbw.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -139,7 +143,7 @@ func (s *Service) LoginByPhone(ctx context.Context, phone, tenantCode, password,
 		}
 	}
 	/* 短信验证通过后不再强制改密（后续仅凭验证码登录，除非开通了密码验证）。 */
-	if _, err := s.db.Exec(ctx, `UPDATE user_account SET password_change_required=FALSE
+	if _, err := s.dbw.Exec(ctx, `UPDATE user_account SET password_change_required=FALSE
 		WHERE tenant_id=$1 AND id=$2`, account.tenantID, account.userID); err != nil {
 		return fail("INTERNAL_ERROR", "更新账号状态失败", err)
 	}
@@ -465,7 +469,7 @@ func (s *Service) SwitchTenant(ctx context.Context, p Principal, tenantCode, nod
 	if err != nil {
 		return fail("NO_TENANT_ACCESS", "该手机号在目标制衣厂没有绑定账号", err)
 	}
-	if _, err := s.db.Exec(ctx, `UPDATE user_account SET password_change_required=FALSE
+	if _, err := s.dbw.Exec(ctx, `UPDATE user_account SET password_change_required=FALSE
 		WHERE tenant_id=$1 AND id=$2`, account.tenantID, account.userID); err != nil {
 		return fail("INTERNAL_ERROR", "更新账号状态失败", err)
 	}
@@ -497,7 +501,7 @@ func (s *Service) issueTokens(ctx context.Context, tenantID, userID, employeeID,
 	refreshToken := platform.Token(48)
 	expiresAt := time.Now().Add(s.accessTokenTTL)
 	offlineExpiresAt := time.Now().Add(s.offlineSessionTTL)
-	_, err := s.db.Exec(ctx, `INSERT INTO auth_session(tenant_id,id,user_id,node_id,refresh_token_hash,expires_at,offline_expires_at,created_at,login_phone)
+	_, err := s.dbw.Exec(ctx, `INSERT INTO auth_session(tenant_id,id,user_id,node_id,refresh_token_hash,expires_at,offline_expires_at,created_at,login_phone)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''))`, tenantID, sessionID, userID, nodeID, platform.Hash([]byte(refreshToken)),
 		expiresAt.UnixMicro(), offlineExpiresAt.UnixMicro(), platform.Now(), strings.TrimSpace(loginPhone))
 	if err != nil {
@@ -512,7 +516,7 @@ func (s *Service) issueTokens(ctx context.Context, tenantID, userID, employeeID,
 		return nil, err
 	}
 	principal.ClientType = clientType
-	_, _ = s.db.Exec(ctx, "UPDATE user_account SET last_login_at=$1 WHERE tenant_id=$2 AND id=$3", platform.Now(), tenantID, userID)
+	_, _ = s.dbw.Exec(ctx, "UPDATE user_account SET last_login_at=$1 WHERE tenant_id=$2 AND id=$3", platform.Now(), tenantID, userID)
 	permissions := make([]string, 0, len(principal.Permissions))
 	for permission := range principal.Permissions {
 		permissions = append(permissions, permission)
@@ -681,7 +685,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, nodeID, clientType 
 		attempt.IdentifierMasked = maskIdentifier(strings.TrimSpace(loginPhone))
 		attempt.IdentifierHash = platform.Hash([]byte(strings.TrimSpace(loginPhone)))
 	}
-	if _, err = s.db.Exec(ctx, "UPDATE auth_session SET revoked_at=$1,reason='rotated' WHERE tenant_id=$2 AND id=$3", platform.Now(), tenantID, sessionID); err != nil {
+	if _, err = s.dbw.Exec(ctx, "UPDATE auth_session SET revoked_at=$1,reason='rotated' WHERE tenant_id=$2 AND id=$3", platform.Now(), tenantID, sessionID); err != nil {
 		attempt.Result, attempt.FailureCode, attempt.FailureReason = "failure", "INTERNAL_ERROR", "轮换会话失败"
 		s.writeLoginLog(ctx, attempt)
 		return nil, err
@@ -706,7 +710,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, nodeID, clientType 
  * 体验令牌是无状态 JWT，只清浏览器本地副本时旧令牌仍能换取新会话，
  * 用户退出后直接用地址（/trial/home）又能以原身份进工作台。 */
 func (s *Service) Logout(ctx context.Context, p Principal) error {
-	if _, err := s.db.Exec(ctx, "UPDATE auth_session SET revoked_at=$1,reason='logout' WHERE tenant_id=$2 AND id=$3", platform.Now(), p.TenantID, p.SessionID); err != nil {
+	if _, err := s.dbw.Exec(ctx, "UPDATE auth_session SET revoked_at=$1,reason='logout' WHERE tenant_id=$2 AND id=$3", platform.Now(), p.TenantID, p.SessionID); err != nil {
 		return err
 	}
 	if phone := s.sessionLoginPhone(ctx, p); phone != "" {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { api, command, statusText } from '../api'
+import { sha256Hex } from '../utils/crypto'
 import { usePermissions } from '../permissions'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageState from '../components/PageState.vue'
@@ -14,7 +15,6 @@ const canProjectRead = computed(() => has('project:read'))
 const canWorkOrderRead = computed(() => has('work_order:read'))
 const canCuttingRead = computed(() => has('cutting:read'))
 const canProjectWrite = computed(() => has('project:write'))
-const canWorkOrderWrite = computed(() => has('work_order:write'))
 const canCuttingWrite = computed(() => has('cutting:write'))
 const canReview = computed(() => has('work_order:review'))
 
@@ -63,15 +63,23 @@ async function openAdjust(item: any) {
   await loadAdjustImages()
 }
 async function uploadAdjustImage(event: Event) {
-  const productId = resolveAdjustProductId()
+  let productId = resolveAdjustProductId()
   const file = (event.target as HTMLInputElement).files?.[0]
-  if (!file || !productId) { if (!productId) error.value = '该项目未关联产品，无法上传图片'; return }
+  if (!file) return
+  if (!productId) {
+    const name = (projectAdjust.value?.product_name || '').trim()
+    if (!name) { error.value = '该项目未关联产品，无法上传图片'; return }
+    try {
+      const res = await api<{ id: string }>('/projects/resolve-product', { method: 'POST', body: JSON.stringify({ name }) })
+      productId = res.id
+      if (projectAdjust.value) projectAdjust.value.product_id = res.id
+    } catch (e) { error.value = (e as Error).message; return }
+  }
   if (file.size > 20 * 1024 * 1024) { error.value = '图片不能超过20MB'; return }
   adjustUploading.value = true; error.value = ''
   try {
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const hashBuffer = await crypto.subtle.digest('SHA-256', bytes)
-    const sha256 = Array.from(new Uint8Array(hashBuffer), b => b.toString(16).padStart(2, '0')).join('')
+    const sha256 = await sha256Hex(bytes)
     const init = await api<{ attachment_id: string; chunk_size: number }>('/attachments/init', { method: 'POST', body: JSON.stringify({ sha256, size_bytes: file.size, mime_type: file.type || 'image/jpeg', owner_type: 'product' }) })
     const chunkSize = init.chunk_size || 4 * 1024 * 1024
     let index = 0
@@ -112,15 +120,25 @@ async function loadCreateImages() {
   try { const res = await api<{ items: any[] }>(`/products/${productId}/images`); createImages.value = res.items } catch { createImages.value = [] }
 }
 async function uploadCreateImage(event: Event) {
-  const productId = resolveCreateProductId()
+  let productId = resolveCreateProductId()
   const file = (event.target as HTMLInputElement).files?.[0]
-  if (!file || !productId) { if (!productId) error.value = '请先在产品字典中选择已有产品，才能上传图片'; return }
+  if (!file) return
+  if (!productId) {
+    const name = (projectForm.product_id || '').trim()
+    if (!name) { error.value = '请先填写产品名称，才能上传图片'; return }
+    try {
+      const res = await api<{ id: string; created?: boolean }>('/projects/resolve-product', { method: 'POST', body: JSON.stringify({ name }) })
+      productId = res.id
+      if (!products.value.some(p => p.id === res.id)) products.value.push({ id: res.id, name, product_code: '' })
+      projectForm.product_id = res.id
+      await loadCreateImages()
+    } catch (e) { error.value = (e as Error).message; return }
+  }
   if (file.size > 20 * 1024 * 1024) { error.value = '图片不能超过20MB'; return }
   createUploading.value = true; error.value = ''
   try {
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const hashBuffer = await crypto.subtle.digest('SHA-256', bytes)
-    const sha256 = Array.from(new Uint8Array(hashBuffer), b => b.toString(16).padStart(2, '0')).join('')
+    const sha256 = await sha256Hex(bytes)
     const init = await api<{ attachment_id: string; chunk_size: number }>('/attachments/init', { method: 'POST', body: JSON.stringify({ sha256, size_bytes: file.size, mime_type: file.type || 'image/jpeg', owner_type: 'product' }) })
     const chunkSize = init.chunk_size || 4 * 1024 * 1024
     let index = 0
@@ -149,7 +167,6 @@ function openCreateViewer(image: any) {
 }
 async function saveAdjust() {
   if (!projectAdjust.value) return
-  if (!adjustForm.reason.trim()) { error.value = '变更原因必填'; return }
   if (!adjustForm.customer_name.trim() || !adjustForm.product_name.trim()) { error.value = '客户和产品名称必填'; return }
   saving.value = true; error.value = ''
   try {
@@ -241,11 +258,10 @@ async function reviewOrder(item: any) {
 function onProjectProductChange() {
   const product = products.value.find(item => item.id === projectForm.product_id)
   if (!product) { createImages.value = []; return }
-  if (!projectForm.style_no) projectForm.style_no = product.product_code || ''
-  if (!projectForm.style_name) projectForm.style_name = product.name || ''
   void loadCreateImages()
 }
 async function createProject() {
+  if (!projectForm.style_no.trim()) { error.value = '请填写客户款号（款号不等同于产品编号）'; return }
   saving.value = true; error.value = ''
   try {
     // 客户/产品按自由文本落库：下拉选中时取显示名称，手填时原样使用，均不写字典 ID 引用
@@ -298,7 +314,7 @@ async function release(item: any) {
 }
 </script>
 <template>
-  <div class="page-header"><div><h1>产品订单管理</h1><p>产品订单、裁床确认、工单下发与工序快照一体化管理</p></div><div class="header-actions"><button v-if="canProjectWrite" class="button secondary" @click="open('project')">+ 项目</button><button v-if="canWorkOrderWrite" class="button secondary" @click="open('order')">+ 工单</button><button v-if="canCuttingWrite" class="button" @click="open('cutting')">+ 裁床</button></div></div>
+  <div class="page-header"><div><h1>产品订单管理</h1><p>产品订单、裁床确认、工单下发与工序快照一体化管理</p></div><div class="header-actions"><button v-if="canProjectWrite" class="button secondary" @click="open('project')">+ 产品订单</button></div></div>
   <div v-if="error" class="notice error">{{ error }}</div><div v-if="notice" class="notice success">{{ notice }}</div>
   <section class="panel"><div class="toolbar"><input v-model="projectKeyword" class="search-input" placeholder="搜索订单号或产品" @keyup.enter="applyProjectSearch"><button class="button secondary" @click="applyProjectSearch">检索</button><span class="spacer"></span><button class="button secondary" @click="load">刷新</button></div><PageState :loading="loading" />
     <div v-if="!loading">
@@ -323,8 +339,8 @@ async function release(item: any) {
           <div class="field full"><label>订单号</label><input v-model.trim="projectForm.project_code" placeholder="留空自动生成"></div>
           <div class="field full"><label class="required">客户</label><FilterSelect v-model="projectForm.customer_id" :options="customerOptions" allow-create wide placeholder="输入客户名称（可参照客户列表）"/></div>
           <div class="field full"><label class="required">产品</label><FilterSelect v-model="projectForm.product_id" :options="productOptions" allow-create wide placeholder="输入产品名称（可参照产品字典）" @change="onProjectProductChange"/></div>
-          <div class="field"><label>款号</label><input v-model.trim="projectForm.style_no" placeholder="选产品自动带出，可修改"></div>
-          <div class="field"><label>款式</label><input v-model.trim="projectForm.style_name" placeholder="选产品自动带出，可修改"></div>
+          <div class="field"><label>款号</label><input v-model.trim="projectForm.style_no" placeholder="客户款号，请勿填产品编号"></div>
+          <div class="field"><label>款式</label><input v-model.trim="projectForm.style_name" placeholder="客户款式名称"></div>
           <div class="field"><label class="required">订单数</label><input v-model.number="projectForm.order_qty" type="number" min="1"></div>
           <div class="field"><label>要求货期</label><DatePicker v-model="projectForm.required_delivery_date"/></div>
           <div class="field"><label>客户单价</label><input v-model="projectForm.customer_unit_price"></div>
@@ -359,13 +375,13 @@ async function release(item: any) {
           <div class="field full"><label>订单号</label><input :value="projectAdjust.project_code" readonly disabled></div>
           <div class="field full"><label class="required">客户</label><FilterSelect v-model="adjustForm.customer_name" :options="customerNameOptions" allow-create wide placeholder="输入客户名称（可参照客户列表）"/></div>
           <div class="field full"><label class="required">产品</label><FilterSelect v-model="adjustForm.product_name" :options="productNameOptions" allow-create wide placeholder="输入产品名称（可参照产品字典）"/></div>
-          <div class="field"><label>款号</label><input v-model.trim="adjustForm.style_no" placeholder="选产品自动带出，可修改"></div>
-          <div class="field"><label>款式</label><input v-model.trim="adjustForm.style_name" placeholder="选产品自动带出，可修改"></div>
+          <div class="field"><label>款号</label><input v-model.trim="adjustForm.style_no" placeholder="客户款号，请勿填产品编号"></div>
+          <div class="field"><label>款式</label><input v-model.trim="adjustForm.style_name" placeholder="客户款式名称"></div>
           <div class="field"><label class="required">订单数</label><input v-model.number="adjustForm.order_qty" type="number" min="1"></div>
           <div class="field"><label>要求货期</label><DatePicker v-model="adjustForm.required_delivery_date"/></div>
           <div class="field"><label>客户单价</label><input v-model="adjustForm.customer_unit_price"></div>
           <div class="field"><label>外发单价</label><input v-model="adjustForm.external_unit_price"></div>
-          <div class="field full"><label class="required">变更原因</label><input v-model.trim="adjustForm.reason" placeholder="如 客户追加订单"></div>
+          <div class="field full"><label>变更原因</label><input v-model.trim="adjustForm.reason" placeholder="可选，如 客户追加订单"></div>
         </div>
         <div class="notice">订单号不可修改；客户/产品按名称保存；订单数不能小于已出货数或已排产数；修改会写入审计。</div>
       </div>
@@ -385,7 +401,7 @@ async function release(item: any) {
         </div>
       </div>
     </div>
-    <template #footer><button class="button secondary" @click="projectAdjust = null">取消</button><button class="button" :disabled="saving || !adjustForm.reason" @click="saveAdjust">保存修改</button></template>
+    <template #footer><button class="button secondary" @click="projectAdjust = null">取消</button><button class="button" :disabled="saving" @click="saveAdjust">保存修改</button></template>
   </ModalDialog>
   <ImageViewer v-if="adjustViewer" :attachment-id="adjustViewer.attachment_id" :title="adjustViewer.title" @close="adjustViewer = null" />
 </template>

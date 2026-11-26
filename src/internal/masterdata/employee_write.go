@@ -47,7 +47,7 @@ func createEmployeeSecure(api *httpapi.API, w http.ResponseWriter, r *http.Reque
 			}
 			phoneHash = h
 			var dup bool
-			if err := api.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND phone_hash=$2)`, p.TenantID, phoneHash).Scan(&dup); err != nil {
+			if err := api.DBW.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND phone_hash=$2)`, p.TenantID, phoneHash).Scan(&dup); err != nil {
 				return writeFailure(err, "plain")
 			}
 			if dup {
@@ -84,7 +84,7 @@ func createEmployeeSecure(api *httpapi.API, w http.ResponseWriter, r *http.Reque
 
 	/* 未配置双写（单库旧部署）：保持旧的单库直写行为 */
 	if api.Writer == nil || api.Store == nil || api.Store.Plain == nil || api.Store.Secure == nil {
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return writeFailure(err, "plain")
 		}
@@ -136,41 +136,21 @@ func createEmployeeSecure(api *httpapi.API, w http.ResponseWriter, r *http.Reque
 	defer dwtx.Rollback(r.Context())
 	dwtx.MarkAggregate("employee", id)
 
-	/* 幂等占位只写审计侧：command_request 不参与双库复制 */
-	idemTx := dwtx.Secure()
-	if idemTx == nil {
-		idemTx = dwtx.Plain()
-	}
+	/* 幂等占位经双写适配器落两库，避免单库漂移 */
+	idemTx := dualwrite.NewPgxTx(dwtx)
 	if replay, replayed, err := beginIdempotent(r.Context(), idemTx, p.TenantID, idemKey, "employee.create", id, requestHash); err != nil {
 		return err
 	} else if replayed {
 		return httpapi.JSON(w, http.StatusOK, replay)
 	}
 
-	if api.Store.WriteMode() != "secure_only" {
-		if _, err := dwtx.Plain().Exec(r.Context(), insertSQL, valuesPlain...); err != nil {
-			return writeFailure(err, "plain")
-		}
+	if _, err := dualwrite.ExecBothPairResult(r.Context(), dwtx, insertSQL, insertSQL, valuesPlain, valuesSecure); err != nil {
+		return writeFailure(err, "dualwrite")
 	}
-	if api.Store.WriteMode() != "plain_only" {
-		if _, err := dwtx.Secure().Exec(r.Context(), insertSQL, valuesSecure...); err != nil {
-			return writeFailure(err, "secure")
-		}
+	if err := syncEmployeeSkills(r.Context(), dualwrite.NewPgxTx(dwtx), p.TenantID, id, input["skill_process_ids"]); err != nil {
+		return writeFailure(err, "dualwrite")
 	}
-	if dwtx.Plain() != nil {
-		if err := syncEmployeeSkills(r.Context(), dwtx.Plain(), p.TenantID, id, input["skill_process_ids"]); err != nil {
-			return writeFailure(err, "plain")
-		}
-	}
-	if dwtx.Secure() != nil {
-		if err := syncEmployeeSkills(r.Context(), dwtx.Secure(), p.TenantID, id, input["skill_process_ids"]); err != nil {
-			return writeFailure(err, "secure")
-		}
-	}
-	auditTx := dwtx.Secure()
-	if auditTx == nil {
-		auditTx = dwtx.Plain()
-	}
+	auditTx := dualwrite.NewPgxTx(dwtx)
 	if err := httpapi.Audit(r.Context(), auditTx, p, api.Config.NodeID, "create", "employee", id, nil, input, ""); err != nil {
 		return err
 	}

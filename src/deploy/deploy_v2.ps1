@@ -1,14 +1,15 @@
 # =====================================================================
-# clothp2 部署脚本（Docker Caddy 挂载修正版）
+# clothp2 deploy script (Docker Caddy mount fix)
 #
-# 关键：Caddy 容器把宿主 /app/clothP-2/dist  bind mount 到 /srv/clothpm。
-# 不能用 mv 整体替换 dist 目录（inode 变了，容器仍挂载旧目录，用户看到旧页面）。
-# 必须原地清空 dist 内容再拷入新文件，保持 inode，最后重启 caddy2 刷新缓存。
+# Key: the Caddy container bind-mounts host /app/clothP-2/dist to /srv/clothpm.
+# Do not replace the whole dist directory with mv (inode change makes the
+# container keep serving the old content). Clear and refill dist in place,
+# then restart caddy2 to refresh the cache.
 #
-# 用法（PowerShell，在 src 目录执行）：
-#   .\deploy\deploy_v2.ps1                       # 构建前后端并部署
-#   .\deploy\deploy_v2.ps1 -WebOnly              # 只部署前端
-#   .\deploy\deploy_v2.ps1 -BackendOnly          # 只部署后端
+# Usage (PowerShell from the src directory):
+#   .\deploy\deploy_v2.ps1                       # build and deploy frontend + backend
+#   .\deploy\deploy_v2.ps1 -WebOnly              # deploy frontend only
+#   .\deploy\deploy_v2.ps1 -BackendOnly          # deploy backend only
 # =====================================================================
 param(
   [string]$ServerHost = '106.52.168.135',
@@ -21,7 +22,7 @@ param(
   [switch]$BackendOnly
 )
 $ErrorActionPreference = 'Stop'
-# 远端 bash 需要无 BOM 的 UTF-8 且仅 LF 换行，否则首行 set -e 会被当作 \357\273\277set
+# Remote bash needs UTF-8 without BOM and LF only, otherwise set -e is seen as \357\273\277set
 $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $Root     = $PSScriptRoot | Split-Path
 $BuildDir = Join-Path $Root 'deploy\build'
@@ -29,34 +30,38 @@ $Stamp    = Get-Date -Format 'yyyyMMddHHmmss'
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 
+Step 'Dual-write check'
+& (Join-Path $PSScriptRoot 'check_dualwrite.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'Dual-write check failed' }
+
 $doWeb = -not $BackendOnly
 $doBackend = -not $WebOnly
 
 if ($doWeb) {
-  Step '构建前端'
+  Step 'Build frontend'
   Push-Location (Join-Path $Root 'web'); npm run build; Pop-Location
-  if ($LASTEXITCODE -ne 0) { throw '前端构建失败' }
+  if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed' }
   Push-Location $Root
   tar -czf 'deploy/build/web.tgz' -C 'web/dist' .
   Pop-Location
-  if ($LASTEXITCODE -ne 0) { throw '前端打包失败' }
+  if ($LASTEXITCODE -ne 0) { throw 'Frontend package failed' }
 }
 if ($doBackend) {
-  Step '交叉编译后端'
+  Step 'Cross-build backend'
   $env:GOOS='linux'; $env:GOARCH='amd64'
   go build -trimpath -ldflags '-s -w' -o (Join-Path $BuildDir 'clothp-linux-amd64') ./cmd/server
   $code=$LASTEXITCODE; Remove-Item Env:GOOS,Env:GOARCH -ErrorAction SilentlyContinue
-  if ($code -ne 0) { throw '后端构建失败' }
+  if ($code -ne 0) { throw 'Backend build failed' }
 }
 
-Step '上传'
+Step 'Upload'
 $SshArgs=@('-p',"$SshPort")
 $ScpArgs=@('-P',"$SshPort")
 ssh @SshArgs "$ServerUser@$ServerHost" 'mkdir -p /tmp/clothp2-deploy'
-if ($LASTEXITCODE -ne 0) { throw 'SSH 连接失败' }
+if ($LASTEXITCODE -ne 0) { throw 'SSH connection failed' }
 if ($doWeb) { scp @ScpArgs (Join-Path $BuildDir 'web.tgz') "${ServerUser}@${ServerHost}:/tmp/clothp2-deploy/web.tgz" }
 if ($doBackend) { scp @ScpArgs (Join-Path $BuildDir 'clothp-linux-amd64') "${ServerUser}@${ServerHost}:/tmp/clothp2-deploy/clothp-linux-amd64" }
-if ($LASTEXITCODE -ne 0) { throw 'SCP 上传失败' }
+if ($LASTEXITCODE -ne 0) { throw 'SCP upload failed' }
 
 $doWebInt = if ($doWeb) { '1' } else { '0' }
 $doBackendInt = if ($doBackend) { '1' } else { '0' }
@@ -65,7 +70,7 @@ set -e
 APP=__APP__; SVC=__SVC__; PORT=__PORT__; TS=__TS__; DO_WEB=__DOWEB__; DO_BACKEND=__DOBACKEND__
 cd "$APP"
 if [ "$DO_WEB" = "1" ]; then
-  # 原地覆盖 dist（保持 inode），Docker bind mount 才可见
+  # Overwrite dist in place to preserve the inode visible to Docker bind mount
   rm -rf /tmp/web.incoming; mkdir -p /tmp/web.incoming
   tar xzf /tmp/clothp2-deploy/web.tgz -C /tmp/web.incoming
   cp -a "$APP/dist" "$APP/dist.content-bak-$TS"
@@ -91,6 +96,6 @@ $Remote = $Remote.Replace('__APP__',$AppDir).Replace('__SVC__',$Service).Replace
 $Remote = $Remote.Replace("`r", '')
 $RemoteB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Remote))
 ssh @SshArgs "$ServerUser@$ServerHost" "echo $RemoteB64 | base64 -d | bash -s"
-if ($LASTEXITCODE -ne 0) { throw '远端部署失败' }
+if ($LASTEXITCODE -ne 0) { throw 'Remote deploy failed' }
 ssh @SshArgs "$ServerUser@$ServerHost" 'rm -rf /tmp/clothp2-deploy'
-Write-Host "`n==> 完成" -ForegroundColor Green
+Write-Host "`n==> Done" -ForegroundColor Green

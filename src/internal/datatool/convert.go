@@ -47,7 +47,7 @@ type Result struct {
 }
 
 /* Convert 执行全量转换。dry_run 时只统计行数不落库。 */
-func Convert(ctx context.Context, store *datastore.Store, crypto *seccrypto.Service, direction string, dryRun bool, requestedBy, reason string) (*Result, error) {
+func Convert(ctx context.Context, store *datastore.Store, crypto *seccrypto.Service, direction string, dryRun bool, tableFilter, requestedBy, reason string) (*Result, error) {
 	if store.Secure == nil {
 		return nil, fmt.Errorf("secure database not configured")
 	}
@@ -62,6 +62,22 @@ func Convert(ctx context.Context, store *datastore.Store, crypto *seccrypto.Serv
 	tables, err := listUserTables(ctx, src)
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(tableFilter) != "" {
+		allow := map[string]bool{}
+		for _, name := range strings.Split(tableFilter, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				allow[name] = true
+			}
+		}
+		filtered := make([]string, 0, len(tables))
+		for _, name := range tables {
+			if allow[name] {
+				filtered = append(filtered, name)
+			}
+		}
+		tables = filtered
+		log.Printf("datatool: table filter applied: %d table(s)", len(tables))
 	}
 	result := &Result{JobID: platform.ID(), Direction: direction, DryRun: dryRun, Tables: map[string]int{}}
 
@@ -441,6 +457,10 @@ func transformRow(ctx context.Context, rowCrypto *dualwrite.RowCrypto, direction
 	}
 	if hasSpec && hashValue != "" {
 		out[spec.HashColumn] = hashValue
+	}
+	/* 密文库历史行可能存在 JSONB NOT NULL 列的 NULL，补明明文库时按默认值写入。 */
+	if direction == SecureToPlain && table == "work_report" && out["defect_items"] == nil {
+		out["defect_items"] = []byte("[]")
 	}
 	return out, nil
 }

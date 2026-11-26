@@ -42,7 +42,7 @@ func createReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 	}
 	worker := p.EmployeeID
 	requestHash := platform.JSONHash(in)
-	tx, err := api.DB.Begin(r.Context())
+	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}
@@ -68,9 +68,9 @@ func createReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 	}
 
 	var workOrderID, taskStatus, workOrderStatus, reportMode, projectID, productCode, unitPrice, reportRatio string
-	var planned, reported, pending, approved, standardSeconds int64
+	var planned, reported, pending, approved, standardSeconds, taskSnapshotVersion int64
 	var processSnapshotID *string
-	err = tx.QueryRow(r.Context(), `SELECT t.work_order_id,t.planned_qty,t.reported_qty,t.pending_qty,t.approved_good_qty,t.status,w.status,w.report_mode,w.project_id,pr.product_code,t.unit_price::text,t.report_ratio::text,t.standard_work_seconds,s.id FROM production_task t JOIN work_order w ON w.tenant_id=t.tenant_id AND w.id=t.work_order_id JOIN product pr ON pr.tenant_id=w.tenant_id AND pr.id=w.product_id LEFT JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id WHERE t.tenant_id=$1 AND t.id=$2 FOR UPDATE OF t`, p.TenantID, in.TaskID).Scan(&workOrderID, &planned, &reported, &pending, &approved, &taskStatus, &workOrderStatus, &reportMode, &projectID, &productCode, &unitPrice, &reportRatio, &standardSeconds, &processSnapshotID)
+	err = tx.QueryRow(r.Context(), `SELECT t.work_order_id,t.planned_qty,t.reported_qty,t.pending_qty,t.approved_good_qty,t.status,w.status,w.report_mode,w.project_id,pr.product_code,t.unit_price::text,t.report_ratio::text,t.standard_work_seconds,t.snapshot_version,s.id FROM production_task t JOIN work_order w ON w.tenant_id=t.tenant_id AND w.id=t.work_order_id JOIN product pr ON pr.tenant_id=w.tenant_id AND pr.id=w.product_id LEFT JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id AND s.snapshot_version=t.snapshot_version WHERE t.tenant_id=$1 AND t.id=$2 FOR UPDATE OF t`, p.TenantID, in.TaskID).Scan(&workOrderID, &planned, &reported, &pending, &approved, &taskStatus, &workOrderStatus, &reportMode, &projectID, &productCode, &unitPrice, &reportRatio, &standardSeconds, &taskSnapshotVersion, &processSnapshotID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return httpapi.Error(404, "NOT_FOUND", "任务不存在")
 	}
@@ -92,8 +92,9 @@ func createReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 
 	var bundleNo, color, size, bundleWorkOrder string
 	var bundleQty int64
+	var bundleSnapshotVersion int64
 	if in.BundleID != "" {
-		err = tx.QueryRow(r.Context(), "SELECT bundle_no,color,size,current_qty,work_order_id FROM bundle WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, in.BundleID).Scan(&bundleNo, &color, &size, &bundleQty, &bundleWorkOrder)
+		err = tx.QueryRow(r.Context(), "SELECT bundle_no,color,size,current_qty,work_order_id,COALESCE(process_snapshot_version,1) FROM bundle WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, in.BundleID).Scan(&bundleNo, &color, &size, &bundleQty, &bundleWorkOrder, &bundleSnapshotVersion)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpapi.Error(404, "NOT_FOUND", "扎不存在")
 		}
@@ -102,6 +103,9 @@ func createReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 		}
 		if bundleWorkOrder != workOrderID {
 			return httpapi.Error(400, "BUNDLE_NOT_IN_TASK", "扎不属于该任务所在工单")
+		}
+		if bundleSnapshotVersion != taskSnapshotVersion {
+			return httpapi.Error(409, "PROCESS_SNAPSHOT_VERSION_MISMATCH", "该扎使用的工序版本与任务不一致，请刷新后重新报工")
 		}
 	}
 
@@ -281,7 +285,7 @@ func createReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 			notifySteps = []reportNextStep{{Name: "审核报工", MenuPath: "/reports/D06", PermissionCode: "review:approve"}}
 		}
 		var processName, employeeName string
-		_ = tx.QueryRow(r.Context(), `SELECT s.process_name FROM production_task t JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id WHERE t.tenant_id=$1 AND t.id=$2`, p.TenantID, in.TaskID).Scan(&processName)
+		_ = tx.QueryRow(r.Context(), `SELECT s.process_name FROM production_task t JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id AND s.snapshot_version=t.snapshot_version WHERE t.tenant_id=$1 AND t.id=$2`, p.TenantID, in.TaskID).Scan(&processName)
 		_ = tx.QueryRow(r.Context(), "SELECT name FROM employee WHERE tenant_id=$1 AND id=$2", p.TenantID, worker).Scan(&employeeName)
 		body := "员工 " + employeeName + " 提交报工：" + processName
 		if bundleNo != "" {

@@ -35,7 +35,7 @@ const orderPageSize = ref(10)
 const filteredOrders = computed(() => {
   const kw = woFilter.value.trim().toLowerCase()
   if (!kw) return workOrders.value
-  return workOrders.value.filter(o => [o.work_order_code, o.project_code, o.product_name].some(v => String(v || '').toLowerCase().includes(kw)))
+  return workOrders.value.filter(o => [o.work_order_code, o.project_code, o.product_name, o.style_no].some(v => String(v || '').toLowerCase().includes(kw)))
 })
 const pagedOrders = computed(() => {
   const start = (orderPage.value - 1) * orderPageSize.value
@@ -286,10 +286,10 @@ onMounted(load)
   <div v-if="error && !woModal" class="notice error">{{ error }}</div><div v-if="notice" class="notice success">{{ notice }}</div>
 
   <section class="panel">
-    <div class="toolbar"><input v-model="woKeyword" class="search-input" placeholder="搜索工单编号、订单号或产品" @keyup.enter="applySearch"><button class="button secondary" @click="applySearch">检索</button></div>
+    <div class="toolbar"><input v-model="woKeyword" class="search-input" placeholder="搜索工单编号、订单号、产品或款号" @keyup.enter="applySearch"><button class="button secondary" @click="applySearch">检索</button></div>
     <PageState :loading="loading" />
     <div v-if="!loading" class="tasks-table-block">
-      <div class="table-wrap orders-table-wrap"><table><thead><tr><th>工单编号</th><th>订单号</th><th>产品</th><th>计划数</th><th>完成入库</th><th>状态</th><th>生产线</th><th>裁床单</th><th>操作</th></tr></thead><tbody><tr v-for="item in pagedOrders" :key="item.id"><td><strong>{{ item.work_order_code }}</strong></td><td>{{ item.project_code || '—' }}</td><td>{{ item.product_name }}</td><td>{{ item.planned_product_qty }}</td><td>{{ item.approved_good_qty }}</td><td><span class="status" :class="item.status">{{ workOrderStatusText[item.status] || item.status }}</span></td><td>{{ item.line_name || '—' }}</td><td>{{ item.sheet_count || 0 }}</td><td><button v-if="canWorkOrderRelease && item.status === 'pending_release'" class="button link" @click="releaseOrder(item)">下发</button><button v-if="canWorkOrderWrite" class="button link" @click="openEditOrder(item)">编辑</button><button v-if="canWorkOrderWrite" class="button link text-danger" @click="removeOrder(item)">删除</button><button v-if="canWorkOrderRead" class="button link" @click="openDetail(item)">明细</button></td></tr></tbody></table><PageState :empty="!filteredOrders.length" /></div>
+      <div class="table-wrap orders-table-wrap"><table><thead><tr><th>工单编号</th><th>订单号</th><th>产品</th><th>款号</th><th>计划数</th><th>完成入库</th><th>状态</th><th>生产线</th><th>裁床单</th><th>操作</th></tr></thead><tbody><tr v-for="item in pagedOrders" :key="item.id"><td><strong>{{ item.work_order_code }}</strong></td><td>{{ item.project_code || '—' }}</td><td>{{ item.product_name }}</td><td>{{ item.style_no || '—' }}</td><td>{{ item.planned_product_qty }}</td><td>{{ item.approved_good_qty }}</td><td><span class="status" :class="item.status">{{ workOrderStatusText[item.status] || item.status }}</span></td><td>{{ item.line_name || '—' }}</td><td>{{ item.sheet_count || 0 }}</td><td><button v-if="canWorkOrderRelease && item.status === 'pending_release'" class="button link" @click="releaseOrder(item)">下发</button><button v-if="canWorkOrderWrite" class="button link" @click="openEditOrder(item)">编辑</button><button v-if="canWorkOrderWrite" class="button link text-danger" @click="removeOrder(item)">删除</button><button v-if="canWorkOrderRead" class="button link" @click="openDetail(item)">明细</button></td></tr></tbody></table><PageState :empty="!filteredOrders.length" /></div>
       <div v-if="filteredOrders.length" class="table-pager">
         <span class="pager-info">共 {{ filteredOrders.length }} 条 · 第 {{ orderPage }} / {{ orderPageCount }} 页</span>
         <select v-model.number="orderPageSize" class="pager-size" @change="onOrderPageSizeChange"><option :value="5">5 条/页</option><option :value="10">10 条/页</option><option :value="20">20 条/页</option><option :value="50">50 条/页</option></select>

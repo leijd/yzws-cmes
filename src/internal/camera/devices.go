@@ -15,7 +15,7 @@ import (
  * stream_ref 永不回显（含接入凭据引用，设计 7.5）。 */
 func registerDevices(api *httpapi.API) {
 	api.Handle("GET /api/v1/cameras", "video:view", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT c.id,c.code,c.name,c.protocol,COALESCE(c.channel_no,''),
+		rows, err := api.DBW.Query(r.Context(), `SELECT c.id,c.code,c.name,c.protocol,COALESCE(c.channel_no,''),
 			COALESCE(c.bind_org_id,''),COALESCE(o.name,''),COALESCE(c.location_desc,''),c.no_recording_zone,
 			c.retention_days,c.status,COALESCE(c.last_heartbeat_at,0),COALESCE(c.remark,''),c.version,
 			(SELECT COUNT(*) FROM evidence_clip e WHERE e.tenant_id=c.tenant_id AND e.camera_id=c.id)
@@ -45,16 +45,16 @@ func registerDevices(api *httpapi.API) {
 
 	api.Handle("POST /api/v1/cameras", "video:manage", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var in struct {
-			Code           string `json:"code"`
-			Name           string `json:"name"`
-			Protocol       string `json:"protocol"`
-			ChannelNo      string `json:"channel_no"`
-			StreamRef      string `json:"stream_ref"`
-			BindOrgID      string `json:"bind_org_id"`
-			LocationDesc   string `json:"location_desc"`
-			NoRecordingZone bool  `json:"no_recording_zone"`
-			RetentionDays  int    `json:"retention_days"`
-			Remark         string `json:"remark"`
+			Code            string `json:"code"`
+			Name            string `json:"name"`
+			Protocol        string `json:"protocol"`
+			ChannelNo       string `json:"channel_no"`
+			StreamRef       string `json:"stream_ref"`
+			BindOrgID       string `json:"bind_org_id"`
+			LocationDesc    string `json:"location_desc"`
+			NoRecordingZone bool   `json:"no_recording_zone"`
+			RetentionDays   int    `json:"retention_days"`
+			Remark          string `json:"remark"`
 		}
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
@@ -69,7 +69,7 @@ func registerDevices(api *httpapi.API) {
 			in.RetentionDays = 30
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}
@@ -122,7 +122,7 @@ func registerDevices(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "VERSION_REQUIRED", "缺少版本号")
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}
@@ -160,7 +160,7 @@ func registerDevices(api *httpapi.API) {
 
 	api.Handle("POST /api/v1/cameras/{id}/disable", "video:manage", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}
@@ -188,7 +188,7 @@ func registerDevices(api *httpapi.API) {
 	api.Handle("GET /api/v1/cameras/{id}/live-ticket", "video:view", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var status, streamRef string
 		var noRecZone bool
-		err := api.DB.QueryRow(r.Context(), `SELECT status,COALESCE(stream_ref,''),no_recording_zone FROM camera_device
+		err := api.DBW.QueryRow(r.Context(), `SELECT status,COALESCE(stream_ref,''),no_recording_zone FROM camera_device
 			WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&status, &streamRef, &noRecZone)
 		if err == pgx.ErrNoRows {
 			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "设备不存在")
@@ -209,7 +209,7 @@ func registerDevices(api *httpapi.API) {
 	/* 录像时间轴：返回时段内证据标记（业务事件联动标记见 4.26.2 F3，网关接入后由网关提供录像分段） */
 	api.Handle("GET /api/v1/cameras/timeline", "video:view", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		cameraID := r.URL.Query().Get("camera_id")
-		rows, err := api.DB.Query(r.Context(), `SELECT id,seal_no,biz_type,biz_id,start_at,end_at,status
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,seal_no,biz_type,biz_id,start_at,end_at,status
 			FROM evidence_clip WHERE tenant_id=$1 AND camera_id=$2 ORDER BY start_at DESC LIMIT 100`, p.TenantID, cameraID)
 		if err != nil {
 			return err

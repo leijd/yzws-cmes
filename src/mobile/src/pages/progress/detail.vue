@@ -8,7 +8,7 @@
           {{ warningText[detail.warning_level] || detail.warning_level }}
         </text>
       </view>
-      <view v-if="detail.product_name" class="pname">{{ detail.product_name }}（{{ detail.product_code }}）</view>
+      <view v-if="detail.style_no || detail.product_name" class="pname">{{ detail.style_no || detail.product_name }}</view>
       <view v-if="detail.customer_name" class="customer">客户：{{ detail.customer_name }}</view>
       <view class="big-ratio">{{ ratioPercent(detail.progress_ratio) }}</view>
       <view class="progress-bar">
@@ -80,7 +80,7 @@ import { onLoad } from "@dcloudio/uni-app";
 import { request } from "../../utils/request";
 
 interface ProgressDetail {
-  product_code?: string;
+  style_no?: string;
   product_name?: string;
   customer_name?: string;
   order_qty: number;

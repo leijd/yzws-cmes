@@ -105,7 +105,9 @@ func newMockHSMServer(t *testing.T, apiKey string, tenants ...string) *httptest.
 }
 
 /* 内存 KeyStore/Issuer：按 tenant_crypto_key 语义存放发行的密钥记录。 */
-type memKeyStore struct{ recs map[seccrypto.KeyType]*seccrypto.TenantKeyRecord }
+type memKeyStore struct {
+	recs map[seccrypto.KeyType]*seccrypto.TenantKeyRecord
+}
 
 func (m *memKeyStore) LoadTenantKey(ctx context.Context, tenantID string, keyType seccrypto.KeyType, version int64) (*seccrypto.TenantKeyRecord, error) {
 	if rec, ok := m.recs[keyType]; ok {

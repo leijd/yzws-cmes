@@ -2,7 +2,7 @@
   <BrandNavBar title="审核报工" />
   <view class="page">
     <view class="search-bar">
-      <input class="input" v-model.trim="keyword" placeholder="搜索员工 / 工序 / 扎号 / 产品 / 部位 / 报工单号" confirm-type="search" />
+      <input class="input" v-model.trim="keyword" placeholder="搜索员工 / 工序 / 扎号 / 产品 / 报工单号" confirm-type="search" />
     </view>
 
     <view v-if="!loading && !filteredItems.length" class="empty">没有待审批的报工</view>
@@ -24,17 +24,13 @@
         <text class="label">扎号</text>
         <text class="value">{{ item.bundle_no }}</text>
       </view>
-      <view v-if="item.product_code || item.product_name" class="row">
-        <text class="label">产品</text>
-        <text class="value">{{ item.product_code || "—" }} · {{ item.product_name || "—" }}</text>
+      <view v-if="item.style_no || item.product_name" class="row">
+        <text class="label">款号/产品</text>
+        <text class="value">{{ item.style_no || "—" }} · {{ item.product_name || "—" }}</text>
       </view>
       <view v-if="item.spec || item.color || item.size" class="row">
         <text class="label">规格颜色</text>
         <text class="value">{{ [item.spec, item.color, item.size].filter(Boolean).join(" / ") }}</text>
-      </view>
-      <view v-if="item.part_name || item.part_code" class="row">
-        <text class="label">部位</text>
-        <text class="value">{{ item.part_name || item.part_code }}</text>
       </view>
       <view class="row">
         <text class="label">时间</text>
@@ -71,6 +67,7 @@ interface ReportItem {
   bundle_no?: string;
   product_code?: string;
   product_name?: string;
+  style_no?: string;
   spec?: string;
   color?: string;
   size?: string;
@@ -90,7 +87,7 @@ const filteredItems = computed(() => {
   const value = keyword.value.trim().toLowerCase();
   if (!value) return items.value;
   return items.value.filter((item) =>
-    [item.id, item.employee_name, item.process_name, item.cutting_no, item.bundle_no, item.product_code, item.product_name, item.part_name].some((field) =>
+    [item.id, item.employee_name, item.process_name, item.cutting_no, item.bundle_no, item.style_no, item.product_name].some((field) =>
       String(field || "").toLowerCase().includes(value)
     )
   );

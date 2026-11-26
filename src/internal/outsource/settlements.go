@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"clothp/internal/auth"
+	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
 	"clothp/internal/platform"
 	"github.com/jackc/pgx/v5"
@@ -68,7 +69,7 @@ func registerSettlements(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "AMOUNT_INVALID", "数量、单价、扣款不能为负")
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -78,7 +79,7 @@ func registerSettlements(api *httpapi.API) {
 		if in.OutsourcingOrderID != "" {
 			var pid string
 			var oStatus string
-			if err := tx.QueryRow(ctx, `SELECT partner_id,status FROM outsourcing_order WHERE tenant_id=$1 AND id=$2`,
+			if err := qtx(tx).QueryRow(ctx, `SELECT partner_id,status FROM outsourcing_order WHERE tenant_id=$1 AND id=$2`,
 				p.TenantID, in.OutsourcingOrderID).Scan(&pid, &oStatus); err != nil {
 				return httpapi.Error(http.StatusBadRequest, "NOT_FOUND", "委外单不存在")
 			}
@@ -91,13 +92,13 @@ func registerSettlements(api *httpapi.API) {
 		if amount < 0 {
 			amount = 0
 		}
-		sno, err := nextSeqNo(ctx, tx, p.TenantID, "outsourcing_settlement", "settlement_no", "JS")
+		sno, err := nextSeqNo(ctx, qtx(tx), p.TenantID, "outsourcing_settlement", "settlement_no", "JS")
 		if err != nil {
 			return err
 		}
 		id := platform.ID()
 		now := platform.Now()
-		if _, err := tx.Exec(ctx, `INSERT INTO outsourcing_settlement(tenant_id,id,settlement_no,outsourcing_order_id,work_order_id,partner_id,
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO outsourcing_settlement(tenant_id,id,settlement_no,outsourcing_order_id,work_order_id,partner_id,
 			direction,period_start,period_end,qualified_qty,unit_price,amount,deduction_amount,status,remark,
 			created_at,created_by,created_node,updated_at,updated_by,updated_node,version)
 			VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,$7,NULLIF($8,''),NULLIF($9,''),$10,$11,$12,$13,'draft',NULLIF($14,''),
@@ -106,7 +107,7 @@ func registerSettlements(api *httpapi.API) {
 			in.QualifiedQty, in.UnitPrice, amount, in.DeductionAmount, in.Remark, now, p.UserID, api.Config.NodeID); err != nil {
 			return err
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "create_outsource_settlement", "outsourcing_settlement", id, nil,
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "create_outsource_settlement", "outsourcing_settlement", id, nil,
 			map[string]any{"settlement_no": sno, "amount": amount, "direction": in.Direction}, ""); err != nil {
 			return err
 		}
@@ -119,14 +120,14 @@ func registerSettlements(api *httpapi.API) {
 	transition := func(action string) func(http.ResponseWriter, *http.Request, auth.Principal) error {
 		return func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 			ctx := r.Context()
-			tx, err := api.DB.Begin(ctx)
+			tx, err := beginTx(ctx, api, p.TenantID)
 			if err != nil {
 				return err
 			}
 			defer tx.Rollback(ctx)
 			var status, orderID *string
 			var s string
-			err = tx.QueryRow(ctx, `SELECT status,outsourcing_order_id FROM outsourcing_settlement WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+			err = qtx(tx).QueryRow(ctx, `SELECT status,outsourcing_order_id FROM outsourcing_settlement WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
 				p.TenantID, r.PathValue("id")).Scan(&s, &orderID)
 			if err == pgx.ErrNoRows {
 				return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "结算单不存在")
@@ -154,7 +155,7 @@ func registerSettlements(api *httpapi.API) {
 				next = "paid"
 			}
 			now := platform.Now()
-			if _, err := tx.Exec(ctx, `UPDATE outsourcing_settlement SET status=$3,
+			if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE outsourcing_settlement SET status=$3,
 				confirmed_by=CASE WHEN $3='confirmed' THEN $4 ELSE confirmed_by END,
 				confirmed_at=CASE WHEN $3='confirmed' THEN $5 ELSE confirmed_at END,
 				paid_at=CASE WHEN $3='paid' THEN $5 ELSE paid_at END,
@@ -164,13 +165,13 @@ func registerSettlements(api *httpapi.API) {
 			}
 			/* 应付结算完成后，关联委外单转 settled */
 			if next == "paid" && orderID != nil {
-				if _, err := tx.Exec(ctx, `UPDATE outsourcing_order SET status='settled',closed_at=COALESCE(closed_at,$3),
+				if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE outsourcing_order SET status='settled',closed_at=COALESCE(closed_at,$3),
 					updated_at=$3,updated_by=$4,updated_node=$5,version=version+1
 					WHERE tenant_id=$1 AND id=$2 AND status='completed'`, p.TenantID, *orderID, now, p.UserID, api.Config.NodeID); err != nil {
 					return err
 				}
 			}
-			if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, action+"_settlement", "outsourcing_settlement", r.PathValue("id"),
+			if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, action+"_settlement", "outsourcing_settlement", r.PathValue("id"),
 				map[string]any{"status": *status}, map[string]any{"status": next}, ""); err != nil {
 				return err
 			}

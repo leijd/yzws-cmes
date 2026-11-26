@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"clothp/internal/auth"
+	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
 	"github.com/jackc/pgx/v5"
 )
@@ -56,7 +57,7 @@ func registerAuthMethods(api *httpapi.API) {
 	})
 
 	api.Handle("GET /api/v1/users/auth-methods", "identity:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT u.id,COALESCE(e.employee_no,''),COALESCE(e.name,''),COALESCE(u.auth_methods,'{}'::jsonb)
+		rows, err := api.DBW.Query(r.Context(), `SELECT u.id,COALESCE(e.employee_no,''),COALESCE(e.name,''),COALESCE(u.auth_methods,'{}'::jsonb)
 			FROM user_account u LEFT JOIN employee e ON e.tenant_id=u.tenant_id AND e.id=u.employee_id
 			WHERE u.tenant_id=$1 AND u.status='active'
 			ORDER BY e.employee_no,u.login_name`, p.TenantID)
@@ -102,7 +103,7 @@ func registerAuthMethods(api *httpapi.API) {
 		}
 		ids := []string{}
 		if scope == "all" {
-			rows, err := api.DB.Query(r.Context(), `SELECT id FROM user_account WHERE tenant_id=$1 AND status='active'`, p.TenantID)
+			rows, err := api.DBW.Query(r.Context(), `SELECT id FROM user_account WHERE tenant_id=$1 AND status='active'`, p.TenantID)
 			if err != nil {
 				return err
 			}
@@ -128,7 +129,7 @@ func registerAuthMethods(api *httpapi.API) {
 			if len(ids) == 0 {
 				return httpapi.Error(http.StatusBadRequest, "VALIDATION_ERROR", "请先勾选员工")
 			}
-			rows, err := api.DB.Query(r.Context(), `SELECT id FROM user_account WHERE tenant_id=$1 AND status='active' AND id=ANY($2::text[])`, p.TenantID, ids)
+			rows, err := api.DBW.Query(r.Context(), `SELECT id FROM user_account WHERE tenant_id=$1 AND status='active' AND id=ANY($2::text[])`, p.TenantID, ids)
 			if err != nil {
 				return err
 			}
@@ -161,7 +162,7 @@ func registerAuthMethods(api *httpapi.API) {
 		}
 		userID := strings.TrimSpace(r.PathValue("id"))
 		var exists bool
-		if err := api.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM user_account WHERE tenant_id=$1 AND id=$2 AND status='active')`, p.TenantID, userID).Scan(&exists); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM user_account WHERE tenant_id=$1 AND id=$2 AND status='active')`, p.TenantID, userID).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
@@ -198,7 +199,7 @@ func saveAuthMethods(ctx context.Context, api *httpapi.API, p auth.Principal, us
 		return 0, nil
 	}
 	if api.Writer == nil {
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return 0, err
 		}
@@ -219,24 +220,11 @@ func saveAuthMethods(ctx context.Context, api *httpapi.API, p auth.Principal, us
 	defer tx.Rollback(ctx)
 	tx.MarkAggregate("tenant", p.TenantID)
 	if err := func() error {
-		if tx.Plain() != nil {
-			if err := execAuthMethodUpdates(ctx, tx.Plain(), p.TenantID, updates); err != nil {
-				return err
-			}
+		q := dualwrite.NewPgxTx(tx)
+		if err := execAuthMethodUpdates(ctx, q, p.TenantID, updates); err != nil {
+			return err
 		}
-		if tx.Secure() != nil {
-			if err := execAuthMethodUpdates(ctx, tx.Secure(), p.TenantID, updates); err != nil {
-				return err
-			}
-		}
-		auditTx := tx.Secure()
-		if auditTx == nil {
-			auditTx = tx.Plain()
-		}
-		if auditTx == nil {
-			return nil
-		}
-		return httpapi.Audit(ctx, auditTx, p, api.Config.NodeID, "update_auth_methods", "tenant", p.TenantID, nil,
+		return httpapi.Audit(ctx, q, p, api.Config.NodeID, "update_auth_methods", "tenant", p.TenantID, nil,
 			map[string]any{"updated": len(updates), "patch": patch}, reason)
 	}(); err != nil {
 		return 0, err

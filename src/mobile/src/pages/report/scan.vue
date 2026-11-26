@@ -29,18 +29,18 @@
     <view v-if="!ticket && entryMode === 'style'" class="card">
       <text class="card-title">输入款号</text>
       <view class="manual">
-        <input v-model.trim="styleKeyword" placeholder="款号 / 产品名称" confirm-type="search" @confirm="searchStyles" />
+        <input v-model.trim="styleKeyword" placeholder="款号 / 款号名称" confirm-type="search" @confirm="searchStyles" />
         <button size="mini" :disabled="optionsLoading" @click="searchStyles">搜索</button>
       </view>
-      <view v-for="s in styles" :key="s.product_id" class="option" @click="selectStyle(s)">
-        <text>{{ s.product_code }} · {{ s.product_name }}</text>
+      <view v-for="s in styles" :key="s.style_no" class="option" @click="selectStyle(s)">
+        <text>{{ s.style_no }} · {{ s.style_name || s.product_name }}</text>
       </view>
-      <view v-if="styleSearched && !styles.length" class="hint">没有款号或产品名称匹配「{{ styleKeyword }}」</view>
+      <view v-if="styleSearched && !styles.length" class="hint">没有款号匹配「{{ styleKeyword }}」</view>
     </view>
 
     <!-- 选款号第二步：选择订单（{订单号}.{产品名称}） -->
     <view v-if="!ticket && selectedStyle" class="card">
-      <text class="card-title">选择订单 · {{ selectedStyle.product_code }} {{ selectedStyle.product_name }}</text>
+      <text class="card-title">选择订单 · {{ selectedStyle.style_no }} {{ selectedStyle.style_name || selectedStyle.product_name }}</text>
       <view v-for="o in orders" :key="o.work_order_id" class="option" @click="selectOrder(o)">
         <text>{{ o.label }}</text>
         <text class="option-sub">工单 {{ o.work_order_code }}</text>
@@ -49,34 +49,17 @@
       <button class="reset small" @click="backToStyles">重选款号</button>
     </view>
 
-    <!-- 选款号第三步：选择扎号与部位 -->
+    <!-- 选款号第三步：选择扎号 -->
     <view v-if="!ticket && selectedOrder" class="card">
-      <text class="card-title">选择扎号与部位 · {{ selectedOrder.label }}</text>
-      <text class="hint" style="margin-top: 8rpx">默认全不选；点选本扎要报工的部位后进入报工。</text>
+      <text class="card-title">选择扎号 · {{ selectedOrder.label }}</text>
+      <text class="hint" style="margin-top: 8rpx">选择本扎后直接进入报工，无需选择部位。</text>
       <view v-for="b in bundles" :key="b.bundle_id" class="bundle-card">
         <view class="row between">
           <text class="bundle-title">扎号 {{ b.bundle_no }}</text>
           <text class="bundle-badge" :class="{ done: b.report_count > 0 }">{{ b.report_count > 0 ? "已报工" : "未报工" }}</text>
         </view>
         <text class="muted">{{ b.color || "—" }} / {{ b.size || "—" }} · {{ b.current_qty }} 件{{ b.bed_no ? " · 床次 " + b.bed_no : "" }}</text>
-        <view class="part-tools">
-          <text class="mini-link" @click="setAllBundleParts(b, true)">全选</text>
-          <text class="mini-link" @click="setAllBundleParts(b, false)">全不选</text>
-        </view>
-        <view class="part-list">
-          <view
-            v-for="part in bundlePartsForSelect(b)"
-            :key="bundlePartKey(part)"
-            class="part-row"
-            :class="{ active: (bundlePartSelections[b.bundle_id] || []).includes(bundlePartKey(part)), disabled: partDisabled(b, part) }"
-            @click="onPartRowTap(b, part)"
-          >
-            <text class="part-row-name">{{ part.part_name || part.part_code || "整件" }}</text>
-            <text class="part-row-qty">{{ part.part_qty || b.current_qty }} 件</text>
-            <text v-if="partReportedCount(b, part) > 0" class="part-reported">已报{{ partReportedCount(b, part) }}</text>
-          </view>
-        </view>
-        <button class="btn btn-solid btn-block" :disabled="!(bundlePartSelections[b.bundle_id] || []).length" @click="selectBundle(b)">按勾选部位报工</button>
+        <button class="btn btn-solid btn-block" @click="selectBundle(b)">按此扎报工</button>
       </view>
       <view v-if="bundleLoaded && !bundles.length" class="hint">该工单暂无扎号</view>
       <button class="reset small" @click="backToOrders">重选订单</button>
@@ -96,17 +79,17 @@
         <text class="label">品牌</text>
         <text class="value">{{ ticket.customer_name || "—" }}</text>
       </view>
+      <view v-if="ticket.style_no" class="row">
+        <text class="label">款号</text>
+        <text class="value">{{ ticket.style_no }}</text>
+      </view>
       <view class="row">
         <text class="label">款式</text>
-        <text class="value">{{ ticket.product_name }}（{{ ticket.product_code }}）</text>
+        <text class="value">{{ ticket.product_name }}</text>
       </view>
       <view class="row">
         <text class="label">扎号</text>
         <text class="value">{{ ticket.bundle_no }}</text>
-      </view>
-      <view v-if="parts.length" class="row">
-        <text class="label">部位</text>
-        <text class="value">{{ parts.map((part) => part.part_name || part.part_code || "整件").join("、") }}</text>
       </view>
       <view class="row">
         <text class="label">颜色/尺码</text>
@@ -141,18 +124,18 @@
         </view>
         <view v-if="reportNotice" class="notice">{{ reportNotice }}</view>
         <view class="report-head">
-          <text>工序</text><text>部位</text><text>合格数</text><text>次品数</text><text>备注</text><text>操作</text>
+          <text>工序</text><text>合格数</text><text>次品数</text><text>备注</text><text>操作</text>
         </view>
         <view
           v-for="r in reportRowsList"
           :key="r.row_key"
           class="report-row"
-          :class="{ locked: r.previous_ready === false || r.in_process_scope === false }"
+          :class="{ locked: r.previous_ready === false || r.in_process_scope === false, done: bundleDone(r) }"
         >
           <view class="report-process">
             <view class="row between" style="width: 100%">
               <text class="process-name">{{ r.sequence_no }}. {{ r.process_name }}</text>
-              <view v-if="isFirstRowOfTask(r)" class="task-tools">
+              <view v-if="isFirstRowOfTask(r) && !bundleDone(r)" class="task-tools">
                 <text class="tool-link" @click="fillTaskGood(r.task_id, 'clear')">合格数清0</text>
                 <text class="tool-link" @click="fillTaskGood(r.task_id, 'fill')">合格数填满</text>
               </view>
@@ -160,40 +143,35 @@
             <text class="process-sub">
               任务已报 {{ r.reported_qty }} / 计划 {{ r.planned_qty }} · 本扎已报 <text class="bundle-reported-num">{{ reportBundleQty(r) }}</text><template v-if="r.has_previous"> · 上游可用 {{ r.available_qty }}</template>
             </text>
-            <text v-if="r.in_process_scope === false" class="process-lock">不在您的工序范围内</text>
+            <text v-if="bundleDone(r)" class="process-done">已报工 {{ reportBundleQty(r) }} 件</text>
+            <text v-else-if="r.in_process_scope === false" class="process-lock">不在您的工序范围内</text>
             <text v-else-if="r.previous_ready === false" class="process-lock">前道工序尚未报工，暂不可报</text>
-          </view>
-          <view class="report-field">
-            <text class="field-cap">部位</text>
-            <view class="row gap8" style="flex-wrap: wrap">
-              <text class="part-chip">{{ r.part?.part_name || r.part?.part_code || "整件" }}</text>
-              <text v-if="partReportedQty(r) > 0" class="part-reported">已报{{ partReportedQty(r) }}</text>
-            </view>
           </view>
           <view class="report-field">
             <text class="field-cap">合格数</text>
             <view class="input-wrap">
               <input v-model.number="rowState(r).good" type="number" min="0" :disabled="rowDisabled(r)" />
-              <text class="clear-icon" @click="rowState(r).good = 0">✕</text>
+              <text v-if="!bundleDone(r)" class="clear-icon" @click="rowState(r).good = 0">✕</text>
             </view>
           </view>
           <view class="report-field">
             <text class="field-cap">次品数</text>
             <view class="input-wrap">
               <input v-model.number="rowState(r).defect" type="number" min="0" :disabled="rowDisabled(r)" />
-              <text class="clear-icon" @click="rowState(r).defect = 0">✕</text>
+              <text v-if="!bundleDone(r)" class="clear-icon" @click="rowState(r).defect = 0">✕</text>
             </view>
           </view>
           <view class="report-field remark">
             <text class="field-cap">备注</text>
             <view class="input-wrap">
               <input v-model.trim="rowState(r).remark" placeholder="选填" :disabled="rowDisabled(r)" />
-              <text class="clear-icon" @click="rowState(r).remark = ''">✕</text>
+              <text v-if="!bundleDone(r)" class="clear-icon" @click="rowState(r).remark = ''">✕</text>
             </view>
           </view>
           <view class="report-field action">
             <text class="field-cap">操作</text>
             <button
+              v-if="!bundleDone(r)"
               class="btn btn-solid btn-sm"
               :disabled="rowDisabled(r) || rowState(r).saving || rowLimit(r) <= 0"
               @click="submitReport(r)"
@@ -252,6 +230,13 @@ import { computed, reactive, ref } from "vue";
 import { onShow } from "@dcloudio/uni-app";
 import { request } from "../../utils/request";
 
+interface StyleOption {
+  style_no: string;
+  style_name: string;
+  product_name: string;
+  in_production?: boolean;
+}
+
 interface ScanTask {
   task_id: string;
   version: number;
@@ -306,6 +291,7 @@ interface TicketInfo {
   customer_name: string;
   product_code: string;
   product_name: string;
+  style_no?: string;
   bundle_no: string;
   part_code: string;
   part_name: string;
@@ -335,15 +321,15 @@ const manualCode = ref("");
 const submitting = ref(false);
 const reportNotice = ref("");
 const createRows = reactive<Record<string, { good: number; defect: number; remark: string; saving: boolean }>>({});
-const bundlePartSelections = reactive<Record<string, string[]>>({});
-const pendingSelectedPartIDs = ref<string[]>([]);
+/* 当前扎来源，提交成功后回源重算累计报工量与前道就绪状态 */
+const reportSource = ref<{ kind: "scan"; payload: string } | { kind: "bundle"; bundleID: string } | null>(null);
 
 /* 选款报工（方式二）状态 */
 const entryMode = ref<"scan" | "style">("scan");
 const styleKeyword = ref("");
-const styles = ref<{ product_id: string; product_code: string; product_name: string }[]>([]);
+const styles = ref<StyleOption[]>([]);
 const styleSearched = ref(false);
-const selectedStyle = ref<{ product_id: string; product_code: string; product_name: string } | null>(null);
+const selectedStyle = ref<StyleOption | null>(null);
 const orders = ref<{ work_order_id: string; work_order_code: string; project_id: string; project_code: string; product_name: string; label: string }[]>([]);
 const orderLoaded = ref(false);
 const selectedOrder = ref<{ work_order_id: string; work_order_code: string; label: string } | null>(null);
@@ -354,50 +340,9 @@ const optionsLoading = ref(false);
 const selectedTask = computed(
   () => tasks.value.find((task) => task.task_id === selectedTaskId.value) || null
 );
-const parts = computed(() => ticket.value?.parts || []);
 const reportRowsList = computed(() => {
-  const selectedParts = parts.value.length
-    ? parts.value
-    : [{ bundle_part_id: "", part_code: "whole", part_name: "整件", part_qty: ticket.value?.current_qty || 0, ticket_id: ticket.value?.ticket_id || "", public_code: ticket.value?.public_code || "" }];
-  return tasks.value.flatMap((task) =>
-    selectedParts.map((part) => ({ ...task, part, row_key: `${task.task_id}:${part.bundle_part_id || part.ticket_id || part.part_code || "whole"}` }))
-  );
+  return tasks.value.map((task) => ({ ...task, row_key: `${task.task_id}:whole` }));
 });
-function bundlePartKey(part: ScanPart) {
-  return part.bundle_part_id || part.ticket_id || part.part_code || "whole";
-}
-function bundlePartsForSelect(bundle: BundleOption): ScanPart[] {
-  return bundle.parts?.length
-    ? bundle.parts
-    : [{ bundle_part_id: "", part_code: "whole", part_name: "整件", part_qty: bundle.current_qty, ticket_id: "", public_code: "" }];
-}
-function toggleBundlePart(bundle: BundleOption, part: ScanPart, checked: boolean) {
-  const current = new Set(bundlePartSelections[bundle.bundle_id] || []);
-  const key = bundlePartKey(part);
-  if (checked) current.add(key); else current.delete(key);
-  bundlePartSelections[bundle.bundle_id] = [...current];
-}
-/* 部位在本扎的已报量（整件回退取扎的 reported_qty）；达到本扎件数即不可再报 */
-function partReportedCount(bundle: BundleOption, part: ScanPart): number {
-  if (part && (part as any).reported !== undefined) return Number((part as any).reported || 0);
-  return Number((bundle as any).reported_qty || 0);
-}
-function partDisabled(bundle: BundleOption, part: ScanPart): boolean {
-  return partReportedCount(bundle, part) >= Number(bundle?.current_qty || 0);
-}
-function onPartRowTap(bundle: BundleOption, part: ScanPart) {
-  if (partDisabled(bundle, part)) {
-    uni.showToast({ title: "该部位已报满本扎件数，不能再报工", icon: "none" });
-    return;
-  }
-  const key = bundlePartKey(part);
-  const selected = (bundlePartSelections[bundle.bundle_id] || []).includes(key);
-  toggleBundlePart(bundle, part, !selected);
-}
-function setAllBundleParts(bundle: BundleOption, checked: boolean) {
-  /* 全选只勾选可报工部位；已报满本扎件数的部位置灰不可选 */
-  bundlePartSelections[bundle.bundle_id] = checked ? bundlePartsForSelect(bundle).filter((p) => !partDisabled(bundle, p)).map(bundlePartKey) : [];
-}
 function taskUpstreamLimit(task: ScanTask): number {
   const remaining = Number(task.remaining_qty || 0);
   return task.has_previous
@@ -407,15 +352,18 @@ function taskUpstreamLimit(task: ScanTask): number {
 function reportBundleQty(task: ScanTask): number {
   return Number(task.bundle_reported_qty || 0);
 }
-/* 本工序本部位的已报量（后端 part_reported 按 bundle_part_id 分组，整件为 ""） */
-function partReportedQty(row: any): number {
-  const key = row?.part?.bundle_part_id || "";
-  return Number((row?.part_reported as Record<string, number> | undefined)?.[key] || 0);
+/* 本扎该工序已报满：显示已报数量、输入灰显、隐藏报工按钮 */
+function bundleDone(task: ScanTask): boolean {
+  const reported = reportBundleQty(task);
+  if (reported <= 0) return false;
+  const total = Number(ticket.value?.current_qty || 0);
+  return total > 0 ? reported >= total : true;
 }
-/* 行上限：上游可用限 与 本扎件数-该部位已报 取小（每个部位累计报工不得超过本扎件数） */
+/* 行上限：上游可用限 与 本扎剩余件数 取小（不按部位拆分） */
 function rowLimit(row: any): number {
   const bundleQty = Number(ticket.value?.current_qty || 0);
-  return Math.min(taskUpstreamLimit(row), Math.max(0, bundleQty - partReportedQty(row)));
+  const bundleReported = Number(row?.bundle_reported_qty || 0);
+  return Math.min(taskUpstreamLimit(row), Math.max(0, bundleQty - bundleReported));
 }
 function defaultGoodQty(row: any): number {
   const limit = rowLimit(row);
@@ -424,7 +372,8 @@ function defaultGoodQty(row: any): number {
 function rowState(row: any) {
   const key = row.row_key || `${row.task_id}:whole`;
   if (!createRows[key]) {
-    createRows[key] = { good: defaultGoodQty(row), defect: 0, remark: "", saving: false };
+    const reported = reportBundleQty(row);
+    createRows[key] = { good: reported > 0 ? reported : defaultGoodQty(row), defect: 0, remark: "", saving: false };
   }
   return createRows[key];
 }
@@ -437,7 +386,7 @@ function isFirstRowOfTask(row: any): boolean {
 function fillTaskGood(taskId: string, mode: "clear" | "fill") {
   for (const r of reportRowsList.value) {
     if (r.task_id !== taskId) continue;
-    if (r.previous_ready === false || r.in_process_scope === false) continue;
+    if (bundleDone(r) || r.previous_ready === false || r.in_process_scope === false) continue;
     const row = rowState(r);
     if (mode === "clear") {
       row.good = 0;
@@ -448,7 +397,7 @@ function fillTaskGood(taskId: string, mode: "clear" | "fill") {
   }
 }
 function rowDisabled(row: any): boolean {
-  return row.previous_ready === false || row.in_process_scope === false || ticket.value?.can_report === false;
+  return bundleDone(row) || row.previous_ready === false || row.in_process_scope === false || ticket.value?.can_report === false;
 }
 const selectedEmployeeName = computed(
   () => employees.value.find((item) => item.id === selectedEmployeeId.value)?.name || ""
@@ -521,6 +470,7 @@ async function resolve(payload: string) {
       method: "POST",
       data: { payload },
     });
+    reportSource.value = { kind: "scan", payload };
     applyTicket(res);
     manualCode.value = "";
   } catch {
@@ -530,13 +480,8 @@ async function resolve(payload: string) {
 
 /* applyTicket 扫码解析与选款报工共用的扎上下文初始化 */
 function applyTicket(res: TicketInfo) {
-  const nextParts = res.parts || [];
-  if (!pendingSelectedPartIDs.value.length) {
-    const matchedPart = nextParts.find((part) => part.ticket_id === res.ticket_id);
-    res.parts = matchedPart ? [matchedPart] : nextParts;
-  }
+  res.parts = [];
   ticket.value = res;
-  pendingSelectedPartIDs.value = [];
   selectedTaskId.value = "";
   selectedEmployeeId.value = "";
   mode.value = res.can_report || res.report_mode !== "A" || !res.can_assign ? "report" : "dispatch";
@@ -550,15 +495,29 @@ function applyTicket(res: TicketInfo) {
   }
 }
 
+/* 报工成功后回源重算：本扎累计报工量、前道就绪与上游可用量均由服务端重新计算 */
+async function refreshTicket() {
+  const source = reportSource.value;
+  if (!source || !ticket.value) return;
+  try {
+    const res = source.kind === "scan"
+      ? await request<TicketInfo>("/scan/resolve", { method: "POST", data: { payload: source.payload } })
+      : await request<TicketInfo>(`/report-options/bundle-tasks?bundle_id=${source.bundleID}`);
+    applyTicket(res);
+  } catch {
+    // 错误信息 request 层已 toast
+  }
+}
+
 /* 选款报工：款号 → 订单 → 扎号 → 工序 */
 async function searchStyles() {
   if (!styleKeyword.value) {
-    uni.showToast({ title: "请输入款号或产品名称", icon: "none" });
+    uni.showToast({ title: "请输入款号或款号名称", icon: "none" });
     return;
   }
   optionsLoading.value = true;
   try {
-    const res = await request<{ items: { product_id: string; product_code: string; product_name: string }[] }>(
+    const res = await request<{ items: StyleOption[] }>(
       `/report-options/styles?keyword=${encodeURIComponent(styleKeyword.value)}`
     );
     styles.value = res.items || [];
@@ -570,12 +529,12 @@ async function searchStyles() {
   }
 }
 
-async function selectStyle(style: { product_id: string; product_code: string; product_name: string }) {
+async function selectStyle(style: StyleOption) {
   selectedStyle.value = style;
   orders.value = [];
   orderLoaded.value = false;
   try {
-    const res = await request<{ items: any[] }>(`/report-options/orders?product_id=${style.product_id}`);
+    const res = await request<{ items: any[] }>(`/report-options/orders?style_no=${encodeURIComponent(style.style_no)}`);
     orders.value = res.items || [];
     orderLoaded.value = true;
     /* 只有一个订单时省略选订单步骤，直接进入选扎号 */
@@ -594,7 +553,6 @@ async function selectOrder(order: any) {
   try {
     const res = await request<{ items: BundleOption[] }>(`/report-options/bundles?work_order_id=${order.work_order_id}`);
     bundles.value = res.items || [];
-    bundles.value.forEach((bundle) => { bundlePartSelections[bundle.bundle_id] = []; });
   } catch {
     selectedOrder.value = null;
   } finally {
@@ -603,18 +561,9 @@ async function selectOrder(order: any) {
 }
 
 async function selectBundle(bundle: BundleOption) {
-  const selectedKeys = bundlePartSelections[bundle.bundle_id] || [];
-  if (!selectedKeys.length) {
-    uni.showToast({ title: `请先勾选扎号 ${bundle.bundle_no} 的部位`, icon: "none" });
-    return;
-  }
-  pendingSelectedPartIDs.value = selectedKeys;
   try {
     const res = await request<TicketInfo>(`/report-options/bundle-tasks?bundle_id=${bundle.bundle_id}`);
-    const allParts = res.parts || [];
-    let selectedParts = allParts.filter((part) => selectedKeys.includes(bundlePartKey(part)));
-    if (!selectedParts.length && allParts.length) selectedParts = [allParts[0]];
-    res.parts = selectedParts;
+    reportSource.value = { kind: "bundle", bundleID: bundle.bundle_id };
     applyTicket(res);
   } catch {
     // 错误信息 request 层已 toast
@@ -672,14 +621,14 @@ async function submitReport(rowData: any) {
   }
   const limit = rowLimit(rowData);
   if (good + defect > limit) {
-    uni.showToast({ title: `${rowData.process_name} / ${rowData.part?.part_name || "整件"} 最多可报 ${limit} 件（本扎剩余与上游可用取小）`, icon: "none" });
+    uni.showToast({ title: `${rowData.process_name} 最多可报 ${limit} 件（本扎剩余与上游可用取小）`, icon: "none" });
     return;
   }
   /* 流转到下一步（生成审核待办）：弹窗确认 */
   const confirmRes = await new Promise<boolean>((resolve) => {
     uni.showModal({
       title: "提交报工",
-      content: `确认提交 ${rowData.process_name} / ${rowData.part?.part_name || "整件"} 报工？\n合格 ${good} 件${defect > 0 ? `，次品 ${defect} 件` : ""}；提交后将提醒审核报工节点处理。`,
+      content: `确认提交 ${rowData.process_name} 报工？\n合格 ${good} 件${defect > 0 ? `，次品 ${defect} 件` : ""}；提交后将提醒审核报工节点处理。`,
       success: (r) => resolve(!!r.confirm),
     });
   });
@@ -693,8 +642,6 @@ async function submitReport(rowData: any) {
       data: {
         task_id: rowData.task_id,
         bundle_id: ticket.value.bundle_id,
-        bundle_part_id: rowData.part?.bundle_part_id || undefined,
-        ticket_id: rowData.part?.ticket_id || undefined,
         good_qty: good,
         defect_qty: defect,
         report_kind: "normal",
@@ -706,9 +653,6 @@ async function submitReport(rowData: any) {
     if (task) {
       task.bundle_reported_qty = reportBundleQty(task) + good + defect;
       task.reported_qty = Number(task.reported_qty || 0) + good + defect;
-      const partKey = rowData.part?.bundle_part_id || "";
-      if (!task.part_reported) task.part_reported = {};
-      task.part_reported[partKey] = Number((task.part_reported as Record<string, number>)[partKey] || 0) + good + defect;
     }
     row.good = defaultGoodQty(rowData);
     row.defect = 0;
@@ -726,7 +670,8 @@ async function submitReport(rowData: any) {
     } catch {
       nextSummary = (res?.next_steps || []).map((step) => step.name).filter(Boolean).join("、");
     }
-    reportNotice.value = `${rowData.process_name} / ${rowData.part?.part_name || "整件"} 报工成功${res?.review_status === "pending" ? "，等待审核" : ""}${nextSummary ? `；下一节点待办：${nextSummary}` : ""}`;
+    await refreshTicket();
+    reportNotice.value = `${rowData.process_name} 报工成功${res?.review_status === "pending" ? "，等待审核" : ""}${nextSummary ? `；下一节点待办：${nextSummary}` : ""}`;
     uni.showToast({ title: `${rowData.process_name} 报工成功`, icon: "success" });
   } catch {
     // 失败保留输入，便于修改后重试
@@ -780,14 +725,13 @@ async function submitDispatch() {
 
 function reset() {
   ticket.value = null;
+  reportSource.value = null;
   selectedTaskId.value = "";
   selectedEmployeeId.value = "";
   dispatchQty.value = null;
   manualCode.value = "";
   reportNotice.value = "";
-  pendingSelectedPartIDs.value = [];
   for (const key of Object.keys(createRows)) delete createRows[key];
-  for (const key of Object.keys(bundlePartSelections)) delete bundlePartSelections[key];
   selectedStyle.value = null;
   orders.value = [];
   selectedOrder.value = null;
@@ -958,6 +902,7 @@ function reset() {
 }
 .process.locked { opacity: 0.55; }
 .process-lock { color: #c05621; font-size: 22rpx; margin-top: 4rpx; }
+.process-done { color: #16a34a; font-size: 22rpx; margin-top: 4rpx; }
 .process-main {
   display: flex;
   flex-direction: column;
@@ -1048,6 +993,7 @@ function reset() {
   background: #fff;
 }
 .report-row.locked { opacity: 0.6; }
+.report-row.done { opacity: 0.72; background: #f8fafc; }
 .report-process {
   grid-column: 1 / -1;
   display: flex;

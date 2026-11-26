@@ -15,7 +15,7 @@ import (
 
 func registerAssignments(api *httpapi.API) {
 	api.Handle("GET /api/v1/production-tasks/{id}/bundle-assignments", "task:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT a.id,a.bundle_id,b.bundle_no,b.color,b.size,a.employee_id,e.name,a.planned_qty,a.status,a.version FROM task_bundle_assignment a JOIN bundle b ON b.tenant_id=a.tenant_id AND b.id=a.bundle_id JOIN employee e ON e.tenant_id=a.tenant_id AND e.id=a.employee_id WHERE a.tenant_id=$1 AND a.task_id=$2 ORDER BY b.bundle_no::integer,e.name,a.id`, p.TenantID, r.PathValue("id"))
+		rows, err := api.DBW.Query(r.Context(), `SELECT a.id,a.bundle_id,b.bundle_no,b.color,b.size,a.employee_id,e.name,a.planned_qty,a.status,a.version FROM task_bundle_assignment a JOIN bundle b ON b.tenant_id=a.tenant_id AND b.id=a.bundle_id JOIN employee e ON e.tenant_id=a.tenant_id AND e.id=a.employee_id WHERE a.tenant_id=$1 AND a.task_id=$2 ORDER BY b.bundle_no::integer,e.name,a.id`, p.TenantID, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
@@ -50,7 +50,7 @@ func registerAssignments(api *httpapi.API) {
 		if len(in.Items) == 0 {
 			return httpapi.Error(400, "VALIDATION_ERROR", "派工明细不能为空")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -152,7 +152,7 @@ func registerAssignments(api *httpapi.API) {
 			return httpapi.Error(400, "VALIDATION_ERROR", "版本号格式不正确")
 		}
 		reason := strings.TrimSpace(r.URL.Query().Get("reason"))
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -203,10 +203,10 @@ func registerAssignments(api *httpapi.API) {
 			args = append(args, code)
 			where += fmt.Sprintf(" AND s.process_code=$%d", len(args))
 		}
-		rows, err := api.DB.Query(r.Context(), fmt.Sprintf(`SELECT b.id,b.bundle_no,b.color,b.size,b.current_qty,t.id,s.sequence_no,s.process_code,s.process_name,
+		rows, err := api.DBW.Query(r.Context(), fmt.Sprintf(`SELECT b.id,b.bundle_no,b.color,b.size,b.current_qty,t.id,s.sequence_no,s.process_code,s.process_name,
 			COALESCE((SELECT SUM(a.planned_qty) FROM task_bundle_assignment a WHERE a.tenant_id=b.tenant_id AND a.bundle_id=b.id AND a.task_id=t.id AND a.status='active'),0),
 			COALESCE((SELECT SUM(wr.good_qty+wr.defect_qty) FROM work_report wr WHERE wr.tenant_id=b.tenant_id AND wr.bundle_id=b.id AND wr.task_id=t.id AND wr.report_kind<>'reversal' AND wr.review_status IN ('pending','approved') AND NOT EXISTS (SELECT 1 FROM work_report rv WHERE rv.tenant_id=wr.tenant_id AND rv.original_report_id=wr.id AND rv.report_kind='reversal')),0)
-			FROM bundle b JOIN production_task t ON t.tenant_id=b.tenant_id AND t.work_order_id=b.work_order_id JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id
+			FROM bundle b JOIN production_task t ON t.tenant_id=b.tenant_id AND t.work_order_id=b.work_order_id JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id AND s.snapshot_version=t.snapshot_version AND s.snapshot_version=COALESCE(b.process_snapshot_version,1)
 			WHERE %s ORDER BY b.bundle_no::integer,s.sequence_no`, where), args...)
 		if err != nil {
 			return err

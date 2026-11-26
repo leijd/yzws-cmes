@@ -404,7 +404,6 @@ func upsertSecureRow(ctx context.Context, db *pgxpool.Pool, table string, column
 		args[i] = row[col]
 	}
 	colList := `"` + joinColumns(columns) + `"`
-	pkList := `"` + joinColumns(shape.PK) + `"`
 	if update {
 		/* version/updated_at 守卫：只在新版本更大时更新（禁止静默覆盖较新版本） */
 		sets := make([]string, 0, len(columns))
@@ -427,7 +426,8 @@ func upsertSecureRow(ctx context.Context, db *pgxpool.Pool, table string, column
 		_, err := db.Exec(ctx, sql, args...)
 		return err
 	}
-	sql := fmt.Sprintf(`INSERT INTO "%s"(%s) VALUES(%s) ON CONFLICT (%s) DO NOTHING`, table, colList, joinPh(ph), pkList)
+	/* 无目标 ON CONFLICT：同一业务行在两库可能主键不同，第二个唯一键冲突也按已存在处理，避免每轮固定失败。 */
+	sql := fmt.Sprintf(`INSERT INTO "%s"(%s) VALUES(%s) ON CONFLICT DO NOTHING`, table, colList, joinPh(ph))
 	_, err := db.Exec(ctx, sql, args...)
 	return err
 }

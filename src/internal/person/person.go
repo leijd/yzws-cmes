@@ -24,53 +24,45 @@ func Register(api *httpapi.API) {
 		return // 缺少双写/加密依赖时不注册（单库旧模式由既有 identity 端点承担）
 	}
 	registerCreate(api)
+	registerPeopleCRUD(api)
 	registerOrgBinding(api)
 	registerDisable(api)
+	registerEnable(api)
 	registerQuery(api)
 }
 
 /* execTwo 无敏感列语句双写；secureRow 为敏感行（已按密文库口径加密）。 */
 func execTwo(ctx context.Context, tx *dualwrite.Tx, sql string, args ...any) error {
-	if tx.Plain() != nil {
-		if _, err := tx.Plain().Exec(ctx, sql, args...); err != nil {
-			return err
-		}
-	}
-	if tx.Secure() != nil {
-		if _, err := tx.Secure().Exec(ctx, sql, args...); err != nil {
-			return err
-		}
-	}
-	return nil
+	return dualwrite.ExecBoth(ctx, tx, sql, args...)
 }
 
 func registerCreate(api *httpapi.API) {
 	/* 建档：人员 + 账号 + 角色 + 归属 + 专长（设计 5.4 创建事务顺序） */
 	api.Handle("POST /api/v1/people", "identity:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var in struct {
-			PersonType         string   `json:"person_type"`
-			EmployeeNo         string   `json:"employee_no"`
-			Name               string   `json:"name"`
-			Gender             string   `json:"gender"`
-			Phone              string   `json:"phone"`
-			Password           string   `json:"password"`
-			RoleIDs            []string `json:"role_ids"`
-			WorkshopOrgID      string   `json:"workshop_org_id"`
-			LineOrgID          string   `json:"line_org_id"`
-			TeamOrgID          string   `json:"team_org_id"`
-			SkillProcessIDs    []string `json:"skill_process_ids"`
-			IDCardNo           string   `json:"id_card_no"`
-			BankName           string   `json:"bank_name"`
-			BankCard           string   `json:"bank_card"`
-			EmergencyContact   string   `json:"emergency_contact"`
-			EmergencyPhone     string   `json:"emergency_phone"`
-			Address            string   `json:"address"`
-			HireDate           string   `json:"hire_date"`
-			Position           string   `json:"position"`
-			Remark             string   `json:"remark"`
-			ManagerEmployeeID  string   `json:"manager_employee_id"`
-			AsLineManager      bool     `json:"as_line_manager"` // 同时登记为产线线长
-			MgmtLevelID        string   `json:"mgmt_level_id"`   // 管理级别 L1～L4（设计 4.17.1）
+			PersonType        string   `json:"person_type"`
+			EmployeeNo        string   `json:"employee_no"`
+			Name              string   `json:"name"`
+			Gender            string   `json:"gender"`
+			Phone             string   `json:"phone"`
+			Password          string   `json:"password"`
+			RoleIDs           []string `json:"role_ids"`
+			WorkshopOrgID     string   `json:"workshop_org_id"`
+			LineOrgID         string   `json:"line_org_id"`
+			TeamOrgID         string   `json:"team_org_id"`
+			SkillProcessIDs   []string `json:"skill_process_ids"`
+			IDCardNo          string   `json:"id_card_no"`
+			BankName          string   `json:"bank_name"`
+			BankCard          string   `json:"bank_card"`
+			EmergencyContact  string   `json:"emergency_contact"`
+			EmergencyPhone    string   `json:"emergency_phone"`
+			Address           string   `json:"address"`
+			HireDate          string   `json:"hire_date"`
+			Position          string   `json:"position"`
+			Remark            string   `json:"remark"`
+			ManagerEmployeeID string   `json:"manager_employee_id"`
+			AsLineManager     bool     `json:"as_line_manager"` // 同时登记为产线线长
+			MgmtLevelID       string   `json:"mgmt_level_id"`   // 管理级别 L1～L4（设计 4.17.1）
 		}
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
@@ -99,7 +91,7 @@ func registerCreate(api *httpapi.API) {
 		}
 		/* 唯一性：工号、手机号 hash（设计 5.4 顺序 1） */
 		var dupNo bool
-		if err := api.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND employee_no=$2)`, p.TenantID, employeeNo).Scan(&dupNo); err != nil {
+		if err := api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND employee_no=$2)`, p.TenantID, employeeNo).Scan(&dupNo); err != nil {
 			return err
 		}
 		if dupNo {
@@ -114,7 +106,7 @@ func registerCreate(api *httpapi.API) {
 			}
 			phoneHash = h
 			var dupPhone bool
-			if err := api.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND phone_hash=$2)`, p.TenantID, phoneHash).Scan(&dupPhone); err != nil {
+			if err := api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND phone_hash=$2)`, p.TenantID, phoneHash).Scan(&dupPhone); err != nil {
 				return err
 			}
 			if dupPhone {
@@ -128,7 +120,7 @@ func registerCreate(api *httpapi.API) {
 		/* 角色均属本厂 */
 		for _, roleID := range in.RoleIDs {
 			var ok bool
-			if err := api.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM role WHERE tenant_id=$1 AND id=$2)`, p.TenantID, roleID).Scan(&ok); err != nil {
+			if err := api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM role WHERE tenant_id=$1 AND id=$2)`, p.TenantID, roleID).Scan(&ok); err != nil {
 				return err
 			}
 			if !ok {
@@ -138,7 +130,7 @@ func registerCreate(api *httpapi.API) {
 		/* 管理级别必须属于本厂（设计 4.17.1：级别决定数据范围上限） */
 		if mgmtLevelID := strings.TrimSpace(in.MgmtLevelID); mgmtLevelID != "" {
 			var ok bool
-			if err := api.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mgmt_level WHERE tenant_id=$1 AND id=$2 AND status='active')`, p.TenantID, mgmtLevelID).Scan(&ok); err != nil {
+			if err := api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mgmt_level WHERE tenant_id=$1 AND id=$2 AND status='active')`, p.TenantID, mgmtLevelID).Scan(&ok); err != nil {
 				return err
 			}
 			if !ok {
@@ -187,7 +179,7 @@ func registerCreate(api *httpapi.API) {
 		/* 线长步骤补偿现场：该产线原线长（无则空） */
 		oldLineManager := ""
 		if in.AsLineManager && in.LineOrgID != "" {
-			_ = api.DB.QueryRow(ctx, `SELECT COALESCE(manager_employee_id,'') FROM org_unit WHERE tenant_id=$1 AND id=$2`, p.TenantID, in.LineOrgID).Scan(&oldLineManager)
+			_ = api.DBW.QueryRow(ctx, `SELECT COALESCE(manager_employee_id,'') FROM org_unit WHERE tenant_id=$1 AND id=$2`, p.TenantID, in.LineOrgID).Scan(&oldLineManager)
 		}
 		payload := personCreatePayload{
 			TenantID: p.TenantID, EmployeeID: employeeID, AccountID: accountID,
@@ -206,21 +198,16 @@ func registerCreate(api *httpapi.API) {
 		/* Saga 小事务：每步独立提交，失败逆序补偿（步骤定义见 saga.go） */
 		steps := personCreateSteps(payload, map[string]func(context.Context, *dualwrite.Tx) error{
 			"employee": func(ctx context.Context, tx *dualwrite.Tx) error {
-				if tx.Plain() != nil {
-					if _, err := tx.Plain().Exec(ctx, insertEmployee, p.TenantID, employeeID, employeeNo, name, in.Gender, in.PersonType,
-						phone, phoneHash, in.IDCardNo, in.Address, in.HireDate, in.WorkshopOrgID, in.LineOrgID, in.TeamOrgID, orgUnitID,
-						in.ManagerEmployeeID, in.Position, in.Remark, in.BankCard, in.BankName, in.EmergencyContact, in.EmergencyPhone,
-						now, p.UserID, api.Config.NodeID); err != nil {
-						return err
-					}
-				}
-				if tx.Secure() != nil {
-					if _, err := tx.Secure().Exec(ctx, insertEmployee, p.TenantID, employeeID, employeeNo, name, in.Gender, in.PersonType,
-						securePhone, phoneHash, secureIDCard, secureAddress, in.HireDate, in.WorkshopOrgID, in.LineOrgID, in.TeamOrgID, orgUnitID,
-						in.ManagerEmployeeID, in.Position, in.Remark, secureBankCard, secureBankName, secureEmergencyContact, secureEmergencyPhone,
-						now, p.UserID, api.Config.NodeID); err != nil {
-						return err
-					}
+				plainArgs := []any{p.TenantID, employeeID, employeeNo, name, in.Gender, in.PersonType,
+					phone, phoneHash, in.IDCardNo, in.Address, in.HireDate, in.WorkshopOrgID, in.LineOrgID, in.TeamOrgID, orgUnitID,
+					in.ManagerEmployeeID, in.Position, in.Remark, in.BankCard, in.BankName, in.EmergencyContact, in.EmergencyPhone,
+					now, p.UserID, api.Config.NodeID}
+				secureArgs := []any{p.TenantID, employeeID, employeeNo, name, in.Gender, in.PersonType,
+					securePhone, phoneHash, secureIDCard, secureAddress, in.HireDate, in.WorkshopOrgID, in.LineOrgID, in.TeamOrgID, orgUnitID,
+					in.ManagerEmployeeID, in.Position, in.Remark, secureBankCard, secureBankName, secureEmergencyContact, secureEmergencyPhone,
+					now, p.UserID, api.Config.NodeID}
+				if _, err := dualwrite.ExecBothPairResult(ctx, tx, insertEmployee, insertEmployee, plainArgs, secureArgs); err != nil {
+					return err
 				}
 				/* 当前主归属历史：车间/产线为非必填——填了才建立归属历史（binding 的
 				 * workshop/line 为 NOT NULL）；未分配归属则不建记录，之后走换线接口补归属。 */
@@ -268,7 +255,7 @@ func registerCreate(api *httpapi.API) {
 		return httpapi.JSON(w, http.StatusOK, map[string]any{
 			"employee_id": employeeID, "account_id": accountID, "employee_no": employeeNo,
 			"initial_password": in.Password, /* 初始密码仅此一次返回（设计 4.7） */
-			"client_scope": map[bool]string{true: "mobile", false: "all"}[in.PersonType == "worker"],
+			"client_scope":     map[bool]string{true: "mobile", false: "all"}[in.PersonType == "worker"],
 		})
 	})
 }
@@ -294,7 +281,7 @@ func registerOrgBinding(api *httpapi.API) {
 		}
 		var version int64
 		var status, oldWorkshop, oldLine, oldTeam, oldOrgUnit string
-		if err := api.DB.QueryRow(ctx, `SELECT version,status,COALESCE(workshop_org_id,''),COALESCE(line_org_id,''),COALESCE(team_org_id,''),COALESCE(org_unit_id,'')
+		if err := api.DBW.QueryRow(ctx, `SELECT version,status,COALESCE(workshop_org_id,''),COALESCE(line_org_id,''),COALESCE(team_org_id,''),COALESCE(org_unit_id,'')
 			FROM employee WHERE tenant_id=$1 AND id=$2`, p.TenantID, employeeID).Scan(&version, &status, &oldWorkshop, &oldLine, &oldTeam, &oldOrgUnit); err != nil {
 			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "人员不存在")
 		}
@@ -306,10 +293,10 @@ func registerOrgBinding(api *httpapi.API) {
 		}
 		/* 线长换线需先指定继任（简化校验：该员工是原线线长则拒绝） */
 		var oldLineID *string
-		_ = api.DB.QueryRow(ctx, `SELECT line_org_id FROM employee WHERE tenant_id=$1 AND id=$2`, p.TenantID, employeeID).Scan(&oldLineID)
+		_ = api.DBW.QueryRow(ctx, `SELECT line_org_id FROM employee WHERE tenant_id=$1 AND id=$2`, p.TenantID, employeeID).Scan(&oldLineID)
 		if oldLineID != nil && *oldLineID != "" {
 			var isManager bool
-			_ = api.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM org_unit WHERE tenant_id=$1 AND id=$2 AND manager_employee_id=$3)`, p.TenantID, *oldLineID, employeeID).Scan(&isManager)
+			_ = api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM org_unit WHERE tenant_id=$1 AND id=$2 AND manager_employee_id=$3)`, p.TenantID, *oldLineID, employeeID).Scan(&isManager)
 			if isManager && *oldLineID != in.LineOrgID {
 				return httpapi.Error(http.StatusConflict, "LINE_MANAGER_REQUIRED", "该员工是原产线线长，请先指定继任线长再换线")
 			}
@@ -369,7 +356,7 @@ func registerOrgBinding(api *httpapi.API) {
 		levelID := strings.TrimSpace(in.MgmtLevelID)
 		if levelID != "" {
 			var ok bool
-			if err := api.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mgmt_level WHERE tenant_id=$1 AND id=$2 AND status='active')`, p.TenantID, levelID).Scan(&ok); err != nil {
+			if err := api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mgmt_level WHERE tenant_id=$1 AND id=$2 AND status='active')`, p.TenantID, levelID).Scan(&ok); err != nil {
 				return err
 			}
 			if !ok {
@@ -377,10 +364,10 @@ func registerOrgBinding(api *httpapi.API) {
 			}
 		}
 		var before *string
-		if err := api.DB.QueryRow(ctx, `SELECT mgmt_level_id FROM user_account WHERE tenant_id=$1 AND employee_id=$2 LIMIT 1`, p.TenantID, employeeID).Scan(&before); err != nil {
+		if err := api.DBW.QueryRow(ctx, `SELECT mgmt_level_id FROM user_account WHERE tenant_id=$1 AND employee_id=$2 LIMIT 1`, p.TenantID, employeeID).Scan(&before); err != nil {
 			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "该人员没有登录账号")
 		}
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}
@@ -408,8 +395,8 @@ func registerDisable(api *httpapi.API) {
 		now := platform.Now()
 		/* 补偿现场：停用前账号/员工状态（不存在则为空，补偿空操作） */
 		var oldAccountStatus, oldEmployeeStatus string
-		_ = api.DB.QueryRow(ctx, `SELECT COALESCE((SELECT status FROM user_account WHERE tenant_id=$1 AND employee_id=$2 LIMIT 1),'')`, p.TenantID, employeeID).Scan(&oldAccountStatus)
-		_ = api.DB.QueryRow(ctx, `SELECT COALESCE((SELECT status FROM employee WHERE tenant_id=$1 AND id=$2),'')`, p.TenantID, employeeID).Scan(&oldEmployeeStatus)
+		_ = api.DBW.QueryRow(ctx, `SELECT COALESCE((SELECT status FROM user_account WHERE tenant_id=$1 AND employee_id=$2 LIMIT 1),'')`, p.TenantID, employeeID).Scan(&oldAccountStatus)
+		_ = api.DBW.QueryRow(ctx, `SELECT COALESCE((SELECT status FROM employee WHERE tenant_id=$1 AND id=$2),'')`, p.TenantID, employeeID).Scan(&oldEmployeeStatus)
 		payload := disablePayload{TenantID: p.TenantID, EmployeeID: employeeID, OldAccountStatus: oldAccountStatus, OldEmployeeStatus: oldEmployeeStatus, Now: now}
 		steps := disableSteps(payload, map[string]func(context.Context, *dualwrite.Tx) error{
 			"disable_account": func(ctx context.Context, tx *dualwrite.Tx) error {
@@ -434,6 +421,46 @@ func registerDisable(api *httpapi.API) {
 			return err
 		}
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"disabled": true})
+	})
+}
+
+func registerEnable(api *httpapi.API) {
+	/* 恢复停用的人员：账号置 active、员工档案置 active，并按档案当前归属重建主归属（无有效主归属时）。 */
+	api.Handle("POST /api/v1/people/{id}/enable", "identity:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		employeeID := r.PathValue("id")
+		ctx := r.Context()
+		now := platform.Now()
+		var exists bool
+		if err := api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND id=$2)`, p.TenantID, employeeID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "员工不存在")
+		}
+		payload := map[string]any{"tenant_id": p.TenantID, "employee_id": employeeID, "now": now}
+		steps := []dualwrite.SagaStep{
+			{Name: "enable_account", Do: func(ctx context.Context, tx *dualwrite.Tx) error {
+				return execTwo(ctx, tx, `UPDATE user_account SET status='active',version=version+1,updated_at=$3,updated_by=$4,updated_node=$5
+					WHERE tenant_id=$1 AND employee_id=$2 AND status<>'active'`, p.TenantID, employeeID, now, p.UserID, api.Config.NodeID)
+			}},
+			{Name: "activate_employee", Do: func(ctx context.Context, tx *dualwrite.Tx) error {
+				if err := execTwo(ctx, tx, `UPDATE employee SET status='active',version=version+1,updated_at=$3,updated_by=$4,updated_node=$5
+					WHERE tenant_id=$1 AND id=$2`, p.TenantID, employeeID, now, p.UserID, api.Config.NodeID); err != nil {
+					return err
+				}
+				/* 无有效主归属且档案仍保留归属字段时，重建主归属，避免活跃人员无归属（设计 4.6） */
+				return execTwo(ctx, tx, `INSERT INTO employee_org_binding(tenant_id,id,employee_id,workshop_org_id,line_org_id,team_org_id,is_primary,valid_from,change_reason,created_at,created_by,created_node)
+					SELECT e.tenant_id,'enb-'||e.id,e.id,e.workshop_org_id,e.line_org_id,e.team_org_id,TRUE,$3,'停用恢复',e.updated_at,$4,$5
+					FROM employee e
+					WHERE e.tenant_id=$1 AND e.id=$2 AND e.workshop_org_id IS NOT NULL AND e.line_org_id IS NOT NULL
+					AND NOT EXISTS(SELECT 1 FROM employee_org_binding b WHERE b.tenant_id=e.tenant_id AND b.employee_id=e.id AND b.is_primary AND b.valid_to IS NULL)`,
+					p.TenantID, employeeID, now, p.UserID, api.Config.NodeID)
+			}},
+		}
+		if err := api.Writer.RunSaga(ctx, p.TenantID, "person.enable", payload, steps); err != nil {
+			return err
+		}
+		return httpapi.JSON(w, http.StatusOK, map[string]any{"enabled": true})
 	})
 }
 

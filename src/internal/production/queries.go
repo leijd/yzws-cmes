@@ -21,7 +21,7 @@ func registerQueries(api *httpapi.API) {
 			"today_wages":      "SELECT COALESCE(SUM(amount),0)::text FROM piecework_entry WHERE tenant_id=$1 AND to_char(to_timestamp(created_at/1000000),'YYYY-MM-DD')=to_char(CURRENT_DATE,'YYYY-MM-DD')",
 		} {
 			var value any
-			if err := api.DB.QueryRow(r.Context(), query, p.TenantID).Scan(&value); err != nil {
+			if err := api.DBW.QueryRow(r.Context(), query, p.TenantID).Scan(&value); err != nil {
 				return err
 			}
 			metrics[key] = value
@@ -35,10 +35,10 @@ func registerQueries(api *httpapi.API) {
 	})
 	api.Handle("GET /api/v1/progress/work-orders/{id}", "progress:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var planned int64
-		if err := api.DB.QueryRow(r.Context(), "SELECT planned_product_qty FROM work_order WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&planned); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT planned_product_qty FROM work_order WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&planned); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "工单不存在")
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT s.product_process_id,s.process_code,s.process_name,s.planned_qty,COALESCE(SUM(t.approved_good_qty),0),COALESCE(SUM(t.pending_qty),0) FROM work_order_process_snapshot s LEFT JOIN production_task t ON t.tenant_id=s.tenant_id AND t.work_order_id=s.work_order_id AND t.product_process_id=s.product_process_id AND t.parent_task_id IS NOT NULL WHERE s.tenant_id=$1 AND s.work_order_id=$2 GROUP BY s.product_process_id,s.process_code,s.process_name,s.planned_qty,s.sequence_no ORDER BY s.sequence_no`, p.TenantID, r.PathValue("id"))
+		rows, err := api.DBW.Query(r.Context(), `SELECT s.product_process_id,s.process_code,s.process_name,s.planned_qty,COALESCE(SUM(t.approved_good_qty),0),COALESCE(SUM(t.pending_qty),0) FROM work_order_process_snapshot s LEFT JOIN production_task t ON t.tenant_id=s.tenant_id AND t.work_order_id=s.work_order_id AND t.product_process_id=s.product_process_id AND t.parent_task_id IS NOT NULL WHERE s.tenant_id=$1 AND s.work_order_id=$2 GROUP BY s.product_process_id,s.process_code,s.process_name,s.planned_qty,s.sequence_no ORDER BY s.sequence_no`, p.TenantID, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
@@ -86,7 +86,7 @@ func registerQueries(api *httpapi.API) {
 		return statistics(api, w, r, p, "worktime")
 	})
 	api.Handle("GET /api/v1/piecework/mine", "payroll:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT pe.id,pe.report_id,pe.qty,pe.unit_price::text,pe.coefficient::text,pe.amount::text,pe.entry_kind,pe.payroll_period,pe.created_at FROM piecework_entry pe WHERE pe.tenant_id=$1 AND pe.employee_id=$2 ORDER BY pe.created_at DESC LIMIT 200`, p.TenantID, p.EmployeeID)
+		rows, err := api.DBW.Query(r.Context(), `SELECT pe.id,pe.report_id,pe.qty,pe.unit_price::text,pe.coefficient::text,pe.amount::text,pe.entry_kind,pe.payroll_period,pe.created_at FROM piecework_entry pe WHERE pe.tenant_id=$1 AND pe.employee_id=$2 ORDER BY pe.created_at DESC LIMIT 200`, p.TenantID, p.EmployeeID)
 		if err != nil {
 			return err
 		}
@@ -113,8 +113,8 @@ func progressGroup(api *httpapi.API, w http.ResponseWriter, r *http.Request, p a
 		field = "COALESCE(e.name,'未派工')"
 		join = "LEFT JOIN employee e ON e.tenant_id=t.tenant_id AND e.id=t.employee_id"
 	}
-	query := fmt.Sprintf(`SELECT %s,COUNT(t.id),COALESCE(SUM(t.planned_qty),0),COALESCE(SUM(t.approved_good_qty),0),COALESCE(SUM(t.pending_qty),0) FROM production_task t JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id %s WHERE t.tenant_id=$1 AND t.parent_task_id IS NOT NULL GROUP BY %s ORDER BY %s`, field, join, field, field)
-	rows, err := api.DB.Query(r.Context(), query, p.TenantID)
+	query := fmt.Sprintf(`SELECT %s,COUNT(t.id),COALESCE(SUM(t.planned_qty),0),COALESCE(SUM(t.approved_good_qty),0),COALESCE(SUM(t.pending_qty),0) FROM production_task t JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id AND s.snapshot_version=t.snapshot_version %s WHERE t.tenant_id=$1 AND t.parent_task_id IS NOT NULL GROUP BY %s ORDER BY %s`, field, join, field, field)
+	rows, err := api.DBW.Query(r.Context(), query, p.TenantID)
 	if err != nil {
 		return err
 	}
@@ -127,7 +127,7 @@ func progressGroup(api *httpapi.API, w http.ResponseWriter, r *http.Request, p a
 		_ = name
 	}
 	rows.Close()
-	rows, err = api.DB.Query(r.Context(), query, p.TenantID)
+	rows, err = api.DBW.Query(r.Context(), query, p.TenantID)
 	if err != nil {
 		return err
 	}
@@ -162,7 +162,7 @@ func statistics(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth
 		selectValue = "(CASE WHEN wr.report_kind='reversal' THEN -wr.good_qty ELSE wr.good_qty END)*wr.standard_work_seconds"
 	}
 	query := fmt.Sprintf(`SELECT e.name,to_char(to_timestamp(%s/1000000) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD'),SUM(%s)::text FROM %s WHERE %s AND to_char(to_timestamp(%s/1000000) AT TIME ZONE 'Asia/Shanghai','YYYY-MM')=$2 GROUP BY e.name,2 ORDER BY e.name,2`, map[string]string{"wages": "pe.created_at", "output": "wr.occurred_at", "worktime": "wr.occurred_at"}[kind], selectValue, source, where, map[string]string{"wages": "pe.created_at", "output": "wr.occurred_at", "worktime": "wr.occurred_at"}[kind])
-	rows, err := api.DB.Query(r.Context(), query, p.TenantID, period)
+	rows, err := api.DBW.Query(r.Context(), query, p.TenantID, period)
 	if err != nil {
 		return err
 	}
@@ -198,7 +198,7 @@ func statistics(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth
 
 func registerSettings(api *httpapi.API) {
 	api.Handle("GET /api/v1/feature-settings", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT DISTINCT ON(setting_domain,setting_key) setting_domain,setting_key,setting_value,version,effective_at FROM feature_setting WHERE tenant_id=$1 ORDER BY setting_domain,setting_key,version DESC`, p.TenantID)
+		rows, err := api.DBW.Query(r.Context(), `SELECT DISTINCT ON(setting_domain,setting_key) setting_domain,setting_key,setting_value,version,effective_at FROM feature_setting WHERE tenant_id=$1 ORDER BY setting_domain,setting_key,version DESC`, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -229,14 +229,14 @@ func registerSettings(api *httpapi.API) {
 		}
 		body, _ := json.Marshal(in.Value)
 		id := platform.ID()
-		_, err := api.DB.Exec(r.Context(), `INSERT INTO feature_setting(tenant_id,id,setting_domain,setting_key,setting_value,version,effective_at,updated_by,change_reason,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$7)`, p.TenantID, id, r.PathValue("domain"), r.PathValue("key"), body, in.Version+1, platform.Now(), p.UserID, in.Reason)
+		_, err := api.DBW.Exec(r.Context(), `INSERT INTO feature_setting(tenant_id,id,setting_domain,setting_key,setting_value,version,effective_at,updated_by,change_reason,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$7)`, p.TenantID, id, r.PathValue("domain"), r.PathValue("key"), body, in.Version+1, platform.Now(), p.UserID, in.Reason)
 		if err != nil {
 			return httpapi.Error(409, "VERSION_CONFLICT", "设置版本已存在")
 		}
 		return httpapi.JSON(w, 200, map[string]any{"id": id, "version": in.Version + 1, "sync_status": "pending"})
 	})
 	api.Handle("GET /api/v1/audit-logs", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,request_id,actor_id,action,owner_type,owner_id,reason,created_node,created_at FROM audit_log WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 200`, p.TenantID)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,request_id,actor_id,action,owner_type,owner_id,reason,created_node,created_at FROM audit_log WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 200`, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -258,10 +258,10 @@ func registerSettings(api *httpapi.API) {
 func registerSync(api *httpapi.API) {
 	api.Handle("GET /api/v1/sync/status", "sync:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var pending, conflicts int64
-		if err := api.DB.QueryRow(r.Context(), "SELECT COUNT(*) FROM outbox_event WHERE tenant_id=$1 AND push_status='pending'", p.TenantID).Scan(&pending); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT COUNT(*) FROM outbox_event WHERE tenant_id=$1 AND push_status='pending'", p.TenantID).Scan(&pending); err != nil {
 			return err
 		}
-		if err := api.DB.QueryRow(r.Context(), "SELECT COUNT(*) FROM outbox_event WHERE tenant_id=$1 AND push_status='conflict'", p.TenantID).Scan(&conflicts); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT COUNT(*) FROM outbox_event WHERE tenant_id=$1 AND push_status='conflict'", p.TenantID).Scan(&conflicts); err != nil {
 			return err
 		}
 		return httpapi.JSON(w, 200, map[string]any{"node_id": api.Config.NodeID, "outbox_pending": pending, "conflicts": conflicts, "attachment_pending": 0, "online": true, "last_sync_at": nil})
@@ -277,7 +277,7 @@ func registerSync(api *httpapi.API) {
 		if in.Limit < 1 || in.Limit > 200 {
 			in.Limit = 100
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT event_id,origin_node_id,origin_seq,aggregate_type,aggregate_id,event_type,schema_version,occurred_at,payload,payload_sha256 FROM outbox_event WHERE tenant_id=$1 AND origin_seq>$2 ORDER BY origin_seq LIMIT $3`, p.TenantID, in.Cursor, in.Limit)
+		rows, err := api.DBW.Query(r.Context(), `SELECT event_id,origin_node_id,origin_seq,aggregate_type,aggregate_id,event_type,schema_version,occurred_at,payload,payload_sha256 FROM outbox_event WHERE tenant_id=$1 AND origin_seq>$2 ORDER BY origin_seq LIMIT $3`, p.TenantID, in.Cursor, in.Limit)
 		if err != nil {
 			return err
 		}

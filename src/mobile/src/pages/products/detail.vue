@@ -11,7 +11,7 @@
               <text class="title">{{ product.name }}</text>
               <text class="tag" :class="product.status === 'active' ? 'tag-green' : 'tag-gray'">{{ product.status === "active" ? "上架" : "草稿/隐藏" }}</text>
             </view>
-            <text class="muted">{{ product.product_code }} · {{ product.spec || "无规格" }} · {{ product.unit }} · v{{ product.version }}</text>
+            <text class="muted">{{ product.style_no || "—" }} · {{ product.spec || "无规格" }} · {{ product.unit }} · v{{ product.version }}</text>
           </view>
         </view>
         <view class="row between" style="margin-top: 16rpx">
@@ -21,7 +21,10 @@
 
       <view class="row between" style="margin: 24rpx 0 16rpx">
         <text class="section-title" style="margin: 0">工序配置（{{ processes.length }} 道）</text>
-        <button class="btn btn-solid btn-sm" @click="openProcessEdit">配置工序</button>
+        <view class="row gap8">
+          <button class="btn btn-outline btn-sm" @click="goTopology">拓扑图</button>
+          <button class="btn btn-solid btn-sm" @click="openProcessEdit">配置工序</button>
+        </view>
       </view>
       <view v-if="!processes.length" class="empty">尚未配置工序，工单无法下发</view>
       <view v-for="p in processes" :key="p.id" class="card">
@@ -85,13 +88,14 @@ import { onLoad } from "@dcloudio/uni-app";
 import { request } from "../../utils/request";
 
 interface Product {
-  id: string; product_code: string; name: string; spec?: string; unit: string;
+  id: string; style_no?: string; name: string; spec?: string; unit: string;
   status: string; version: number; sale_price?: string;
 }
 interface Process {
   id: string; process_id: string; process_code: string; name: string; sequence_no: number;
-  unit_price: string; report_ratio: string; is_critical: boolean;
+  unit_price: string; report_ratio: string; is_critical: boolean; node_x?: number; node_y?: number;
 }
+interface RouteEdge { from: string; to: string; }
 interface ProcessDef {
   id: string; process_code: string; name: string; default_unit_price: string; default_report_ratio: string;
 }
@@ -107,6 +111,7 @@ const loading = ref(false);
 const saving = ref(false);
 const product = ref<Product | null>(null);
 const processes = ref<Process[]>([]);
+const routeEdges = ref<RouteEdge[]>([]);
 const theoreticalPrice = ref("0");
 const processDefs = ref<ProcessDef[]>([]);
 const processDefNames = ref<string[]>([]);
@@ -120,10 +125,11 @@ async function load() {
   try {
     const [p, routes] = await Promise.all([
       request<Product>(`/products/${id.value}`, { silent: true }),
-      request<{ items: Process[]; theoretical_price: string }>(`/products/${id.value}/processes`, { silent: true }),
+      request<{ items: Process[]; edges?: RouteEdge[]; theoretical_price: string }>(`/products/${id.value}/processes`, { silent: true }),
     ]);
     product.value = p;
     processes.value = routes.items || [];
+    routeEdges.value = routes.edges || [];
     theoreticalPrice.value = routes.theoretical_price || "0";
   } catch (e) {
     uni.showToast({ title: (e as Error).message || "加载失败", icon: "none" });
@@ -163,22 +169,29 @@ async function saveProcesses() {
   if (!product.value) return;
   const items = routeForm.value.map((route, i) => {
     const def = processDefs.value[route.processIndex];
+    /* 保留该工序在拓扑图中的坐标，避免线性编辑保存后节点位置丢失 */
+    const prev = processes.value.find((p) => p.process_id === def?.id);
     return {
       process_id: def?.id || "",
       sequence_no: i + 1,
       unit_price: route.unit_price || "0",
       report_ratio: route.report_ratio || "1",
       standard_work_seconds: Number(route.standard_work_seconds || 0),
+      node_x: prev?.node_x || 0,
+      node_y: prev?.node_y || 0,
     };
   });
   for (const [i, item] of items.entries()) {
     if (!item.process_id) { formError.value = `第 ${i + 1} 道请选择工序`; return; }
   }
+  /* 后端为全量替换：回传已有拓扑连线（剔除端点已被移除的），避免在此页保存后连线被清空 */
+  const kept = new Set(items.map((it) => it.process_id));
+  const edges = routeEdges.value.filter((e) => kept.has(e.from) && kept.has(e.to));
   saving.value = true;
   try {
     await request(`/products/${id.value}/processes`, {
       method: "PUT",
-      data: { version: product.value.version, items },
+      data: { version: product.value.version, items, edges },
     });
     uni.showToast({ title: "工序已保存", icon: "none" });
     processSheet.value = false;
@@ -188,6 +201,10 @@ async function saveProcesses() {
   } finally {
     saving.value = false;
   }
+}
+
+function goTopology() {
+  uni.navigateTo({ url: `/pages/products/topology?id=${id.value}` });
 }
 
 function toggleVisibility() {

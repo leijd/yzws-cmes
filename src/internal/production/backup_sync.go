@@ -31,7 +31,7 @@ type backupManifest struct {
 
 func registerBackupSync(api *httpapi.API) {
 	api.Handle("GET /api/v1/backup-jobs", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,node_id,backup_type,status,includes_attachments,COALESCE(manifest_sha256,''),COALESCE(error,''),started_at,COALESCE(finished_at,0) FROM backup_job WHERE tenant_id=$1 ORDER BY started_at DESC LIMIT 100`, p.TenantID)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,node_id,backup_type,status,includes_attachments,COALESCE(manifest_sha256,''),COALESCE(error,''),started_at,COALESCE(finished_at,0) FROM backup_job WHERE tenant_id=$1 ORDER BY started_at DESC LIMIT 100`, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -65,7 +65,7 @@ func registerBackupSync(api *httpapi.API) {
 		}
 		id, now := platform.ID(), platform.Now()
 		tables := map[string]int64{}
-		rows, err := api.DB.Query(r.Context(), "SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")
+		rows, err := api.DBW.Query(r.Context(), "SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")
 		if err != nil {
 			return err
 		}
@@ -81,13 +81,13 @@ func registerBackupSync(api *httpapi.API) {
 		rows.Close()
 		for _, name := range names {
 			var count int64
-			if err := api.DB.QueryRow(r.Context(), `SELECT count(*) FROM `+quoteIdent(name)).Scan(&count); err != nil {
+			if err := api.DBW.QueryRow(r.Context(), `SELECT count(*) FROM `+quoteIdent(name)).Scan(&count); err != nil {
 				return err
 			}
 			tables[name] = count
 		}
 		var migrations []string
-		migRows, err := api.DB.Query(r.Context(), "SELECT version FROM schema_migration ORDER BY version")
+		migRows, err := api.DBW.Query(r.Context(), "SELECT version FROM schema_migration ORDER BY version")
 		if err != nil {
 			return err
 		}
@@ -101,7 +101,7 @@ func registerBackupSync(api *httpapi.API) {
 		}
 		migRows.Close()
 		var attachmentCount, attachmentBytes int64
-		_ = api.DB.QueryRow(r.Context(), "SELECT count(*),COALESCE(SUM(size_bytes),0) FROM attachment WHERE tenant_id=$1", p.TenantID).Scan(&attachmentCount, &attachmentBytes)
+		_ = api.DBW.QueryRow(r.Context(), "SELECT count(*),COALESCE(SUM(size_bytes),0) FROM attachment WHERE tenant_id=$1", p.TenantID).Scan(&attachmentCount, &attachmentBytes)
 		manifest := backupManifest{GeneratedAt: now, NodeID: api.Config.NodeID, TenantID: p.TenantID, Migrations: migrations, Tables: tables, AttachmentCount: attachmentCount, AttachmentBytes: attachmentBytes, IncludesAttach: in.IncludeAttachments, FormatVersion: 1}
 		body, err := json.Marshal(manifest)
 		if err != nil {
@@ -116,7 +116,7 @@ func registerBackupSync(api *httpapi.API) {
 		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), body, 0600); err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -138,7 +138,7 @@ func registerBackupSync(api *httpapi.API) {
 		var id, nodeID, backupType, status, storageKey, sha, errText string
 		var includes bool
 		var startedAt, finishedAt int64
-		if err := api.DB.QueryRow(r.Context(), `SELECT id,node_id,backup_type,status,COALESCE(storage_key,''),COALESCE(manifest_sha256,''),includes_attachments,COALESCE(error,''),started_at,COALESCE(finished_at,0) FROM backup_job WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&id, &nodeID, &backupType, &status, &storageKey, &sha, &includes, &errText, &startedAt, &finishedAt); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT id,node_id,backup_type,status,COALESCE(storage_key,''),COALESCE(manifest_sha256,''),includes_attachments,COALESCE(error,''),started_at,COALESCE(finished_at,0) FROM backup_job WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&id, &nodeID, &backupType, &status, &storageKey, &sha, &includes, &errText, &startedAt, &finishedAt); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "备份任务不存在")
 		}
 		var manifest any
@@ -150,7 +150,7 @@ func registerBackupSync(api *httpapi.API) {
 
 	api.Handle("POST /api/v1/backup-jobs/{id}/verify", "settings:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var storageKey, expected string
-		if err := api.DB.QueryRow(r.Context(), "SELECT COALESCE(storage_key,''),COALESCE(manifest_sha256,'') FROM backup_job WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&storageKey, &expected); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT COALESCE(storage_key,''),COALESCE(manifest_sha256,'') FROM backup_job WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&storageKey, &expected); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "备份任务不存在")
 		}
 		data, err := os.ReadFile(filepath.Join(api.Config.AttachmentDir, "backups", storageKey, "manifest.json"))
@@ -163,7 +163,7 @@ func registerBackupSync(api *httpapi.API) {
 		if expected == "" || actual != expected {
 			status = "failed"
 		}
-		if _, err := api.DB.Exec(r.Context(), "UPDATE backup_job SET status=$1,finished_at=$2 WHERE tenant_id=$3 AND id=$4", status, platform.Now(), p.TenantID, r.PathValue("id")); err != nil {
+		if _, err := api.DBW.Exec(r.Context(), "UPDATE backup_job SET status=$1,finished_at=$2 WHERE tenant_id=$3 AND id=$4", status, platform.Now(), p.TenantID, r.PathValue("id")); err != nil {
 			return err
 		}
 		return httpapi.JSON(w, 200, map[string]any{"id": r.PathValue("id"), "status": status, "match": status == "verified", "expected": expected, "actual": actual})
@@ -180,7 +180,7 @@ func registerBackupSync(api *httpapi.API) {
 			args = append(args, status)
 			where += " AND status=$" + strconv.Itoa(len(args))
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT id,event_id,aggregate_type,aggregate_id,conflict_code,COALESCE(incoming_value::text,''),COALESCE(current_value::text,''),status,COALESCE(resolution_type,''),COALESCE(resolved_by,''),COALESCE(resolved_at,0),created_at FROM sync_conflict WHERE `+where+` ORDER BY created_at DESC LIMIT 200`, args...)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,event_id,aggregate_type,aggregate_id,conflict_code,COALESCE(incoming_value::text,''),COALESCE(current_value::text,''),status,COALESCE(resolution_type,''),COALESCE(resolved_by,''),COALESCE(resolved_at,0),created_at FROM sync_conflict WHERE `+where+` ORDER BY created_at DESC LIMIT 200`, args...)
 		if err != nil {
 			return err
 		}
@@ -199,7 +199,7 @@ func registerBackupSync(api *httpapi.API) {
 
 	api.Handle("GET /api/v1/sync/conflicts/{id}", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var item map[string]any
-		if err := api.DB.QueryRow(r.Context(), `SELECT row_to_json(t) FROM (SELECT * FROM sync_conflict WHERE tenant_id=$1 AND id=$2) t`, p.TenantID, r.PathValue("id")).Scan(&item); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT row_to_json(t) FROM (SELECT * FROM sync_conflict WHERE tenant_id=$1 AND id=$2) t`, p.TenantID, r.PathValue("id")).Scan(&item); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return httpapi.Error(404, "NOT_FOUND", "冲突不存在")
 			}
@@ -227,7 +227,7 @@ func registerBackupSync(api *httpapi.API) {
 		if len(value) == 0 {
 			value = json.RawMessage(`{}`)
 		}
-		result, err := api.DB.Exec(r.Context(), `UPDATE sync_conflict SET status='resolved',resolution_type=$1,resolution_value=$2,resolved_by=$3,resolved_at=$4 WHERE tenant_id=$5 AND id=$6 AND status<>'resolved'`, in.ResolutionType, value, p.UserID, platform.Now(), p.TenantID, r.PathValue("id"))
+		result, err := api.DBW.Exec(r.Context(), `UPDATE sync_conflict SET status='resolved',resolution_type=$1,resolution_value=$2,resolved_by=$3,resolved_at=$4 WHERE tenant_id=$5 AND id=$6 AND status<>'resolved'`, in.ResolutionType, value, p.UserID, platform.Now(), p.TenantID, r.PathValue("id"))
 		if err != nil {
 			return err
 		}

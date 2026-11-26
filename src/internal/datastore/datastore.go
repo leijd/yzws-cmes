@@ -86,9 +86,9 @@ func (s *Store) ReadPool() *pgxpool.Pool {
 	return s.Plain
 }
 
-func (s *Store) WriteMode() string   { return s.writeMode }
-func (s *Store) ReadSource() string  { return s.readSource }
-func (s *Store) DualEnabled() bool   { return s.Secure != nil && s.writeMode == "both" }
+func (s *Store) WriteMode() string  { return s.writeMode }
+func (s *Store) ReadSource() string { return s.readSource }
+func (s *Store) DualEnabled() bool  { return s.Secure != nil && s.writeMode == "both" }
 
 /* WritePools 返回本次写入需要落地的库（both=两库；单写=目标库）。 */
 func (s *Store) WritePools() map[string]*pgxpool.Pool {

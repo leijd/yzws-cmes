@@ -87,7 +87,7 @@ func (s *Service) RevokeTrialEntryTokens(ctx context.Context, tenantID, phone st
 	if s.db == nil || tenantID == "" || phone == "" {
 		return nil
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO trial_entry_revocation(tenant_id,phone_hash,revoked_at)
+	_, err := s.dbw.Exec(ctx, `INSERT INTO trial_entry_revocation(tenant_id,phone_hash,revoked_at)
 		VALUES($1,$2,$3)
 		ON CONFLICT(tenant_id,phone_hash) DO UPDATE SET revoked_at=EXCLUDED.revoked_at`,
 		tenantID, platform.Hash([]byte(phone)), platform.Now())
@@ -224,7 +224,7 @@ func (s *Service) LoginTrialUser(ctx context.Context, phone, tenantCode, passwor
 		}
 	}
 	// 体验用户以手机号/微信为主要登录方式，不强制修改密码。
-	if _, err := s.db.Exec(ctx, `UPDATE user_account SET password_change_required=FALSE
+	if _, err := s.dbw.Exec(ctx, `UPDATE user_account SET password_change_required=FALSE
 		WHERE tenant_id=$1 AND id=$2`, tenantID, userID); err != nil {
 		return nil, err
 	}
@@ -270,11 +270,11 @@ func (s *Service) LoginByWechatDevice(ctx context.Context, deviceID, phone, tena
 	/* 只有开通「微信设备快捷登录」才持久化设备身份；关闭时清空绑定，
 	 * 避免关闭该验证后仍可凭已绑定设备扫码免短信登录。 */
 	if methods.Wechat {
-		if _, err := s.db.Exec(ctx, `UPDATE user_account SET wechat_unionid=$1,password_change_required=FALSE
+		if _, err := s.dbw.Exec(ctx, `UPDATE user_account SET wechat_unionid=$1,password_change_required=FALSE
 			WHERE tenant_id=$2 AND id=$3`, deviceID, tenantID, userID); err != nil {
 			return nil, err
 		}
-	} else if _, err := s.db.Exec(ctx, `UPDATE user_account SET wechat_unionid='',password_change_required=FALSE
+	} else if _, err := s.dbw.Exec(ctx, `UPDATE user_account SET wechat_unionid='',password_change_required=FALSE
 		WHERE tenant_id=$1 AND id=$2`, tenantID, userID); err != nil {
 		return nil, err
 	}

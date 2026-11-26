@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"clothp/internal/auth"
+	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
 	"clothp/internal/platform"
 	"github.com/jackc/pgx/v5"
@@ -13,8 +14,8 @@ import (
 
 func registerRework(api *httpapi.API) {
 	api.Handle("GET /api/v1/rework-orders", "work_order:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT rw.id,rw.rework_no,COALESCE(rw.inspection_id,rw.process_inspection_id),COALESCE(fi.inspection_no,pi.inspection_no),COALESCE(rw.work_order_id,fi.work_order_id),wo.work_order_code,pj.project_code,pr.product_code,pr.name,b.bundle_no,b.color,b.size,
-			rw.qty,rw.reported_qty,COALESCE(rw.process_code,''),COALESCE(rw.process_name,''),COALESCE(rw.employee_id,''),COALESCE(e.name,''),rw.status,COALESCE(rw.due_at,0),rw.reason,rw.version,rw.created_at,rw.source_type
+		rows, err := api.DB.Query(r.Context(), `SELECT rw.id,rw.rework_no,COALESCE(rw.inspection_id,rw.process_inspection_id),COALESCE(fi.inspection_no,pi.inspection_no),COALESCE(rw.work_order_id,fi.work_order_id),wo.work_order_code,pj.project_code,COALESCE(pj.style_no,''),pr.product_code,pr.name,b.bundle_no,b.color,b.size,
+			rw.qty,rw.reported_qty,COALESCE(rw.process_code,''),COALESCE(rw.process_name,''),COALESCE(rw.employee_id,''),COALESCE(e.name,''),rw.status,COALESCE(rw.due_at,0),rw.reason,rw.version,rw.created_at,rw.source_type,rw.kind
 			FROM rework_order rw
 			LEFT JOIN final_inspection fi ON fi.tenant_id=rw.tenant_id AND fi.id=rw.inspection_id
 			LEFT JOIN process_inspection pi ON pi.tenant_id=rw.tenant_id AND pi.id=rw.process_inspection_id
@@ -30,12 +31,12 @@ func registerRework(api *httpapi.API) {
 		defer rows.Close()
 		items := []map[string]any{}
 		for rows.Next() {
-			var id, no, inspectionID, inspectionNo, workOrderID, workOrderCode, projectCode, productCode, productName, bundleNo, color, size, processCode, processName, employeeID, employeeName, status, reason, sourceType string
+			var id, no, inspectionID, inspectionNo, workOrderID, workOrderCode, projectCode, styleNo, productCode, productName, bundleNo, color, size, processCode, processName, employeeID, employeeName, status, reason, sourceType, kind string
 			var qty, reportedQty, dueAt, version, createdAt int64
-			if err := rows.Scan(&id, &no, &inspectionID, &inspectionNo, &workOrderID, &workOrderCode, &projectCode, &productCode, &productName, &bundleNo, &color, &size, &qty, &reportedQty, &processCode, &processName, &employeeID, &employeeName, &status, &dueAt, &reason, &version, &createdAt, &sourceType); err != nil {
+			if err := rows.Scan(&id, &no, &inspectionID, &inspectionNo, &workOrderID, &workOrderCode, &projectCode, &styleNo, &productCode, &productName, &bundleNo, &color, &size, &qty, &reportedQty, &processCode, &processName, &employeeID, &employeeName, &status, &dueAt, &reason, &version, &createdAt, &sourceType, &kind); err != nil {
 				return err
 			}
-			items = append(items, map[string]any{"id": id, "rework_no": no, "inspection_id": inspectionID, "inspection_no": inspectionNo, "work_order_id": workOrderID, "work_order_code": workOrderCode, "project_code": projectCode, "product_code": productCode, "product_name": productName, "bundle_no": bundleNo, "color": color, "size": size, "qty": qty, "reported_qty": reportedQty, "process_code": processCode, "process_name": processName, "employee_id": employeeID, "employee_name": employeeName, "status": status, "due_at": dueAt, "reason": reason, "version": version, "created_at": createdAt, "source_type": sourceType})
+			items = append(items, map[string]any{"id": id, "rework_no": no, "inspection_id": inspectionID, "inspection_no": inspectionNo, "work_order_id": workOrderID, "work_order_code": workOrderCode, "project_code": projectCode, "style_no": styleNo, "product_code": productCode, "product_name": productName, "bundle_no": bundleNo, "color": color, "size": size, "qty": qty, "reported_qty": reportedQty, "process_code": processCode, "process_name": processName, "employee_id": employeeID, "employee_name": employeeName, "status": status, "due_at": dueAt, "reason": reason, "version": version, "created_at": createdAt, "source_type": sourceType, "kind": kind})
 		}
 		return httpapi.JSON(w, 200, map[string]any{"items": items})
 	})
@@ -43,6 +44,7 @@ func registerRework(api *httpapi.API) {
 	api.Handle("POST /api/v1/rework-orders", "work_order:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var in struct {
 			ReworkNo                string  `json:"rework_no"`
+			Kind                    string  `json:"kind"`
 			InspectionID            string  `json:"inspection_id"`
 			DefectRecordID          *string `json:"defect_record_id"`
 			TaskID                  *string `json:"task_id"`
@@ -55,46 +57,76 @@ func registerRework(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		if in.InspectionID == "" || in.Qty <= 0 || strings.TrimSpace(in.Reason) == "" {
-			return httpapi.Error(400, "VALIDATION_ERROR", "总检单、返工数量和返工原因必填")
+		kind := strings.TrimSpace(in.Kind)
+		if kind == "" {
+			kind = "rework"
 		}
-		tx, err := api.DB.Begin(r.Context())
+		if kind != "rework" && kind != "remake" {
+			return httpapi.Error(400, "VALIDATION_ERROR", "kind 只能是 rework 或 remake")
+		}
+		if in.InspectionID == "" || in.Qty <= 0 || strings.TrimSpace(in.Reason) == "" {
+			return httpapi.Error(400, "VALIDATION_ERROR", "总检单、数量和原因必填")
+		}
+		tx, err := dwBegin(r.Context(), api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(r.Context())
-		var reworkQty int64
-		var status string
-		if err := tx.QueryRow(r.Context(), "SELECT rework_qty,status FROM final_inspection WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, in.InspectionID).Scan(&reworkQty, &status); err != nil {
+		var reworkQty, scrappedQty int64
+		var status, fiBundleID string
+		if err := dwQ(tx).QueryRow(r.Context(), "SELECT rework_qty,scrapped_qty,status,bundle_id FROM final_inspection WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, in.InspectionID).Scan(&reworkQty, &scrappedQty, &status, &fiBundleID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return httpapi.Error(404, "NOT_FOUND", "总检记录不存在")
 			}
 			return err
 		}
 		if status != "confirmed" {
-			return httpapi.Error(409, "INVALID_STATE", "总检确认后才能创建返工单")
+			return httpapi.Error(409, "INVALID_STATE", "总检确认后才能创建返工/补做单")
 		}
-		var already int64
-		if err := tx.QueryRow(r.Context(), "SELECT COALESCE(SUM(qty),0) FROM rework_order WHERE tenant_id=$1 AND inspection_id=$2 AND status<>'cancelled'", p.TenantID, in.InspectionID).Scan(&already); err != nil {
-			return err
-		}
-		if already+in.Qty > reworkQty {
-			return httpapi.Error(400, "QUANTITY_EXCEEDED", "返工数量超过总检返工数")
+		if kind == "rework" {
+			var already int64
+			if err := dwQ(tx).QueryRow(r.Context(), "SELECT COALESCE(SUM(qty),0) FROM rework_order WHERE tenant_id=$1 AND inspection_id=$2 AND kind='rework' AND status<>'cancelled'", p.TenantID, in.InspectionID).Scan(&already); err != nil {
+				return err
+			}
+			if already+in.Qty > reworkQty {
+				return httpapi.Error(400, "QUANTITY_EXCEEDED", "返工数量超过总检返工数")
+			}
+		} else {
+			balance, err := scrappedBalance(r.Context(), dwQ(tx), p.TenantID, "final_inspection", in.InspectionID, scrappedQty)
+			if err != nil {
+				return err
+			}
+			if in.Qty > balance {
+				return httpapi.Error(400, "QUANTITY_EXCEEDED", "补做数量超过报废可补余额（可补 "+itoa(balance)+"）")
+			}
 		}
 		id := platform.ID()
 		reworkNo := strings.TrimSpace(in.ReworkNo)
 		if reworkNo == "" {
-			reworkNo = "RW-" + platform.ID()[:12]
+			prefix := "RW-"
+			if kind == "remake" {
+				prefix = "RM-"
+			}
+			reworkNo = prefix + platform.ID()[:12]
 		}
 		now := platform.Now()
-		if _, err := tx.Exec(r.Context(), `INSERT INTO rework_order(tenant_id,id,rework_no,inspection_id,defect_record_id,task_id,responsibility_process_id,employee_id,qty,due_at,status,reason,created_at,version,updated_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11,$12,1,$12)`, p.TenantID, id, reworkNo, in.InspectionID, in.DefectRecordID, in.TaskID, in.ResponsibilityProcessID, in.EmployeeID, in.Qty, in.DueAt, strings.TrimSpace(in.Reason), now); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO rework_order(tenant_id,id,rework_no,inspection_id,defect_record_id,task_id,responsibility_process_id,employee_id,qty,due_at,status,reason,created_at,version,updated_at,kind,origin_type,origin_id)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11,$12,1,$12,$13,'final_inspection',$4)`, p.TenantID, id, reworkNo, in.InspectionID, in.DefectRecordID, in.TaskID, in.ResponsibilityProcessID, in.EmployeeID, in.Qty, in.DueAt, strings.TrimSpace(in.Reason), now, kind); err != nil {
 			if isUniqueViolation(err) {
-				return httpapi.Error(409, "DUPLICATE_REWORK_NO", "返工单号已存在")
+				return httpapi.Error(409, "DUPLICATE_REWORK_NO", "返工/补做单号已存在")
 			}
 			return err
 		}
-		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "create", "rework_order", id, nil, in, ""); err != nil {
+		/* 补做：报废分量出、补做中分量入 */
+		if kind == "remake" {
+			if err := writeQualitySplit(r.Context(), tx, p, api.Config.NodeID, fiBundleID, "scrapped", "out", in.Qty, "", "final_inspection", in.InspectionID, "转补做："+reworkNo); err != nil {
+				return err
+			}
+			if err := writeQualitySplit(r.Context(), tx, p, api.Config.NodeID, fiBundleID, "remake", "in", in.Qty, "", "rework_order", id, "补做："+strings.TrimSpace(in.Reason)); err != nil {
+				return err
+			}
+		}
+		if err := httpapi.Audit(r.Context(), dwQ(tx), p, api.Config.NodeID, "create", "rework_order", id, nil, in, ""); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {
@@ -141,20 +173,20 @@ func registerRework(api *httpapi.API) {
 		if in.EmployeeID == "" {
 			return httpapi.Error(400, "VALIDATION_ERROR", "请选择返工人员")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := dwBegin(r.Context(), api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(r.Context())
 		var status string
 		var version int64
-		if err := tx.QueryRow(r.Context(), "SELECT status,version FROM rework_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&status, &version); err != nil {
+		if err := dwQ(tx).QueryRow(r.Context(), "SELECT status,version FROM rework_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&status, &version); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "返工单不存在")
 		}
 		if status == "completed" || status == "cancelled" {
 			return httpapi.Error(409, "INVALID_STATE", "已完成或已取消的返工单不能分派")
 		}
-		if _, err := tx.Exec(r.Context(), `UPDATE rework_order SET employee_id=$1,task_id=COALESCE($2,task_id),due_at=COALESCE($3,due_at),status='assigned',version=version+1,updated_at=$4 WHERE tenant_id=$5 AND id=$6`, in.EmployeeID, in.TaskID, in.DueAt, platform.Now(), p.TenantID, r.PathValue("id")); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, `UPDATE rework_order SET employee_id=$1,task_id=COALESCE($2,task_id),due_at=COALESCE($3,due_at),status='assigned',version=version+1,updated_at=$4 WHERE tenant_id=$5 AND id=$6`, in.EmployeeID, in.TaskID, in.DueAt, platform.Now(), p.TenantID, r.PathValue("id")); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {
@@ -177,14 +209,14 @@ func registerRework(api *httpapi.API) {
 		if p.EmployeeID == "" {
 			return httpapi.Error(400, "NO_EMPLOYEE_PROFILE", "当前账号未关联员工档案")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := dwBegin(r.Context(), api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(r.Context())
 		var status string
 		var orderQty, reportedQty, version int64
-		if err := tx.QueryRow(r.Context(), "SELECT status,qty,reported_qty,version FROM rework_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&status, &orderQty, &reportedQty, &version); err != nil {
+		if err := dwQ(tx).QueryRow(r.Context(), "SELECT status,qty,reported_qty,version FROM rework_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&status, &orderQty, &reportedQty, &version); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "返工单不存在")
 		}
 		if status == "completed" || status == "cancelled" {
@@ -194,10 +226,10 @@ func registerRework(api *httpapi.API) {
 			return httpapi.Error(400, "QUANTITY_EXCEEDED", "返工报工数量超过返工单数量")
 		}
 		now := platform.Now()
-		if _, err := tx.Exec(r.Context(), "UPDATE rework_order SET reported_qty=reported_qty+$1,reported_at=$2,reported_by=$3,status='reported',version=version+1,updated_at=$2 WHERE tenant_id=$4 AND id=$5", in.Qty, now, p.EmployeeID, p.TenantID, r.PathValue("id")); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, "UPDATE rework_order SET reported_qty=reported_qty+$1,reported_at=$2,reported_by=$3,status='reported',version=version+1,updated_at=$2 WHERE tenant_id=$4 AND id=$5", in.Qty, now, p.EmployeeID, p.TenantID, r.PathValue("id")); err != nil {
 			return err
 		}
-		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "report", "rework_order", r.PathValue("id"), map[string]any{"reported_qty": reportedQty}, map[string]any{"reported_qty": reportedQty + in.Qty}, in.Remark); err != nil {
+		if err := httpapi.Audit(r.Context(), dwQ(tx), p, api.Config.NodeID, "report", "rework_order", r.PathValue("id"), map[string]any{"reported_qty": reportedQty}, map[string]any{"reported_qty": reportedQty + in.Qty}, in.Remark); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {
@@ -227,15 +259,15 @@ func registerRework(api *httpapi.API) {
 		if in.InspectorEmployeeID == "" {
 			return httpapi.Error(400, "NO_EMPLOYEE_PROFILE", "当前账号未关联员工档案")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := dwBegin(r.Context(), api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(r.Context())
-		var inspectionID *string
-		var status string
+		var inspectionID, orderBundleID, processSnapshotID *string
+		var status, kind string
 		var orderQty, reportedQty int64
-		if err := tx.QueryRow(r.Context(), "SELECT inspection_id,status,qty,reported_qty FROM rework_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&inspectionID, &status, &orderQty, &reportedQty); err != nil {
+		if err := dwQ(tx).QueryRow(r.Context(), "SELECT inspection_id,status,qty,reported_qty,bundle_id,process_snapshot_id,kind FROM rework_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&inspectionID, &status, &orderQty, &reportedQty, &orderBundleID, &processSnapshotID, &kind); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "返工单不存在")
 		}
 		if status == "completed" || status == "cancelled" {
@@ -245,7 +277,7 @@ func registerRework(api *httpapi.API) {
 			return httpapi.Error(409, "REPORT_REQUIRED", "请先完成返工报工，再进行复检")
 		}
 		var doneQty int64
-		if err := tx.QueryRow(r.Context(), "SELECT COALESCE(SUM(inspected_qty),0) FROM reinspection WHERE tenant_id=$1 AND rework_order_id=$2", p.TenantID, r.PathValue("id")).Scan(&doneQty); err != nil {
+		if err := dwQ(tx).QueryRow(r.Context(), "SELECT COALESCE(SUM(inspected_qty),0) FROM reinspection WHERE tenant_id=$1 AND rework_order_id=$2", p.TenantID, r.PathValue("id")).Scan(&doneQty); err != nil {
 			return err
 		}
 		if doneQty+in.InspectedQty > reportedQty {
@@ -253,19 +285,54 @@ func registerRework(api *httpapi.API) {
 		}
 		id := platform.ID()
 		now := platform.Now()
-		if _, err := tx.Exec(r.Context(), `INSERT INTO reinspection(tenant_id,id,rework_order_id,inspected_qty,passed_qty,rework_qty,scrapped_qty,inspector_employee_id,inspection_id,remark,created_at,updated_at)
+		if err := dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO reinspection(tenant_id,id,rework_order_id,inspected_qty,passed_qty,rework_qty,scrapped_qty,inspector_employee_id,inspection_id,remark,created_at,updated_at)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)`, p.TenantID, id, r.PathValue("id"), in.InspectedQty, in.PassedQty, in.ReworkQty, in.ScrappedQty, in.InspectorEmployeeID, inspectionID, optionalText(&in.Remark), now); err != nil {
 			return err
 		}
 		if in.PassedQty > 0 && inspectionID != nil {
 			var inspectionNo, workOrderID, bundleID string
 			var originalInspected int64
-			if err := tx.QueryRow(r.Context(), "SELECT inspection_no,work_order_id,bundle_id,inspected_qty FROM final_inspection WHERE tenant_id=$1 AND id=$2", p.TenantID, *inspectionID).Scan(&inspectionNo, &workOrderID, &bundleID, &originalInspected); err != nil {
+			if err := dwQ(tx).QueryRow(r.Context(), "SELECT inspection_no,work_order_id,bundle_id,inspected_qty FROM final_inspection WHERE tenant_id=$1 AND id=$2", p.TenantID, *inspectionID).Scan(&inspectionNo, &workOrderID, &bundleID, &originalInspected); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(r.Context(), `INSERT INTO final_inspection(tenant_id,id,inspection_no,work_order_id,bundle_id,inspected_qty,passed_qty,rework_qty,scrapped_qty,inspector_employee_id,inspection_date,handling_result,status,original_inspection_id,remark,created_at,created_by,created_node,version,updated_at)
+			if err := dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO final_inspection(tenant_id,id,inspection_no,work_order_id,bundle_id,inspected_qty,passed_qty,rework_qty,scrapped_qty,inspector_employee_id,inspection_date,handling_result,status,original_inspection_id,remark,created_at,created_by,created_node,version,updated_at)
 				VALUES($1,$2,$3,$4,$5,$6,$6,0,0,$7,$8,'rework_passed','confirmed',$9,$10,$8,$11,$12,1,$8)`, p.TenantID, platform.ID(), inspectionNo+"-R"+platform.ID()[:6], workOrderID, bundleID, in.PassedQty, in.InspectorEmployeeID, now, inspectionID, optionalText(&in.Remark), p.UserID, api.Config.NodeID); err != nil {
 				return err
+			}
+		}
+		/* C.5.3 质量分流台账：复检合格回到合格在流，再报废从返工/补做中转到报废分量 */
+		splitBundleID := ""
+		if orderBundleID != nil {
+			splitBundleID = *orderBundleID
+		}
+		if splitBundleID == "" && inspectionID != nil {
+			if err := dwQ(tx).QueryRow(r.Context(), "SELECT bundle_id FROM final_inspection WHERE tenant_id=$1 AND id=$2", p.TenantID, *inspectionID).Scan(&splitBundleID); err != nil {
+				return err
+			}
+		}
+		if splitBundleID != "" {
+			snapID := ""
+			if processSnapshotID != nil {
+				snapID = *processSnapshotID
+			}
+			if kind != "remake" {
+				kind = "rework"
+			}
+			if in.PassedQty > 0 {
+				if err := writeQualitySplit(r.Context(), tx, p, api.Config.NodeID, splitBundleID, kind, "out", in.PassedQty, snapID, "rework_order", r.PathValue("id"), "复检合格"); err != nil {
+					return err
+				}
+				if err := writeQualitySplit(r.Context(), tx, p, api.Config.NodeID, splitBundleID, "normal", "in", in.PassedQty, snapID, "rework_order", r.PathValue("id"), "复检合格回流"); err != nil {
+					return err
+				}
+			}
+			if in.ScrappedQty > 0 {
+				if err := writeQualitySplit(r.Context(), tx, p, api.Config.NodeID, splitBundleID, kind, "out", in.ScrappedQty, snapID, "rework_order", r.PathValue("id"), "复检报废"); err != nil {
+					return err
+				}
+				if err := writeQualitySplit(r.Context(), tx, p, api.Config.NodeID, splitBundleID, "scrapped", "in", in.ScrappedQty, snapID, "rework_order", r.PathValue("id"), "复检报废"); err != nil {
+					return err
+				}
 			}
 		}
 		nextStatus := status
@@ -274,10 +341,10 @@ func registerRework(api *httpapi.API) {
 		} else {
 			nextStatus = "assigned"
 		}
-		if _, err := tx.Exec(r.Context(), "UPDATE rework_order SET status=$1,version=version+1,updated_at=$2 WHERE tenant_id=$3 AND id=$4", nextStatus, now, p.TenantID, r.PathValue("id")); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, "UPDATE rework_order SET status=$1,version=version+1,updated_at=$2 WHERE tenant_id=$3 AND id=$4", nextStatus, now, p.TenantID, r.PathValue("id")); err != nil {
 			return err
 		}
-		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "reinspect", "rework_order", r.PathValue("id"), nil, in, ""); err != nil {
+		if err := httpapi.Audit(r.Context(), dwQ(tx), p, api.Config.NodeID, "reinspect", "rework_order", r.PathValue("id"), nil, in, ""); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {

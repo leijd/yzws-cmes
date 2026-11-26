@@ -16,7 +16,7 @@
             <text class="title" style="font-size: 28rpx">{{ r.receipt_no }}</text>
             <text class="tag" :class="statusCls(r.status)">{{ statusText(r.status) }}{{ r.custody ? "·代管" : "" }}</text>
           </view>
-          <text class="muted">{{ r.customer_name || r.project_code || "—" }} · {{ r.style_no || r.product_code || "" }} {{ r.product_name || "" }}</text>
+          <text class="muted">{{ r.customer_name || r.project_code || "—" }} · {{ r.style_no || "" }} {{ r.product_name || "" }}</text>
         </view>
       </view>
       <view class="row between" style="margin-top: 14rpx">
@@ -318,7 +318,7 @@ const detailSummaryRows = computed(() => {
   return [
     { label: "客户", value: h.customer_name },
     { label: "产品名称", value: h.product_name },
-    { label: "款号", value: h.style_no || h.product_code },
+    { label: "款号", value: h.style_no || "" },
     { label: "状态", value: h.custody ? `${statusText(h.status)}·代管` : statusText(h.status) },
     { label: "项目", value: h.project_code },
     { label: "仓库", value: h.warehouse_name },

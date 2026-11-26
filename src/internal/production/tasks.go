@@ -28,7 +28,7 @@ func registerTasks(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		result, err := api.DB.Exec(r.Context(), `UPDATE production_task SET planned_qty=$1,unit_price=$2,standard_work_seconds=$3,planned_start_at=$4,planned_end_at=$5,remark=$6,version=version+1,updated_at=$7,updated_by=$8,updated_node=$9 WHERE tenant_id=$10 AND id=$11 AND version=$12 AND $1>=reported_qty`, in.PlannedQty, in.UnitPrice, in.StandardWorkSeconds, in.PlannedStartAt, in.PlannedEndAt, in.Remark, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id"), in.Version)
+		result, err := api.DBW.Exec(r.Context(), `UPDATE production_task SET planned_qty=$1,unit_price=$2,standard_work_seconds=$3,planned_start_at=$4,planned_end_at=$5,remark=$6,version=version+1,updated_at=$7,updated_by=$8,updated_node=$9 WHERE tenant_id=$10 AND id=$11 AND version=$12 AND $1>=reported_qty`, in.PlannedQty, in.UnitPrice, in.StandardWorkSeconds, in.PlannedStartAt, in.PlannedEndAt, in.Remark, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id"), in.Version)
 		if err != nil {
 			return err
 		}
@@ -47,7 +47,7 @@ func registerTasks(api *httpapi.API) {
 			if err := httpapi.Decode(r, &in); err != nil {
 				return err
 			}
-			result, err := api.DB.Exec(r.Context(), fmt.Sprintf(`UPDATE production_task SET status=$1,actual_start_at=CASE WHEN $1='in_progress' THEN COALESCE(actual_start_at,$2) ELSE actual_start_at END,actual_end_at=CASE WHEN $1='completed' THEN $2 ELSE actual_end_at END,version=version+1,updated_at=$2,updated_by=$3,updated_node=$4 WHERE tenant_id=$5 AND id=$6 AND version=$7`), status, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id"), in.Version)
+			result, err := api.DBW.Exec(r.Context(), fmt.Sprintf(`UPDATE production_task SET status=$1,actual_start_at=CASE WHEN $1='in_progress' THEN COALESCE(actual_start_at,$2) ELSE actual_start_at END,actual_end_at=CASE WHEN $1='completed' THEN $2 ELSE actual_end_at END,version=version+1,updated_at=$2,updated_by=$3,updated_node=$4 WHERE tenant_id=$5 AND id=$6 AND version=$7`), status, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id"), in.Version)
 			if err != nil {
 				return err
 			}
@@ -58,7 +58,7 @@ func registerTasks(api *httpapi.API) {
 		})
 	}
 	api.Handle("GET /api/v1/production-tasks/{id}/reports", "report:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,report_kind,good_qty,defect_qty,employee_id,unit_price::text,review_status,occurred_at FROM work_report WHERE tenant_id=$1 AND task_id=$2 ORDER BY occurred_at DESC,id`, p.TenantID, r.PathValue("id"))
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,report_kind,good_qty,defect_qty,employee_id,unit_price::text,review_status,occurred_at FROM work_report WHERE tenant_id=$1 AND task_id=$2 ORDER BY occurred_at DESC,id`, p.TenantID, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
@@ -77,7 +77,7 @@ func registerTasks(api *httpapi.API) {
 }
 
 func taskSelect() string {
-	return `SELECT t.id,t.work_order_id,t.product_process_id,t.parent_task_id,t.department_id,t.employee_id,e.name,s.process_code,s.process_name,s.id,t.planned_qty,t.reported_qty,t.approved_good_qty,t.pending_qty,t.planned_qty-t.reported_qty,t.unit_price::text,t.report_ratio::text,t.standard_work_seconds,t.status,t.version,w.report_mode FROM production_task t JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id JOIN work_order w ON w.tenant_id=t.tenant_id AND w.id=t.work_order_id LEFT JOIN employee e ON e.tenant_id=t.tenant_id AND e.id=t.employee_id`
+	return `SELECT t.id,t.work_order_id,t.product_process_id,t.parent_task_id,t.department_id,t.employee_id,e.name,s.process_code,s.process_name,s.id,t.planned_qty,t.reported_qty,t.approved_good_qty,t.pending_qty,t.planned_qty-t.reported_qty,t.unit_price::text,t.report_ratio::text,t.standard_work_seconds,t.status,t.version,w.report_mode FROM production_task t JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id AND s.snapshot_version=t.snapshot_version JOIN work_order w ON w.tenant_id=t.tenant_id AND w.id=t.work_order_id LEFT JOIN employee e ON e.tenant_id=t.tenant_id AND e.id=t.employee_id`
 }
 
 func canViewAllTasks(p auth.Principal) bool {
@@ -124,7 +124,7 @@ func listTasks(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.
 	scopeCond, scopeArgs := access.OrgScopeSQL("e", len(args)+1)
 	args = append(args, scopeArgs...)
 	where += scopeCond
-	rows, err := api.DB.Query(r.Context(), taskSelect()+" WHERE "+where+" ORDER BY t.id DESC LIMIT 200", args...)
+	rows, err := api.DBW.Query(r.Context(), taskSelect()+" WHERE "+where+" ORDER BY t.id DESC LIMIT 200", args...)
 	if err != nil {
 		return err
 	}
@@ -186,7 +186,7 @@ func listTasks(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.
 	return httpapi.JSON(w, 200, map[string]any{"items": items, "has_more": false})
 }
 func getTask(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	item, err := scanTask(api.DB.QueryRow(r.Context(), taskSelect()+" WHERE t.tenant_id=$1 AND t.id=$2", p.TenantID, r.PathValue("id")))
+	item, err := scanTask(api.DBW.QueryRow(r.Context(), taskSelect()+" WHERE t.tenant_id=$1 AND t.id=$2", p.TenantID, r.PathValue("id")))
 	if err == pgx.ErrNoRows {
 		return httpapi.Error(404, "NOT_FOUND", "任务不存在")
 	}
@@ -209,7 +209,7 @@ func getTask(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Pr
 		employeeID, _ := item["employee_id"].(*string)
 		var workshopID, lineID, teamID *string
 		if employeeID != nil {
-			_ = api.DB.QueryRow(r.Context(), `SELECT workshop_org_id,line_org_id,team_org_id FROM employee WHERE tenant_id=$1 AND id=$2`, p.TenantID, *employeeID).Scan(&workshopID, &lineID, &teamID)
+			_ = api.DBW.QueryRow(r.Context(), `SELECT workshop_org_id,line_org_id,team_org_id FROM employee WHERE tenant_id=$1 AND id=$2`, p.TenantID, *employeeID).Scan(&workshopID, &lineID, &teamID)
 		}
 		var emp string
 		if employeeID != nil {
@@ -244,7 +244,7 @@ func assignTask(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth
 	if len(in.Assignments) == 0 {
 		return httpapi.Error(400, "VALIDATION_ERROR", "至少选择一名员工")
 	}
-	tx, err := api.DB.Begin(r.Context())
+	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}

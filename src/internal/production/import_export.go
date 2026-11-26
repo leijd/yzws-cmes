@@ -28,7 +28,7 @@ type importRow struct {
 
 func registerImportExport(api *httpapi.API) {
 	api.Handle("GET /api/v1/export-jobs", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,job_type,filter_snapshot::text,status,progress,COALESCE(error,''),created_at FROM export_job WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, p.TenantID)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,job_type,filter_snapshot::text,status,progress,COALESCE(error,''),created_at FROM export_job WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -85,7 +85,7 @@ func registerImportExport(api *httpapi.API) {
 			return err
 		}
 		attachmentID := platform.ID()
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -109,7 +109,7 @@ func registerImportExport(api *httpapi.API) {
 		var id, jobType, status, storageKey, errText string
 		var progress int
 		var createdAt int64
-		if err := api.DB.QueryRow(r.Context(), "SELECT id,job_type,status,progress,COALESCE(storage_key,''),COALESCE(error,''),created_at FROM export_job WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&id, &jobType, &status, &progress, &storageKey, &errText, &createdAt); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT id,job_type,status,progress,COALESCE(storage_key,''),COALESCE(error,''),created_at FROM export_job WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&id, &jobType, &status, &progress, &storageKey, &errText, &createdAt); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "导出任务不存在")
 		}
 		return httpapi.JSON(w, 200, map[string]any{"id": id, "job_type": jobType, "status": status, "progress": progress, "attachment_id": storageKey, "error": errText, "created_at": createdAt, "download": "/api/v1/export-jobs/" + id + "/content"})
@@ -117,11 +117,11 @@ func registerImportExport(api *httpapi.API) {
 
 	api.Handle("GET /api/v1/export-jobs/{id}/content", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var attachmentID, jobType string
-		if err := api.DB.QueryRow(r.Context(), "SELECT COALESCE(storage_key,''),job_type FROM export_job WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&attachmentID, &jobType); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT COALESCE(storage_key,''),job_type FROM export_job WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&attachmentID, &jobType); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "导出任务不存在")
 		}
 		var storageKey string
-		if err := api.DB.QueryRow(r.Context(), "SELECT storage_key FROM attachment WHERE tenant_id=$1 AND id=$2", p.TenantID, attachmentID).Scan(&storageKey); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT storage_key FROM attachment WHERE tenant_id=$1 AND id=$2", p.TenantID, attachmentID).Scan(&storageKey); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "导出文件不存在")
 		}
 		path := filepath.Join(api.Config.AttachmentDir, storageKey, "content")
@@ -137,7 +137,7 @@ func registerImportExport(api *httpapi.API) {
 	})
 
 	api.Handle("GET /api/v1/import-jobs", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,job_type,status,total_rows,success_rows,error_rows,COALESCE(result_attachment_id,''),created_at FROM import_job WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, p.TenantID)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,job_type,status,total_rows,success_rows,error_rows,COALESCE(result_attachment_id,''),created_at FROM import_job WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -179,7 +179,7 @@ func registerImportExport(api *httpapi.API) {
 		if failed > 0 {
 			status = "validated"
 		}
-		if _, err := api.DB.Exec(r.Context(), `INSERT INTO import_job(tenant_id,id,job_type,source_attachment_id,requested_by,status,total_rows,success_rows,error_rows,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)`, p.TenantID, id, in.JobType, in.SourceAttachmentID, p.UserID, status, total, success, failed, now); err != nil {
+		if _, err := api.DBW.Exec(r.Context(), `INSERT INTO import_job(tenant_id,id,job_type,source_attachment_id,requested_by,status,total_rows,success_rows,error_rows,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)`, p.TenantID, id, in.JobType, in.SourceAttachmentID, p.UserID, status, total, success, failed, now); err != nil {
 			return err
 		}
 		result := map[string]any{"id": id, "status": status, "total_rows": total, "success_rows": success, "error_rows": failed}
@@ -193,14 +193,14 @@ func registerImportExport(api *httpapi.API) {
 		var id, jobType, status, source, result string
 		var total, success, failed int
 		var createdAt int64
-		if err := api.DB.QueryRow(r.Context(), `SELECT id,job_type,status,total_rows,success_rows,error_rows,source_attachment_id,COALESCE(result_attachment_id,''),created_at FROM import_job WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&id, &jobType, &status, &total, &success, &failed, &source, &result, &createdAt); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT id,job_type,status,total_rows,success_rows,error_rows,source_attachment_id,COALESCE(result_attachment_id,''),created_at FROM import_job WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&id, &jobType, &status, &total, &success, &failed, &source, &result, &createdAt); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "导入任务不存在")
 		}
 		return httpapi.JSON(w, 200, map[string]any{"id": id, "job_type": jobType, "status": status, "total_rows": total, "success_rows": success, "error_rows": failed, "source_attachment_id": source, "result_attachment_id": result, "created_at": createdAt})
 	})
 
 	api.Handle("GET /api/v1/import-jobs/{id}/errors", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT row_no,COALESCE(field_key,''),error_code,message,COALESCE(raw_value,'') FROM import_job_error WHERE tenant_id=$1 AND import_job_id=$2 ORDER BY row_no LIMIT 1000`, p.TenantID, r.PathValue("id"))
+		rows, err := api.DBW.Query(r.Context(), `SELECT row_no,COALESCE(field_key,''),error_code,message,COALESCE(raw_value,'') FROM import_job_error WHERE tenant_id=$1 AND import_job_id=$2 ORDER BY row_no LIMIT 1000`, p.TenantID, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
@@ -219,7 +219,7 @@ func registerImportExport(api *httpapi.API) {
 
 	api.Handle("POST /api/v1/import-jobs/{id}/validate", "settings:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var source string
-		if err := api.DB.QueryRow(r.Context(), "SELECT source_attachment_id FROM import_job WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&source); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT source_attachment_id FROM import_job WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&source); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "导入任务不存在")
 		}
 		total, success, failed, err := validateEmployeeImport(r.Context(), api, p.TenantID, source, r.PathValue("id"))
@@ -227,7 +227,7 @@ func registerImportExport(api *httpapi.API) {
 			return err
 		}
 		status := "validated"
-		if _, err := api.DB.Exec(r.Context(), "UPDATE import_job SET status=$1,total_rows=$2,success_rows=$3,error_rows=$4,updated_at=$5 WHERE tenant_id=$6 AND id=$7", status, total, success, failed, platform.Now(), p.TenantID, r.PathValue("id")); err != nil {
+		if _, err := api.DBW.Exec(r.Context(), "UPDATE import_job SET status=$1,total_rows=$2,success_rows=$3,error_rows=$4,updated_at=$5 WHERE tenant_id=$6 AND id=$7", status, total, success, failed, platform.Now(), p.TenantID, r.PathValue("id")); err != nil {
 			return err
 		}
 		return httpapi.JSON(w, 200, map[string]any{"id": r.PathValue("id"), "status": status, "total_rows": total, "success_rows": success, "error_rows": failed})
@@ -235,7 +235,7 @@ func registerImportExport(api *httpapi.API) {
 
 	api.Handle("POST /api/v1/import-jobs/{id}/commit", "settings:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var source, status string
-		if err := api.DB.QueryRow(r.Context(), "SELECT source_attachment_id,status FROM import_job WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&source, &status); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT source_attachment_id,status FROM import_job WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&source, &status); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "导入任务不存在")
 		}
 		if status == "committed" {
@@ -245,7 +245,7 @@ func registerImportExport(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -288,7 +288,7 @@ func registerImportExport(api *httpapi.API) {
 func exportRecords(ctx context.Context, api *httpapi.API, tenantID, jobType string, filter json.RawMessage) ([]string, [][]string, error) {
 	switch jobType {
 	case "employees":
-		rows, err := api.DB.Query(ctx, `SELECT employee_no,name,COALESCE(position,''),COALESCE(workshop,''),COALESCE(production_line,''),status FROM employee WHERE tenant_id=$1 ORDER BY employee_no`, tenantID)
+		rows, err := api.DBW.Query(ctx, `SELECT employee_no,name,COALESCE(position,''),COALESCE(workshop,''),COALESCE(production_line,''),status FROM employee WHERE tenant_id=$1 ORDER BY employee_no`, tenantID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -310,7 +310,7 @@ func exportRecords(ctx context.Context, api *httpapi.API, tenantID, jobType stri
 		if options.Period == "" {
 			options.Period = time.Now().Format("2006-01")
 		}
-		rows, err := api.DB.Query(ctx, `SELECT e.employee_no,e.name,s.gross_amount::text,s.net_amount::text,s.paid_amount::text,s.outstanding_amount::text,s.status FROM payroll_sheet s JOIN employee e ON e.tenant_id=s.tenant_id AND e.id=s.employee_id WHERE s.tenant_id=$1 AND s.payroll_period=$2 ORDER BY e.employee_no`, tenantID, options.Period)
+		rows, err := api.DBW.Query(ctx, `SELECT e.employee_no,e.name,s.gross_amount::text,s.net_amount::text,s.paid_amount::text,s.outstanding_amount::text,s.status FROM payroll_sheet s JOIN employee e ON e.tenant_id=s.tenant_id AND e.id=s.employee_id WHERE s.tenant_id=$1 AND s.payroll_period=$2 ORDER BY e.employee_no`, tenantID, options.Period)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -330,7 +330,7 @@ func exportRecords(ctx context.Context, api *httpapi.API, tenantID, jobType stri
 
 func readEmployeeImport(ctx context.Context, api *httpapi.API, tenantID, attachmentID string) ([]importRow, error) {
 	var storageKey string
-	if err := api.DB.QueryRow(ctx, "SELECT storage_key FROM attachment WHERE tenant_id=$1 AND id=$2", tenantID, attachmentID).Scan(&storageKey); err != nil {
+	if err := api.DBW.QueryRow(ctx, "SELECT storage_key FROM attachment WHERE tenant_id=$1 AND id=$2", tenantID, attachmentID).Scan(&storageKey); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, httpapi.Error(404, "NOT_FOUND", "导入文件不存在")
 		}
@@ -390,7 +390,7 @@ func validateEmployeeImport(ctx context.Context, api *httpapi.API, tenantID, att
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	if _, err := api.DB.Exec(ctx, "DELETE FROM import_job_error WHERE tenant_id=$1 AND import_job_id=$2", tenantID, jobID); err != nil {
+	if _, err := api.DBW.Exec(ctx, "DELETE FROM import_job_error WHERE tenant_id=$1 AND import_job_id=$2", tenantID, jobID); err != nil {
 		return 0, 0, 0, err
 	}
 	seen := map[string]bool{}
@@ -410,7 +410,7 @@ func validateEmployeeImport(ctx context.Context, api *httpapi.API, tenantID, att
 		if row.EmployeeNo != "" {
 			seen[row.EmployeeNo] = true
 			var exists bool
-			if err := api.DB.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND employee_no=$2)", tenantID, row.EmployeeNo).Scan(&exists); err != nil {
+			if err := api.DBW.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND employee_no=$2)", tenantID, row.EmployeeNo).Scan(&exists); err != nil {
 				return 0, 0, 0, err
 			}
 			if exists {
@@ -423,7 +423,7 @@ func validateEmployeeImport(ctx context.Context, api *httpapi.API, tenantID, att
 		}
 		failed++
 		for _, problem := range problems {
-			if _, err := api.DB.Exec(ctx, `INSERT INTO import_job_error(tenant_id,id,import_job_id,row_no,field_key,error_code,message,raw_value) VALUES($1,$2,$3,$4,'employee_no','INVALID_ROW',$5,$6)`, tenantID, platform.ID(), jobID, rowNo, problem, row.EmployeeNo); err != nil {
+			if _, err := api.DBW.Exec(ctx, `INSERT INTO import_job_error(tenant_id,id,import_job_id,row_no,field_key,error_code,message,raw_value) VALUES($1,$2,$3,$4,'employee_no','INVALID_ROW',$5,$6)`, tenantID, platform.ID(), jobID, rowNo, problem, row.EmployeeNo); err != nil {
 				return 0, 0, 0, err
 			}
 		}

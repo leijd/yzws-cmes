@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"clothp/internal/auth"
+	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
 	"clothp/internal/platform"
 	"github.com/jackc/pgx/v5"
@@ -56,13 +57,13 @@ func registerCollaborations(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "ROLE_INVALID", "my_role 仅支持 consignor/contractor")
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
 		var peerID, peerStatus string
-		if err := tx.QueryRow(ctx, `SELECT id,status FROM tenant WHERE code=$1 OR short_code=$1`,
+		if err := qtx(tx).QueryRow(ctx, `SELECT id,status FROM tenant WHERE code=$1 OR short_code=$1`,
 			strings.TrimSpace(in.PeerTenantCode)).Scan(&peerID, &peerStatus); err != nil {
 			return httpapi.Error(http.StatusBadRequest, "TENANT_NOT_FOUND", "未找到该系统租户，请核对租户编码")
 		}
@@ -78,7 +79,7 @@ func registerCollaborations(api *httpapi.API) {
 		}
 		id := platform.ID()
 		now := platform.Now()
-		if _, err := tx.Exec(ctx, `INSERT INTO tenant_collaboration(id,consignor_tenant_id,contractor_tenant_id,status,
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO tenant_collaboration(id,consignor_tenant_id,contractor_tenant_id,status,
 			proposed_tenant_id,proposed_by,proposed_at,scope_note,created_at,created_by,created_node,updated_at,updated_by,updated_node,version)
 			VALUES($1,$2,$3,'pending',$4,$5,$6,NULLIF($7,''),$6,$5,$8,$6,$5,$8,1)`,
 			id, consignorID, contractorID, p.TenantID, p.UserID, now, in.ScopeNote, api.Config.NodeID); err != nil {
@@ -87,7 +88,7 @@ func registerCollaborations(api *httpapi.API) {
 			}
 			return err
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "create_collaboration", "tenant_collaboration", id, nil,
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "create_collaboration", "tenant_collaboration", id, nil,
 			map[string]any{"consignor": consignorID, "contractor": contractorID}, ""); err != nil {
 			return err
 		}
@@ -107,13 +108,13 @@ func registerCollaborations(api *httpapi.API) {
 				return err
 			}
 			ctx := r.Context()
-			tx, err := api.DB.Begin(ctx)
+			tx, err := beginTx(ctx, api, p.TenantID)
 			if err != nil {
 				return err
 			}
 			defer tx.Rollback(ctx)
 			var consignorID, contractorID, proposedBy, status string
-			err = tx.QueryRow(ctx, `SELECT consignor_tenant_id,contractor_tenant_id,proposed_tenant_id,status
+			err = qtx(tx).QueryRow(ctx, `SELECT consignor_tenant_id,contractor_tenant_id,proposed_tenant_id,status
 				FROM tenant_collaboration WHERE id=$1 FOR UPDATE`, r.PathValue("id")).
 				Scan(&consignorID, &contractorID, &proposedBy, &status)
 			if err == pgx.ErrNoRows {
@@ -137,13 +138,13 @@ func registerCollaborations(api *httpapi.API) {
 				if status != "pending" {
 					return httpapi.Error(http.StatusConflict, "COLLAB_NOT_ACTIVE", "协作关系当前状态不允许确认")
 				}
-				_, resultErr = tx.Exec(ctx, `UPDATE tenant_collaboration SET status='active',confirmed_by=$2,confirmed_at=$3,effective_at=$3,
+				resultErr = dualwrite.ExecBoth(ctx, tx, `UPDATE tenant_collaboration SET status='active',confirmed_by=$2,confirmed_at=$3,effective_at=$3,
 					updated_at=$3,updated_by=$2,updated_node=$4,version=version+1 WHERE id=$1`, r.PathValue("id"), p.UserID, now, api.Config.NodeID)
 			case "suspend":
 				if status != "active" {
 					return httpapi.Error(http.StatusConflict, "COLLAB_NOT_ACTIVE", "仅生效中的协作可暂停")
 				}
-				_, resultErr = tx.Exec(ctx, `UPDATE tenant_collaboration SET status='suspended',updated_at=$2,updated_by=$3,updated_node=$4,version=version+1
+				resultErr = dualwrite.ExecBoth(ctx, tx, `UPDATE tenant_collaboration SET status='suspended',updated_at=$2,updated_by=$3,updated_node=$4,version=version+1
 					WHERE id=$1`, r.PathValue("id"), now, p.UserID, api.Config.NodeID)
 			case "terminate":
 				if strings.TrimSpace(in.Reason) == "" {
@@ -152,13 +153,13 @@ func registerCollaborations(api *httpapi.API) {
 				if status == "terminated" {
 					return httpapi.Error(http.StatusConflict, "COLLAB_NOT_ACTIVE", "协作已终止")
 				}
-				_, resultErr = tx.Exec(ctx, `UPDATE tenant_collaboration SET status='terminated',terminated_reason=$2,updated_at=$3,updated_by=$4,updated_node=$5,version=version+1
+				resultErr = dualwrite.ExecBoth(ctx, tx, `UPDATE tenant_collaboration SET status='terminated',terminated_reason=$2,updated_at=$3,updated_by=$4,updated_node=$5,version=version+1
 					WHERE id=$1`, r.PathValue("id"), in.Reason, now, p.UserID, api.Config.NodeID)
 			}
 			if resultErr != nil {
 				return resultErr
 			}
-			if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, action+"_collaboration", "tenant_collaboration", r.PathValue("id"),
+			if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, action+"_collaboration", "tenant_collaboration", r.PathValue("id"),
 				map[string]any{"status": status}, map[string]any{"action": action}, in.Reason); err != nil {
 				return err
 			}

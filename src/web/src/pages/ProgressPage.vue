@@ -94,7 +94,7 @@ onMounted(() => { loadOrders(); load() })
     <!-- 工单进度：树形表格（一级产品/项目，二级工单） -->
     <div v-if="!loading && tab === 'work-orders'" class="panel-body">
       <div class="toolbar" style="padding:0 0 14px;border:0">
-        <input v-model.trim="progressFilter.project_code" class="search-input" placeholder="订单号 / 产品号" @keyup.enter="load">
+        <input v-model.trim="progressFilter.project_code" class="search-input" placeholder="订单号 / 款号" @keyup.enter="load">
         <input v-model.trim="progressFilter.product_name" class="search-input" placeholder="产品名称" @keyup.enter="load">
         <input v-model.trim="progressFilter.work_order_code" class="search-input" placeholder="工单号" @keyup.enter="load">
         <button class="button secondary" @click="load">查询</button>
@@ -103,7 +103,7 @@ onMounted(() => { loadOrders(); load() })
       <PageState :empty="!items.length" />
       <div v-if="items.length" class="tree-table">
         <div class="tree-head">
-          <span>产品号 / 产品名称 / 客户名称</span><span class="tree-num">订单数</span><span class="tree-num">入库数</span><span class="tree-pct">项目进度</span>
+          <span>款号 / 产品名称 / 客户名称</span><span class="tree-num">订单数</span><span class="tree-num">入库数</span><span class="tree-pct">项目进度</span>
         </div>
         <div v-for="row in items" :key="row.project_id" class="tree-group">
           <div class="tree-row parent" @click="toggleExpand(row.project_id)">
@@ -112,7 +112,7 @@ onMounted(() => { loadOrders(); load() })
                 <span class="tree-toggle">{{ expanded[row.project_id] ? '▾' : '▸' }}</span>
                 <span class="tree-title"><strong>{{ row.project_code }}</strong> · {{ row.product_name }}</span>
               </span>
-              <small class="text-muted tree-sub">{{ row.product_code }} · {{ row.customer_name || '—' }}</small>
+              <small class="text-muted tree-sub">{{ row.style_no || '—' }} · {{ row.customer_name || '—' }}</small>
             </span>
             <span class="tree-num">{{ row.order_qty }}</span>
             <span class="tree-num">{{ row.received_qty }}</span>

@@ -42,7 +42,7 @@ func registerRegistrationLookup(api *httpapi.API) {
 		if err := peekRegCode(phone, strings.TrimSpace(in.SmsCode)); err != nil {
 			return err
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT t.id,t.code,t.name,COALESCE(t.short_code,''),
+		rows, err := api.DBW.Query(r.Context(), `SELECT t.id,t.code,t.name,COALESCE(t.short_code,''),
 			COALESCE(t.contact_name,''),COALESCE(t.contact_phone,''),COALESCE(t.contact_wechat,''),
 			COALESCE(t.contact_qq,''),COALESCE(t.contact_alipay,''),COALESCE(t.address,''),
 			COALESCE(t.region,''),COALESCE(t.scale,''),COALESCE(t.remark,''),
@@ -137,7 +137,7 @@ func registerRegistrationLookup(api *httpapi.API) {
 		if len(strings.TrimSpace(in.ContactWechat)) > 64 || len(strings.TrimSpace(in.ContactQQ)) > 32 || len(strings.TrimSpace(in.ContactAlipay)) > 64 {
 			return httpapi.Error(http.StatusBadRequest, "VALIDATION_ERROR", "微信号/QQ/支付宝账号过长")
 		}
-		tag, err := api.DB.Exec(r.Context(), `UPDATE tenant SET
+		tag, err := api.DBW.Exec(r.Context(), `UPDATE tenant SET
 			name=CASE WHEN $1<>'' THEN $1 ELSE name END,
 			region=NULLIF($2,''),scale=NULLIF($3,''),
 			contact_name=CASE WHEN $4<>'' THEN $4 ELSE contact_name END,

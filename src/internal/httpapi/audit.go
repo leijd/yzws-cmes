@@ -16,7 +16,7 @@ func (a *API) RecordDenied(ctx context.Context, p auth.Principal, ownerType, own
 	if p.TenantID == "" {
 		return
 	}
-	_, err := a.DB.Exec(ctx, `INSERT INTO audit_log(tenant_id,id,request_id,actor_type,actor_id,action,owner_type,owner_id,reason,created_node,created_at)
+	_, err := a.DBW.Exec(ctx, `INSERT INTO audit_log(tenant_id,id,request_id,actor_type,actor_id,action,owner_type,owner_id,reason,created_node,created_at)
 		VALUES($1,$2,$3,'user',$4,'access_denied',$5,$6,$7,$8,$9)`,
 		p.TenantID, "deny-"+platform.ID(), RequestID(ctx), p.UserID, ownerType, ownerID, reason, a.Config.NodeID, platform.Now())
 	if err != nil {

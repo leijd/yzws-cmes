@@ -9,7 +9,7 @@
     <template v-if="tab === 'final'">
       <view class="row between" style="margin-bottom: 16rpx">
         <text class="section-title" style="margin: 0">总检记录</text>
-        <button class="btn btn-solid btn-sm" @click="finalSheet = true">＋ 新建总检</button>
+        <button class="btn btn-solid btn-sm" @click="openFinalSheet()">＋ 新建总检</button>
       </view>
       <view v-if="loading && !finalItems.length" class="empty">加载中…</view>
       <view v-else-if="!finalItems.length" class="empty">暂无总检记录</view>
@@ -19,6 +19,7 @@
             <view class="row gap8">
               <text class="title" style="font-size: 28rpx">{{ f.inspection_no }}</text>
               <text class="tag" :class="f.status === 'confirmed' ? 'tag-green' : 'tag-orange'">{{ f.status === "confirmed" ? "已确认" : "待确认" }}</text>
+              <text class="muted">裁床单 {{ f.cutting_no || "—" }}</text>
             </view>
             <text class="muted">检 {{ f.inspected_qty }} · 合格 {{ f.passed_qty }} · 返工 {{ f.rework_qty }} · 报废 {{ f.scrapped_qty }}</text>
           </view>
@@ -172,22 +173,30 @@
           </picker>
         </view>
         <view class="field">
-          <text class="field-label required">检验数</text>
-          <input class="input" v-model="finalForm.inspected_qty" type="number" />
+          <text class="field-label required">实际件数（最后工序已审）</text>
+          <input class="input" :value="finalActualQty" disabled />
         </view>
-        <view class="row gap8">
-          <view class="field grow">
-            <text class="field-label required">合格数</text>
-            <input class="input" v-model="finalForm.passed_qty" type="number" />
-          </view>
-          <view class="field grow">
-            <text class="field-label">返工数</text>
-            <input class="input" v-model="finalForm.rework_qty" type="number" />
-          </view>
-          <view class="field grow">
-            <text class="field-label">报废数</text>
-            <input class="input" v-model="finalForm.scrapped_qty" type="number" />
-          </view>
+        <view class="field">
+          <text class="field-label required">合格数（自动计算）</text>
+          <input class="input" :value="finalPassedQty" disabled />
+        </view>
+        <view class="field">
+          <text class="field-label">该扎所有工序不合格 / 报废</text>
+          <scroll-view scroll-y class="defect-table">
+            <view v-for="row in finalDefectRows" :key="row.process_snapshot_id" class="defect-row">
+              <view class="defect-name">{{ row.sequence_no }}. {{ row.process_name }}<text class="defect-reported">已报 {{ row.reported_qty }}</text></view>
+              <view class="defect-inputs">
+                <input class="input" v-model="row.defect_qty" type="number" placeholder="不合格" />
+                <input class="input" v-model="row.scrapped_qty" type="number" placeholder="报废" />
+              </view>
+            </view>
+            <view v-if="!finalDefectRows.length" class="text-muted">该扎暂无已报工工序</view>
+          </scroll-view>
+          <view class="defect-total">不合格合计 {{ finalDefectTotal }} · 报废合计 {{ finalScrapTotal }}</view>
+        </view>
+        <view class="field">
+          <text class="field-label">总检人</text>
+          <input class="input" :value="currentFinalInspector" disabled />
         </view>
         <view class="field">
           <text class="field-label">备注</text>
@@ -335,12 +344,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { ref, computed, watch } from "vue";
 import { onLoad, onShow } from "@dcloudio/uni-app";
 import { request } from "../../utils/request";
 
 interface FinalItem {
-  id: string; inspection_no: string; work_order_id: string; bundle_id: string;
+  id: string; inspection_no: string; work_order_id: string; bundle_id: string; cutting_no?: string;
   inspected_qty: number; passed_qty: number; rework_qty: number; scrapped_qty: number;
   status: string; version: number;
 }
@@ -441,6 +450,47 @@ const filteredBundles = computed(() => {
 const finalSheet = ref(false);
 const finalError = ref("");
 const finalForm = ref({ inspection_no: "", inspected_qty: "", passed_qty: "", rework_qty: "0", scrapped_qty: "0", remark: "" });
+const finalActualQty = ref(0);
+const finalDefectRows = ref<any[]>([]);
+const finalDefectTotal = computed(() => finalDefectRows.value.reduce((sum, row) => sum + Number(row.defect_qty || 0), 0));
+const finalScrapTotal = computed(() => finalDefectRows.value.reduce((sum, row) => sum + Number(row.scrapped_qty || 0), 0));
+const finalPassedQty = computed(() => Math.max(0, Number(finalActualQty.value || 0) - finalDefectTotal.value - finalScrapTotal.value));
+const currentFinalInspector = ref("当前登录用户");
+async function loadFinalDefectRows(bundleId: string) {
+  finalDefectRows.value = [];
+  try {
+    const res = await request<{ items: any[] }>(`/process-inspections/reported-processes?bundle_id=${bundleId}`, { silent: true });
+    finalDefectRows.value = (res.items || []).map((p) => ({ ...p, defect_qty: 0, scrapped_qty: 0 }));
+  } catch {
+    finalDefectRows.value = [];
+  }
+}
+async function loadFinalActualQty() {
+  finalActualQty.value = 0;
+  finalForm.value.inspected_qty = "";
+  const wo = workOrders.value[finalWoIndex.value];
+  const bundle = bundles.value.filter((b) => b.work_order_id === wo?.id)[finalBundleIndex.value];
+  if (!bundle) return;
+  void loadFinalDefectRows(bundle.id);
+  try {
+    const res = await request<{ actual_qty: number }>(`/bundles/${bundle.id}/inspection-actual-qty`, { silent: true });
+    finalActualQty.value = Number(res.actual_qty || 0);
+    finalForm.value.inspected_qty = String(finalActualQty.value);
+  } catch {
+    finalActualQty.value = 0;
+    finalForm.value.inspected_qty = "";
+  }
+}
+watch([finalWoIndex, finalBundleIndex], () => void loadFinalActualQty());
+function openFinalSheet() {
+  finalForm.value = { inspection_no: "", inspected_qty: "", passed_qty: "", rework_qty: "0", scrapped_qty: "0", remark: "" };
+  finalActualQty.value = 0;
+  finalDefectRows.value = [];
+  finalWoIndex.value = 0;
+  finalBundleIndex.value = 0;
+  finalError.value = "";
+  finalSheet.value = true;
+}
 
 function receiptStatusText(s: string) {
   const map: Record<string, string> = { draft: "草稿", pending_quality: "待质检", pending_review: "待审批", approved: "已入库", reversed: "已反冲" };
@@ -548,14 +598,10 @@ async function saveFinal() {
   const wo = workOrders.value[finalWoIndex.value];
   const bundle = bundles.value.filter((b) => b.work_order_id === wo?.id)[finalBundleIndex.value];
   if (!wo || !bundle) { finalError.value = "请选择工单与扎"; return; }
-  const inspected = Number(f.inspected_qty);
-  const passed = Number(f.passed_qty);
-  const rework = Number(f.rework_qty || 0);
-  const scrapped = Number(f.scrapped_qty || 0);
-  if (!inspected || inspected !== passed + rework + scrapped) {
-    finalError.value = "检验数必须等于合格 + 返工 + 报废";
-    return;
-  }
+  const rework = finalDefectTotal.value;
+  const scrapped = finalScrapTotal.value;
+  if (finalActualQty.value <= 0) { finalError.value = "该扎没有审核后实际件数"; return; }
+  if (rework + scrapped > finalActualQty.value) { finalError.value = "不合格数+报废数不能大于实际件数"; return; }
   saving.value = true;
   try {
     await request("/final-inspections", {
@@ -564,10 +610,13 @@ async function saveFinal() {
         inspection_no: f.inspection_no,
         work_order_id: wo.id,
         bundle_id: bundle.id,
-        inspected_qty: inspected,
-        passed_qty: passed,
+        inspected_qty: finalActualQty.value,
+        passed_qty: finalPassedQty.value,
         rework_qty: rework,
         scrapped_qty: scrapped,
+        defects: finalDefectRows.value
+          .map((r) => ({ process_snapshot_id: r.process_snapshot_id, defect_qty: Number(r.defect_qty || 0), scrapped_qty: Number(r.scrapped_qty || 0) }))
+          .filter((r) => r.defect_qty > 0 || r.scrapped_qty > 0),
         remark: f.remark || undefined,
       },
       idempotency: true,
@@ -780,4 +829,11 @@ onShow(() => { /* 返回时刷新 */ });
 .sheet { background: #fff; border-radius: 24rpx 24rpx 0 0; padding: 32rpx; width: 100%; max-height: 86vh; overflow-y: auto; box-sizing: border-box; }
 .error-text { color: #d92d20; font-size: 24rpx; margin-top: 12rpx; }
 .text-red { color: #b91c1c !important; }
+.defect-table { max-height: 420rpx; border: 1rpx solid #e2e8f0; border-radius: 12rpx; }
+.defect-row { padding: 16rpx; border-bottom: 1rpx solid #eef2f7; }
+.defect-name { font-size: 26rpx; margin-bottom: 10rpx; }
+.defect-reported { color: #64748b; margin-left: 12rpx; }
+.defect-inputs { display: flex; gap: 12rpx; }
+.defect-inputs .input { flex: 1; min-width: 0; }
+.defect-total { font-size: 26rpx; color: #0f766e; margin-top: 12rpx; }
 </style>

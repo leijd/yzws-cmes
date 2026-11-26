@@ -30,7 +30,7 @@ func registerNotifications(api *httpapi.API) {
 			where += " AND id<$" + strconv.Itoa(len(args))
 		}
 		args = append(args, limit+1)
-		rows, err := api.DB.Query(r.Context(), `SELECT id,notification_type,owner_type,owner_id,title,body,COALESCE(read_at,0),created_at FROM notification WHERE `+where+` ORDER BY created_at DESC, id DESC LIMIT $`+strconv.Itoa(len(args)), args...)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,notification_type,owner_type,owner_id,title,body,COALESCE(read_at,0),created_at FROM notification WHERE `+where+` ORDER BY created_at DESC, id DESC LIMIT $`+strconv.Itoa(len(args)), args...)
 		if err != nil {
 			return err
 		}
@@ -49,7 +49,7 @@ func registerNotifications(api *httpapi.API) {
 			items = items[:limit]
 		}
 		var unread int64
-		if err := api.DB.QueryRow(r.Context(), "SELECT COUNT(*) FROM notification WHERE tenant_id=$1 AND user_id=$2 AND read_at IS NULL", p.TenantID, p.UserID).Scan(&unread); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT COUNT(*) FROM notification WHERE tenant_id=$1 AND user_id=$2 AND read_at IS NULL", p.TenantID, p.UserID).Scan(&unread); err != nil {
 			return err
 		}
 		var next any
@@ -70,14 +70,14 @@ func registerNotifications(api *httpapi.API) {
 		now := platform.Now()
 		updated := int64(0)
 		if in.AllBefore != nil {
-			result, err := api.DB.Exec(r.Context(), "UPDATE notification SET read_at=$1,updated_at=$1 WHERE tenant_id=$2 AND user_id=$3 AND read_at IS NULL AND created_at<=$4", now, p.TenantID, p.UserID, *in.AllBefore)
+			result, err := api.DBW.Exec(r.Context(), "UPDATE notification SET read_at=$1,updated_at=$1 WHERE tenant_id=$2 AND user_id=$3 AND read_at IS NULL AND created_at<=$4", now, p.TenantID, p.UserID, *in.AllBefore)
 			if err != nil {
 				return err
 			}
 			updated += result.RowsAffected()
 		}
 		for _, id := range in.IDs {
-			result, err := api.DB.Exec(r.Context(), "UPDATE notification SET read_at=$1,updated_at=$1 WHERE tenant_id=$2 AND user_id=$3 AND id=$4 AND read_at IS NULL", now, p.TenantID, p.UserID, id)
+			result, err := api.DBW.Exec(r.Context(), "UPDATE notification SET read_at=$1,updated_at=$1 WHERE tenant_id=$2 AND user_id=$3 AND id=$4 AND read_at IS NULL", now, p.TenantID, p.UserID, id)
 			if err != nil {
 				return err
 			}
@@ -87,7 +87,7 @@ func registerNotifications(api *httpapi.API) {
 	})
 
 	api.Handle("GET /api/v1/sessions", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,node_id,device_info::text,created_at,expires_at,offline_expires_at,COALESCE(revoked_at,0),COALESCE(reason,'') FROM auth_session WHERE tenant_id=$1 AND user_id=$2 ORDER BY created_at DESC`, p.TenantID, p.UserID)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,node_id,device_info::text,created_at,expires_at,offline_expires_at,COALESCE(revoked_at,0),COALESCE(reason,'') FROM auth_session WHERE tenant_id=$1 AND user_id=$2 ORDER BY created_at DESC`, p.TenantID, p.UserID)
 		if err != nil {
 			return err
 		}
@@ -105,7 +105,7 @@ func registerNotifications(api *httpapi.API) {
 	})
 
 	api.Handle("DELETE /api/v1/sessions/{id}", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		result, err := api.DB.Exec(r.Context(), "UPDATE auth_session SET revoked_at=$1,reason='self_revoke' WHERE tenant_id=$2 AND user_id=$3 AND id=$4 AND revoked_at IS NULL", platform.Now(), p.TenantID, p.UserID, r.PathValue("id"))
+		result, err := api.DBW.Exec(r.Context(), "UPDATE auth_session SET revoked_at=$1,reason='self_revoke' WHERE tenant_id=$2 AND user_id=$3 AND id=$4 AND revoked_at IS NULL", platform.Now(), p.TenantID, p.UserID, r.PathValue("id"))
 		if err != nil {
 			return err
 		}

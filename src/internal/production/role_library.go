@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"clothp/internal/auth"
+	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
 	"clothp/internal/platformadmin"
 	"github.com/jackc/pgx/v5"
@@ -41,7 +42,7 @@ func uniqueViolationConstraint(err error) string {
 
 func registerRoleLibrary(api *httpapi.API) {
 	api.Handle("GET /api/v1/role-templates", "identity:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT t.id,t.code,t.name,COALESCE(t.description,''),
+		rows, err := api.DBW.Query(r.Context(), `SELECT t.id,t.code,t.name,COALESCE(t.description,''),
 			(SELECT COUNT(*) FROM platform_role_template_permission tp WHERE tp.template_id=t.id),
 			r.id
 			FROM platform_role_template t
@@ -110,7 +111,7 @@ func registerRoleLibrary(api *httpapi.API) {
 		auditAfter := map[string]any{"created_roles": created}
 		if api.Writer == nil {
 			/* 单库旧模式：无明文库可写时退化为一个本地事务 */
-			tx, err := api.DB.Begin(ctx)
+			tx, err := api.DBW.Begin(ctx)
 			if err != nil {
 				return err
 			}
@@ -132,24 +133,11 @@ func registerRoleLibrary(api *httpapi.API) {
 			defer tx.Rollback(ctx)
 			tx.MarkAggregate("tenant", p.TenantID)
 			if err := func() error {
-				if tx.Plain() != nil {
-					if err := plan.Apply(ctx, tx.Plain()); err != nil {
-						return err
-					}
+				q := dualwrite.NewPgxTx(tx)
+				if err := plan.Apply(ctx, q); err != nil {
+					return err
 				}
-				if tx.Secure() != nil {
-					if err := plan.Apply(ctx, tx.Secure()); err != nil {
-						return err
-					}
-				}
-				auditTx := tx.Secure()
-				if auditTx == nil {
-					auditTx = tx.Plain()
-				}
-				if auditTx == nil {
-					return nil
-				}
-				return httpapi.Audit(ctx, auditTx, p, api.Config.NodeID, "apply_role_templates", "tenant", p.TenantID, nil, auditAfter, "从平台角色库补充缺少的角色")
+				return httpapi.Audit(ctx, q, p, api.Config.NodeID, "apply_role_templates", "tenant", p.TenantID, nil, auditAfter, "从平台角色库补充缺少的角色")
 			}(); err != nil {
 				return err
 			}

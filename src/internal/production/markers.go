@@ -70,7 +70,7 @@ type scanner interface {
 	Scan(dest ...any) error
 }
 
-const markerSelect = `SELECT m.id,m.marker_no,m.marker_date,m.work_order_id,m.project_id,m.product_id,m.product_code,m.product_name,m.color,m.material_id,m.material_code,m.material_name,m.material_specification,m.fabric_width_cm::text,m.pieces_per_marker,m.fabric_layers,m.cut_qty,m.marker_length_m::text,m.estimated_fabric_m::text,m.utilization_rate::text,m.drawing_attachment_id,m.layout_employee_id,m.reviewer_employee_id,m.review_status,m.review_reason,m.reviewed_at,m.remark,m.version FROM marker m`
+const markerSelect = `SELECT m.id,m.marker_no,m.marker_date,m.work_order_id,m.project_id,COALESCE(pj.style_no,''),m.product_id,m.product_code,m.product_name,m.color,m.material_id,m.material_code,m.material_name,m.material_specification,m.fabric_width_cm::text,m.pieces_per_marker,m.fabric_layers,m.cut_qty,m.marker_length_m::text,m.estimated_fabric_m::text,m.utilization_rate::text,m.drawing_attachment_id,m.layout_employee_id,m.reviewer_employee_id,m.review_status,m.review_reason,m.reviewed_at,m.remark,m.version FROM marker m LEFT JOIN project pj ON pj.tenant_id=m.tenant_id AND pj.id=m.project_id`
 
 func registerMarkers(api *httpapi.API) {
 	api.Handle("GET /api/v1/markers", "marker:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -88,7 +88,7 @@ func registerMarkers(api *httpapi.API) {
 			}
 		}
 		args = append(args, limit+1)
-		rows, err := api.DB.Query(r.Context(), fmt.Sprintf(markerSelect+" WHERE %s ORDER BY m.id LIMIT $%d", where, len(args)), args...)
+		rows, err := api.DBW.Query(r.Context(), fmt.Sprintf(markerSelect+" WHERE %s ORDER BY m.id LIMIT $%d", where, len(args)), args...)
 		if err != nil {
 			return err
 		}
@@ -116,7 +116,7 @@ func registerMarkers(api *httpapi.API) {
 	})
 
 	api.Handle("GET /api/v1/markers/{id}", "marker:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		item, err := scanMarker(api.DB.QueryRow(r.Context(), markerSelect+" WHERE m.tenant_id=$1 AND m.id=$2", p.TenantID, r.PathValue("id")))
+		item, err := scanMarker(api.DBW.QueryRow(r.Context(), markerSelect+" WHERE m.tenant_id=$1 AND m.id=$2", p.TenantID, r.PathValue("id")))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpapi.Error(404, "NOT_FOUND", "唛架不存在")
 		}
@@ -128,7 +128,7 @@ func registerMarkers(api *httpapi.API) {
 			return err
 		}
 		var references int64
-		if err := api.DB.QueryRow(r.Context(), "SELECT COUNT(*) FROM cutting_order WHERE tenant_id=$1 AND marker_id=$2", p.TenantID, r.PathValue("id")).Scan(&references); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT COUNT(*) FROM cutting_order WHERE tenant_id=$1 AND marker_id=$2", p.TenantID, r.PathValue("id")).Scan(&references); err != nil {
 			return err
 		}
 		item["ratios"] = ratios
@@ -140,7 +140,7 @@ func registerMarkers(api *httpapi.API) {
 		if err := requireMarker(r.Context(), api.DB, p.TenantID, r.PathValue("id")); err != nil {
 			return err
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT id,cutting_no,COALESCE(bed_no,''),fabric_layers,cut_qty,status FROM cutting_order WHERE tenant_id=$1 AND marker_id=$2 ORDER BY cutting_no,id`, p.TenantID, r.PathValue("id"))
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,cutting_no,COALESCE(bed_no,''),fabric_layers,cut_qty,status FROM cutting_order WHERE tenant_id=$1 AND marker_id=$2 ORDER BY cutting_no,id`, p.TenantID, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
@@ -164,7 +164,7 @@ func registerMarkers(api *httpapi.API) {
 		}
 		var st markerState
 		st.apply(in)
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -191,7 +191,7 @@ func registerMarkers(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -248,7 +248,7 @@ func registerMarkers(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -299,7 +299,7 @@ func registerMarkers(api *httpapi.API) {
 		if in.Decision == "reject" && in.Reason == "" {
 			return httpapi.Error(400, "VALIDATION_ERROR", "驳回必须填写意见")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -341,7 +341,7 @@ func registerMarkers(api *httpapi.API) {
 	})
 
 	api.Handle("DELETE /api/v1/markers/{id}", "marker:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -603,17 +603,17 @@ func markerRatioMaps(ctx context.Context, q dbQuerier, tenantID, markerID string
 }
 
 func scanMarker(s scanner) (map[string]any, error) {
-	var id, markerNo, markerDate, workOrderID, projectID, productID, productCode, productName string
+	var id, markerNo, markerDate, workOrderID, projectID, styleNo, productID, productCode, productName string
 	var color, materialID, materialCode, materialName, length, layoutEmployeeID, reviewStatus string
 	var spec, width, estimated, utilization, drawing, reviewer, reason, remark *string
 	var reviewedAt *int64
 	var pieces, layers, cutQty, version int64
-	if err := s.Scan(&id, &markerNo, &markerDate, &workOrderID, &projectID, &productID, &productCode, &productName, &color, &materialID, &materialCode, &materialName, &spec, &width, &pieces, &layers, &cutQty, &length, &estimated, &utilization, &drawing, &layoutEmployeeID, &reviewer, &reviewStatus, &reason, &reviewedAt, &remark, &version); err != nil {
+	if err := s.Scan(&id, &markerNo, &markerDate, &workOrderID, &projectID, &styleNo, &productID, &productCode, &productName, &color, &materialID, &materialCode, &materialName, &spec, &width, &pieces, &layers, &cutQty, &length, &estimated, &utilization, &drawing, &layoutEmployeeID, &reviewer, &reviewStatus, &reason, &reviewedAt, &remark, &version); err != nil {
 		return nil, err
 	}
 	return map[string]any{
 		"id": id, "marker_no": markerNo, "marker_date": markerDate, "work_order_id": workOrderID,
-		"project_id": projectID, "product_id": productID, "product_code": productCode, "product_name": productName,
+		"project_id": projectID, "style_no": styleNo, "product_id": productID, "product_code": productCode, "product_name": productName,
 		"color": color, "material_id": materialID, "material_code": materialCode, "material_name": materialName,
 		"material_specification": spec, "fabric_width_cm": width, "pieces_per_marker": pieces, "fabric_layers": layers,
 		"cut_qty": cutQty, "marker_length_m": length, "estimated_fabric_m": estimated, "utilization_rate": utilization,

@@ -24,7 +24,7 @@ func registerShipmentReturns(api *httpapi.API) {
 }
 
 func listShipmentReturns(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	rows, err := api.DB.Query(r.Context(), `SELECT sr.id,sr.return_no,sr.shipment_id,s.shipment_no,sr.project_id,pj.project_code,sr.work_order_id,wo.work_order_code,
+	rows, err := api.DBW.Query(r.Context(), `SELECT sr.id,sr.return_no,sr.shipment_id,s.shipment_no,sr.project_id,pj.project_code,sr.work_order_id,wo.work_order_code,
 		sr.bundle_id,b.bundle_no,b.color,b.size,sr.qty,sr.reason,sr.status,COALESCE(e.name,''),sr.version,sr.created_at
 		FROM shipment_return sr
 		JOIN shipment s ON s.tenant_id=sr.tenant_id AND s.id=sr.shipment_id
@@ -59,13 +59,13 @@ func listShipmentReturns(api *httpapi.API, w http.ResponseWriter, r *http.Reques
 
 func getShipment(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 	var header map[string]any
-	if err := api.DB.QueryRow(r.Context(), `SELECT row_to_json(t) FROM (SELECT s.*,p.project_code,COALESCE((SELECT SUM(sr.qty) FROM shipment_return sr WHERE sr.tenant_id=s.tenant_id AND sr.shipment_id=s.id AND sr.status='posted'),0) AS returned_qty FROM shipment s JOIN project p ON p.tenant_id=s.tenant_id AND p.id=s.project_id WHERE s.tenant_id=$1 AND s.id=$2) t`, p.TenantID, r.PathValue("id")).Scan(&header); err != nil {
+	if err := api.DBW.QueryRow(r.Context(), `SELECT row_to_json(t) FROM (SELECT s.*,p.project_code,COALESCE((SELECT SUM(sr.qty) FROM shipment_return sr WHERE sr.tenant_id=s.tenant_id AND sr.shipment_id=s.id AND sr.status='posted'),0) AS returned_qty FROM shipment s JOIN project p ON p.tenant_id=s.tenant_id AND p.id=s.project_id WHERE s.tenant_id=$1 AND s.id=$2) t`, p.TenantID, r.PathValue("id")).Scan(&header); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpapi.Error(404, "NOT_FOUND", "出货单不存在")
 		}
 		return err
 	}
-	rows, err := api.DB.Query(r.Context(), `SELECT l.id,l.bundle_id,COALESCE(b.bundle_no,''),l.work_order_id,wo.work_order_code,l.color,l.size,l.qty,
+	rows, err := api.DBW.Query(r.Context(), `SELECT l.id,l.bundle_id,COALESCE(b.bundle_no,''),l.work_order_id,wo.work_order_code,l.color,l.size,l.qty,
 		COALESCE((SELECT SUM(sr.qty) FROM shipment_return sr WHERE sr.tenant_id=l.tenant_id AND sr.shipment_id=l.shipment_id AND sr.bundle_id=l.bundle_id AND sr.status='posted'),0) AS returned_qty
 		FROM shipment_line l LEFT JOIN bundle b ON b.tenant_id=l.tenant_id AND b.id=l.bundle_id
 		JOIN work_order wo ON wo.tenant_id=l.tenant_id AND wo.id=l.work_order_id
@@ -107,7 +107,7 @@ func createShipmentReturn(api *httpapi.API, w http.ResponseWriter, r *http.Reque
 	if operator == "" {
 		return httpapi.Error(400, "NO_EMPLOYEE_PROFILE", "当前账号未关联员工档案")
 	}
-	tx, err := api.DB.Begin(r.Context())
+	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}

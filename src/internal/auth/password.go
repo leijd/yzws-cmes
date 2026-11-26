@@ -27,7 +27,7 @@ func (s *Service) ChangePassword(ctx context.Context, principal Principal, oldPa
 	if err != nil {
 		return 0, err
 	}
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.dbw.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}

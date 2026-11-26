@@ -28,7 +28,7 @@ interface ProcessOption { id: string; process_code: string; name: string }
 const items = ref<Person[]>([])
 const loading = ref(false)
 const error = ref('')
-const filters = reactive({ workshop_id: '', line_id: '', person_type: '', role_id: '', status: '', keyword: '' })
+const filters = reactive({ workshop_id: '', line_id: '', role_id: '', status: '', keyword: '' })
 const workshops = ref<OrgOption[]>([])
 const lines = ref<OrgOption[]>([])
 const roles = ref<RoleOption[]>([])
@@ -43,10 +43,12 @@ const form = reactive({
   role_ids: [] as string[], workshop_org_id: '', line_org_id: '', team_org_id: '',
   skill_process_ids: [] as string[],
   id_card_no: '', bank_name: '', bank_card: '', emergency_contact: '', emergency_phone: '',
-  address: '', position: '', remark: '', as_line_manager: false,
+  address: '', position: '', remark: '', as_line_manager: false, version: 0,
 })
 const formLines = ref<OrgOption[]>([])
 const formTeams = ref<OrgOption[]>([])
+const editing = ref<Person | null>(null)
+const detail = ref<any>({})
 
 const bindOpen = ref(false)
 const bindSaving = ref(false)
@@ -132,8 +134,10 @@ function openCreate() {
     person_type: 'worker', employee_no: '', name: '', phone: '', password: '',
     role_ids: [], workshop_org_id: '', line_org_id: '', team_org_id: '',
     skill_process_ids: [], id_card_no: '', bank_name: '', bank_card: '',
-    emergency_contact: '', emergency_phone: '', address: '', position: '', remark: '', as_line_manager: false,
+    emergency_contact: '', emergency_phone: '', address: '', position: '', remark: '', as_line_manager: false, version: 0,
   })
+  editing.value = null
+  detail.value = {}
   formLines.value = []
   formTeams.value = []
   formError.value = ''
@@ -144,34 +148,93 @@ function openCreate() {
     .catch(() => { /* 拉取失败时保持空，由服务端建档兜底 */ })
 }
 
+async function openEdit(person: Person) {
+  if (!window.confirm('修改员工姓名、手机号、角色、组织归属等信息可能影响历史业务流程（报工、审核、工资、审批链等），历史记录不会自动更新。请确认只修改必要信息。')) return
+  error.value = ''
+  try {
+    const d = await api<any>(`/people/${person.id}`)
+    detail.value = d
+    Object.assign(form, {
+      person_type: d.person_type || person.person_type,
+      employee_no: d.employee_no || person.employee_no,
+      name: d.name || '', phone: d.phone || '', password: '',
+      role_ids: d.role_ids || [], workshop_org_id: d.workshop_org_id || '',
+      line_org_id: d.line_org_id || '', team_org_id: d.team_org_id || '',
+      skill_process_ids: d.skill_process_ids || [],
+      id_card_no: d.id_card_no || '', bank_name: d.bank_name || '', bank_card: d.bank_card || '',
+      emergency_contact: d.emergency_contact || '', emergency_phone: d.emergency_phone || '',
+      address: d.address || '', position: d.position || '', remark: d.remark || '',
+      as_line_manager: false, version: Number(d.version || person.version || 0),
+    })
+    formLines.value = await loadLines(form.workshop_org_id)
+    formTeams.value = await loadTeams(form.line_org_id)
+    editing.value = person
+    formError.value = ''
+    modalOpen.value = true
+  } catch (e) {
+    toastError((e as Error).message || '加载人员详情失败')
+  }
+}
+
+async function deletePerson(person: Person) {
+  if (!window.confirm(`确定删除「${person.name}」？若该员工已参与业务，系统将拒绝删除并提示改为停用。`)) return
+  try {
+    await api(`/people/${person.id}`, { method: 'DELETE' })
+    toastSuccess('人员已删除')
+    await load()
+  } catch (e) {
+    const err = e as Error & { code?: string }
+    if (err.code === 'EMPLOYEE_IN_USE') {
+      toastError(`${err.message}。请改用“停用”，档案会保留。`)
+    } else {
+      toastError(err.message || '删除失败')
+    }
+  }
+}
+
 async function save() {
   if (saving.value) return
   formError.value = ''
-  if (!form.employee_no || !form.name || !form.password) { formError.value = '工号、姓名、初始密码必填'; return }
-  if (form.password.length < 12) { formError.value = '初始密码至少 12 位'; return }
+  if (!form.employee_no || !form.name || (!editing.value && !form.password)) { formError.value = '工号、姓名必填；新增时初始密码必填'; return }
+  if (!editing.value && form.password.length < 12) { formError.value = '初始密码至少 12 位'; return }
   saving.value = true
   try {
-    await api('/people', {
-      method: 'POST',
-      body: JSON.stringify({
-        person_type: form.person_type, employee_no: form.employee_no, name: form.name,
-        phone: form.phone, password: form.password, role_ids: form.role_ids,
-        workshop_org_id: form.workshop_org_id, line_org_id: form.line_org_id, team_org_id: form.team_org_id,
-        skill_process_ids: isWorker.value ? form.skill_process_ids : [],
-        id_card_no: form.id_card_no, bank_name: form.bank_name, bank_card: form.bank_card,
-        emergency_contact: form.emergency_contact, emergency_phone: form.emergency_phone,
-        address: form.address, position: form.position, remark: form.remark,
-        as_line_manager: form.as_line_manager,
-      }),
-    })
-    toastSuccess(isWorker.value ? '工人已创建（仅允许手机端登录）' : '管理人员已创建')
+    if (editing.value) {
+      await api(`/people/${editing.value.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          version: form.version, person_type: form.person_type, name: form.name, phone: form.phone, position: form.position, remark: form.remark,
+          role_ids: form.role_ids, skill_process_ids: isWorker.value ? form.skill_process_ids : [],
+          id_card_no: form.id_card_no, bank_name: form.bank_name, bank_card: form.bank_card,
+          emergency_contact: form.emergency_contact, emergency_phone: form.emergency_phone, address: form.address,
+        }),
+      })
+      toastSuccess('人员信息已保存')
+    } else {
+      await api('/people', {
+        method: 'POST',
+        body: JSON.stringify({
+          person_type: form.person_type, employee_no: form.employee_no, name: form.name,
+          phone: form.phone, password: form.password, role_ids: form.role_ids,
+          workshop_org_id: form.workshop_org_id, line_org_id: form.line_org_id, team_org_id: form.team_org_id,
+          skill_process_ids: isWorker.value ? form.skill_process_ids : [],
+          id_card_no: form.id_card_no, bank_name: form.bank_name, bank_card: form.bank_card,
+          emergency_contact: form.emergency_contact, emergency_phone: form.emergency_phone,
+          address: form.address, position: form.position, remark: form.remark,
+          as_line_manager: form.as_line_manager,
+        }),
+      })
+      toastSuccess(isWorker.value ? '工人已创建（仅允许手机端登录）' : '管理人员已创建')
+    }
     modalOpen.value = false
+    editing.value = null
     await load()
   } catch (e) {
     const err = e as Error & { code?: string }
     if (err.code === 'DUPLICATE_EMPLOYEE_NO') formError.value = '工号已存在，请更换'
     else if (err.code === 'DUPLICATE_PHONE') formError.value = '该手机号已被本厂其他人员使用'
-    else formError.value = err.message || '创建失败，请稍后重试'
+    else if (err.code === 'VERSION_CONFLICT') formError.value = '人员信息已被其他人修改，请关闭后重新打开再试'
+    else formError.value = err.message || (editing.value ? '保存失败，请稍后重试' : '创建失败，请稍后重试')
   } finally { saving.value = false }
 }
 
@@ -315,9 +378,6 @@ onMounted(() => { void load(); void loadFilters(); void loadAuthRows() })
     <FilterSelect v-model="filters.line_id" :options="[
       { value: '', label: '全部产线' }, ...lines.map(l => ({ value: l.id, label: l.name })),
     ]" @update:model-value="load" />
-    <FilterSelect v-model="filters.person_type" :options="[
-      { value: '', label: '全部类型' }, { value: 'manager', label: '管理人员' }, { value: 'worker', label: '工人' },
-    ]" @update:model-value="load" />
     <FilterSelect v-model="filters.role_id" :options="[
       { value: '', label: '全部角色' }, ...roles.map(r => ({ value: r.id, label: r.name })),
     ]" @update:model-value="load" />
@@ -336,18 +396,17 @@ onMounted(() => { void load(); void loadFilters(); void loadAuthRows() })
     <table>
       <thead><tr>
         <th style="width:44px"><input type="checkbox" :checked="allSelected" @change="toggleAll"></th>
-        <th>工号</th><th>姓名</th><th>手机号</th><th>类型</th><th>角色</th>
+        <th>工号</th><th>姓名</th><th>手机号</th><th>角色</th>
         <th>车间</th><th>产线</th><th>班组</th><th>在职</th><th>账号</th><th>验证方式</th><th>操作</th>
       </tr></thead>
       <tbody>
-        <tr v-if="loading"><td colspan="13">加载中…</td></tr>
-        <tr v-else-if="!items.length"><td colspan="13">暂无人员</td></tr>
+        <tr v-if="loading"><td colspan="12">加载中…</td></tr>
+        <tr v-else-if="!items.length"><td colspan="12">暂无人员</td></tr>
         <tr v-for="p in items" :key="p.id">
           <td><input v-if="authOf(p)" type="checkbox" :checked="selectedEmployeeNos.includes(p.employee_no)" @change="toggleOne(p.employee_no, $event)"><span v-else class="text-muted">—</span></td>
           <td><strong>{{ p.employee_no }}</strong></td>
           <td>{{ p.name }}</td>
           <td>{{ p.phone_masked || '—' }}</td>
-          <td><span class="status" :class="p.person_type === 'manager' ? 'active' : 'pending'">{{ p.person_type === 'manager' ? '管理' : '工人' }}</span></td>
           <td>{{ p.role_names || '—' }}</td>
           <td>{{ p.workshop_name || '—' }}</td>
           <td>{{ p.line_name || '—' }}</td>
@@ -356,6 +415,8 @@ onMounted(() => { void load(); void loadFilters(); void loadAuthRows() })
           <td><span class="status" :class="p.account_status === 'active' ? 'active' : 'pending'">{{ p.account_status === 'active' ? '正常' : (p.account_status || '无账号') }}</span></td>
           <td>{{ methodText(authOf(p)) }}</td>
           <td class="row-actions">
+            <button class="button link" @click="openEdit(p)">编辑</button>
+            <button class="button link danger" @click="deletePerson(p)">删除</button>
             <button class="button link" @click="openAuthDialog('single', p)">验证设置</button>
             <button class="button link" @click="openBind(p)">换线</button>
             <button class="button link" @click="resetPassword(p)">重置密码</button>
@@ -367,19 +428,13 @@ onMounted(() => { void load(); void loadFilters(); void loadAuthRows() })
   </div>
 
   <!-- 建档弹窗：管理人员与工人共用（设计 6.4） -->
-  <ModalDialog v-if="modalOpen" wide title="新增人员" @close="modalOpen = false">
+  <ModalDialog v-if="modalOpen" wide :title="editing ? `编辑员工 · ${editing.name}` : '新增人员'" @close="modalOpen = false">
+    <div v-if="editing" class="notice" style="background:#fff7e6;color:#9a6700">修改姓名、手机号、角色或组织归属可能影响历史业务流程，历史记录不会自动更新。请仅修改必要信息。</div>
     <div class="form-grid">
-      <div class="field">
-        <label class="required">人员类型</label>
-        <select v-model="form.person_type">
-          <option value="worker">工人（仅手机端）</option>
-          <option value="manager">管理人员</option>
-        </select>
-      </div>
-      <div class="field"><label class="required">工号（自动生成：厂代码-5位流水号）</label><input v-model.trim="form.employee_no" maxlength="32" placeholder="打开弹窗自动分配"></div>
+      <div class="field"><label class="required">工号（自动生成：厂代码-5位流水号）</label><input v-model.trim="form.employee_no" maxlength="32" :disabled="!!editing" placeholder="打开弹窗自动分配"></div>
       <div class="field"><label class="required">姓名</label><input v-model.trim="form.name" maxlength="30"></div>
       <div class="field"><label>手机号</label><input v-model.trim="form.phone" maxlength="11" type="tel"></div>
-      <div class="field"><label class="required">初始密码（至少 12 位，仅显示一次）</label><input v-model="form.password" maxlength="64"></div>
+      <div v-if="!editing" class="field"><label class="required">初始密码（至少 12 位，仅显示一次）</label><input v-model="form.password" maxlength="64"></div>
       <div class="field"><label>岗位</label><FilterSelect v-model="form.position" :options="positionOptions" placeholder="从字典选择"/></div>
 
       <div class="field">
@@ -439,7 +494,7 @@ onMounted(() => { void load(); void loadFilters(); void loadAuthRows() })
     <div v-if="formError" class="notice error">{{ formError }}</div>
     <div class="form-actions">
       <button class="button secondary" @click="modalOpen = false">取消</button>
-      <button class="button" :disabled="saving" @click="save">{{ saving ? '创建中…' : '创建' }}</button>
+      <button class="button" :disabled="saving" @click="save">{{ saving ? (editing ? '保存中…' : '创建中…') : (editing ? '保存修改' : '创建') }}</button>
     </div>
   </ModalDialog>
 

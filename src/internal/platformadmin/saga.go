@@ -33,17 +33,7 @@ type tenantCreatePayload struct {
 }
 
 func execBothTx(ctx context.Context, tx *dualwrite.Tx, sql string, args ...any) error {
-	if tx.Plain() != nil {
-		if _, err := tx.Plain().Exec(ctx, sql, args...); err != nil {
-			return err
-		}
-	}
-	if tx.Secure() != nil {
-		if _, err := tx.Secure().Exec(ctx, sql, args...); err != nil {
-			return err
-		}
-	}
-	return nil
+	return dualwrite.ExecBoth(ctx, tx, sql, args...)
 }
 
 /* deleteTenantTables 按依赖逆序清除租户业务数据（建厂补偿共用）。 */
@@ -68,17 +58,7 @@ func tenantCreateSteps(p tenantCreatePayload, do map[string]func(context.Context
 			if err := deleteTenantTables(ctx, tx, p.TenantID, "org_unit"); err != nil {
 				return err
 			}
-			if tx.Plain() != nil {
-				if _, err := tx.Plain().Exec(ctx, `DELETE FROM tenant WHERE id=$1`, p.TenantID); err != nil {
-					return err
-				}
-			}
-			if tx.Secure() != nil {
-				if _, err := tx.Secure().Exec(ctx, `DELETE FROM tenant WHERE id=$1`, p.TenantID); err != nil {
-					return err
-				}
-			}
-			return nil
+			return execBothTx(ctx, tx, `DELETE FROM tenant WHERE id=$1`, p.TenantID)
 		}},
 		{Name: "seed_admin", Do: doFn("seed_admin"), Compensate: func(ctx context.Context, tx *dualwrite.Tx) error {
 			return deleteTenantTables(ctx, tx, p.TenantID, "user_account", "employee")

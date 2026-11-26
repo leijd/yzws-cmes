@@ -48,7 +48,7 @@ func TestRowCryptoRoundTrip(t *testing.T) {
 	c := NewRowCrypto(newMockService(t))
 	row := map[string]any{
 		"employee_no": "EMP001", // 非敏感：工号明文
-		"name":        "张三",    // 非敏感
+		"name":        "张三",     // 非敏感
 		"phone":       "13800138000",
 		"id_card_no":  "440301199001011234",
 		"bank_card":   nil, // NULL 不加密

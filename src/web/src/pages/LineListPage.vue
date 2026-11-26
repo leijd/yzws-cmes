@@ -64,7 +64,7 @@ async function loadWorkshops() {
 
 async function loadManagers() {
   try {
-    const r = await api<{ items: { id: string; employee_no: string; name: string }[] }>('/people?person_type=manager&status=active', {}, { silent: true })
+    const r = await api<{ items: { id: string; employee_no: string; name: string }[] }>('/people?status=active', {}, { silent: true })
     managers.value = r.items || []
   } catch { managers.value = [] }
 }
@@ -287,11 +287,10 @@ onMounted(() => { void load(); void loadWorkshops(); void loadManagers(); void l
     <div v-else-if="!members.length" class="notice">暂无在职人员归属该产线</div>
     <div v-else class="table-wrap">
       <table>
-        <thead><tr><th>工号</th><th>姓名</th><th>类型</th><th>岗位</th><th>状态</th></tr></thead>
+        <thead><tr><th>工号</th><th>姓名</th><th>岗位</th><th>状态</th></tr></thead>
         <tbody>
           <tr v-for="m in members" :key="m.id">
             <td>{{ m.employee_no }}</td><td>{{ m.name }}</td>
-            <td>{{ m.person_type === 'manager' ? '管理人员' : '工人' }}</td>
             <td>{{ m.position || '—' }}</td>
             <td>{{ m.status === 'active' ? '在职' : m.status }}</td>
           </tr>

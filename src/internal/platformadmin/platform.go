@@ -35,7 +35,7 @@ func Register(api *httpapi.API) {
 		}
 		admin := result["admin"].(map[string]any)
 		adminID := admin["id"].(string)
-		if _, err := api.DB.Exec(r.Context(), `INSERT INTO platform_audit_log(id,request_id,actor_id,action,owner_type,owner_id,created_at) VALUES($1,$2,$3,'platform_login','platform_admin',$3,$4)`, platform.ID(), httpapi.RequestID(r.Context()), adminID, platform.Now()); err != nil {
+		if _, err := api.DBW.Exec(r.Context(), `INSERT INTO platform_audit_log(id,request_id,actor_id,action,owner_type,owner_id,created_at) VALUES($1,$2,$3,'platform_login','platform_admin',$3,$4)`, platform.ID(), httpapi.RequestID(r.Context()), adminID, platform.Now()); err != nil {
 			return err
 		}
 		return httpapi.JSON(w, http.StatusOK, result)
@@ -48,7 +48,7 @@ func Register(api *httpapi.API) {
 	})
 	api.PlatformHandle("GET /api/v1/platform/auth/me", func(w http.ResponseWriter, r *http.Request, p auth.PlatformPrincipal) error {
 		var name string
-		if err := api.DB.QueryRow(r.Context(), "SELECT COALESCE(name,'') FROM platform_admin WHERE id=$1", p.AdminID).Scan(&name); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT COALESCE(name,'') FROM platform_admin WHERE id=$1", p.AdminID).Scan(&name); err != nil {
 			return err
 		}
 		codes := []string{}
@@ -69,7 +69,7 @@ func Register(api *httpapi.API) {
 		}
 		for key, query := range queries {
 			var count int64
-			if err := api.DB.QueryRow(r.Context(), query).Scan(&count); err != nil {
+			if err := api.DBW.QueryRow(r.Context(), query).Scan(&count); err != nil {
 				return err
 			}
 			metrics[key] = count
@@ -92,7 +92,7 @@ func Register(api *httpapi.API) {
 			code = platform.TenantCodeBase(name, "")
 		}
 		usedCode := map[string]bool{}
-		rows, err := api.DB.Query(r.Context(), "SELECT code FROM tenant")
+		rows, err := api.DBW.Query(r.Context(), "SELECT code FROM tenant")
 		if err != nil {
 			return err
 		}
@@ -112,7 +112,7 @@ func Register(api *httpapi.API) {
 			code = platform.TenantCodeBase(name, "") + fmt.Sprint(i+1)
 		}
 		usedShort := map[string]bool{}
-		rowsShort, err := api.DB.Query(r.Context(), "SELECT short_code FROM tenant")
+		rowsShort, err := api.DBW.Query(r.Context(), "SELECT short_code FROM tenant")
 		if err != nil {
 			return err
 		}
@@ -129,7 +129,7 @@ func Register(api *httpapi.API) {
 			return err
 		}
 		usedLogin := map[string]bool{}
-		rowsLogin, err := api.DB.Query(r.Context(), "SELECT lower(login_name) FROM user_account")
+		rowsLogin, err := api.DBW.Query(r.Context(), "SELECT lower(login_name) FROM user_account")
 		if err != nil {
 			return err
 		}
@@ -181,7 +181,7 @@ func Register(api *httpapi.API) {
 		if timezone == "" {
 			timezone = "Asia/Shanghai"
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -217,7 +217,7 @@ func Register(api *httpapi.API) {
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "name": name, "short_code": shortCode, "timezone": timezone, "version": in.Version + 1})
 	})
 	api.PlatformHandle("GET /api/v1/platform/tenants/{id}/admins", func(w http.ResponseWriter, r *http.Request, p auth.PlatformPrincipal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT DISTINCT u.id,u.login_name,e.name,u.status,u.password_change_required FROM user_account u JOIN employee e ON e.tenant_id=u.tenant_id AND e.id=u.employee_id JOIN user_role ur ON ur.tenant_id=u.tenant_id AND ur.user_id=u.id JOIN role r ON r.tenant_id=ur.tenant_id AND r.id=ur.role_id AND r.code='tenant_admin' WHERE u.tenant_id=$1 ORDER BY u.login_name`, r.PathValue("id"))
+		rows, err := api.DBW.Query(r.Context(), `SELECT DISTINCT u.id,u.login_name,e.name,u.status,u.password_change_required FROM user_account u JOIN employee e ON e.tenant_id=u.tenant_id AND e.id=u.employee_id JOIN user_role ur ON ur.tenant_id=u.tenant_id AND ur.user_id=u.id JOIN role r ON r.tenant_id=ur.tenant_id AND r.id=ur.role_id AND r.code='tenant_admin' WHERE u.tenant_id=$1 ORDER BY u.login_name`, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
@@ -247,7 +247,7 @@ func Register(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -322,17 +322,7 @@ func Register(api *httpapi.API) {
 		}
 		stageBoth := func(stage func(context.Context, pgx.Tx) error) func(context.Context, *dualwrite.Tx) error {
 			return func(ctx context.Context, tx *dualwrite.Tx) error {
-				if tx.Plain() != nil {
-					if err := stage(ctx, tx.Plain()); err != nil {
-						return err
-					}
-				}
-				if tx.Secure() != nil {
-					if err := stage(ctx, tx.Secure()); err != nil {
-						return err
-					}
-				}
-				return nil
+				return stage(ctx, dualwrite.NewPgxTx(tx))
 			}
 		}
 		payload := tenantCreatePayload{TenantID: plan.TenantID}
@@ -345,23 +335,10 @@ func Register(api *httpapi.API) {
 				if tplPlan == nil {
 					return nil
 				}
-				if tx.Plain() != nil {
-					if err := tplPlan.apply(ctx, tx.Plain()); err != nil {
-						return err
-					}
-				}
-				if tx.Secure() != nil {
-					if err := tplPlan.apply(ctx, tx.Secure()); err != nil {
-						return err
-					}
-				}
-				return nil
+				return tplPlan.apply(ctx, dualwrite.NewPgxTx(tx))
 			},
 			"audit": func(ctx context.Context, tx *dualwrite.Tx) error {
-				if tx.Plain() == nil {
-					return nil
-				}
-				return platformAudit(ctx, tx.Plain(), p.AdminID, "tenant_register", "tenant", plan.TenantID, nil,
+				return platformAudit(ctx, dualwrite.NewPgxTx(tx), p.AdminID, "tenant_register", "tenant", plan.TenantID, nil,
 					map[string]any{"code": in.Code, "name": in.Name, "timezone": in.Timezone}, "")
 			},
 		})
@@ -388,7 +365,7 @@ func Register(api *httpapi.API) {
 			ctx := r.Context()
 			tenantID := r.PathValue("id")
 			var previous, regStatus string
-			if err := api.DB.QueryRow(ctx, "SELECT status,registration_status FROM tenant WHERE id=$1", tenantID).Scan(&previous, &regStatus); err != nil {
+			if err := api.DBW.QueryRow(ctx, "SELECT status,registration_status FROM tenant WHERE id=$1", tenantID).Scan(&previous, &regStatus); err != nil {
 				return httpapi.Error(404, "NOT_FOUND", "租户不存在")
 			}
 			/* 启用必须以注册审批通过为前提：驳回/待审的租户不能直接启用（须走审批通过流程） */
@@ -407,33 +384,22 @@ func Register(api *httpapi.API) {
 			}
 			steps := tenantSetStatusSteps(payload, map[string]func(context.Context, *dualwrite.Tx) error{
 				"set_status": func(ctx context.Context, tx *dualwrite.Tx) error {
-					if tx.Plain() != nil {
-						result, err := tx.Plain().Exec(ctx, "UPDATE tenant SET status=$1,version=version+1 WHERE id=$2 AND version=$3"+enableGuard, status, tenantID, in.Version)
-						if err != nil {
-							return err
-						}
-						if result.RowsAffected() == 0 {
-							return httpapi.Error(409, "VERSION_CONFLICT", "租户状态或版本已变化")
-						}
+					rowsAffected, err := dualwrite.ExecBothResult(ctx, tx, "UPDATE tenant SET status=$1,version=version+1 WHERE id=$2 AND version=$3"+enableGuard, status, tenantID, in.Version)
+					if err != nil {
+						return err
 					}
-					if tx.Secure() != nil {
-						if _, err := tx.Secure().Exec(ctx, "UPDATE tenant SET status=$1,version=version+1 WHERE id=$2 AND version=$3"+enableGuard, status, tenantID, in.Version); err != nil {
-							return err
-						}
+					if rowsAffected == 0 {
+						return httpapi.Error(409, "VERSION_CONFLICT", "租户状态或版本已变化")
 					}
-					if status == "disabled" && tx.Plain() != nil {
-						/* 会话表只在明文库（catchup 排除项），保持原语义 */
-						if _, err := tx.Plain().Exec(ctx, "UPDATE auth_session SET revoked_at=$1,reason='tenant_disabled' WHERE tenant_id=$2 AND revoked_at IS NULL", platform.Now(), tenantID); err != nil {
+					if status == "disabled" {
+						if err := dualwrite.ExecBoth(ctx, tx, "UPDATE auth_session SET revoked_at=$1,reason='tenant_disabled' WHERE tenant_id=$2 AND revoked_at IS NULL", platform.Now(), tenantID); err != nil {
 							return err
 						}
 					}
 					return nil
 				},
 				"audit": func(ctx context.Context, tx *dualwrite.Tx) error {
-					if tx.Plain() == nil {
-						return nil
-					}
-					return platformAudit(ctx, tx.Plain(), p.AdminID, "tenant_"+action, "tenant", tenantID, map[string]any{"status": previous}, map[string]any{"status": status}, in.Reason)
+					return platformAudit(ctx, dualwrite.NewPgxTx(tx), p.AdminID, "tenant_"+action, "tenant", tenantID, map[string]any{"status": previous}, map[string]any{"status": status}, in.Reason)
 				},
 			})
 			if err := api.Writer.RunSaga(ctx, tenantID, "tenant.set_status", payload, steps); err != nil {
@@ -443,7 +409,7 @@ func Register(api *httpapi.API) {
 		})
 	}
 	api.PlatformHandle("GET /api/v1/platform/settings", func(w http.ResponseWriter, r *http.Request, p auth.PlatformPrincipal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT DISTINCT ON(setting_key) setting_key,setting_value,version,updated_by,change_reason,created_at FROM platform_setting ORDER BY setting_key,version DESC`)
+		rows, err := api.DBW.Query(r.Context(), `SELECT DISTINCT ON(setting_key) setting_key,setting_value,version,updated_by,change_reason,created_at FROM platform_setting ORDER BY setting_key,version DESC`)
 		if err != nil {
 			return err
 		}
@@ -472,7 +438,7 @@ func Register(api *httpapi.API) {
 		if !settingKeyPattern.MatchString(r.PathValue("key")) || in.Reason == "" || in.Version < 0 {
 			return httpapi.Error(400, "VALIDATION_ERROR", "参数键、版本和变更原因不合法")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -501,7 +467,7 @@ func Register(api *httpapi.API) {
 		return httpapi.JSON(w, 200, map[string]any{"id": id, "setting_key": r.PathValue("key"), "version": current + 1, "value": in.Value})
 	})
 	api.PlatformHandle("GET /api/v1/platform/audit-logs", func(w http.ResponseWriter, r *http.Request, p auth.PlatformPrincipal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,request_id,actor_id,action,owner_type,owner_id,reason,created_at FROM platform_audit_log ORDER BY created_at DESC LIMIT 200`)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,request_id,actor_id,action,owner_type,owner_id,reason,created_at FROM platform_audit_log ORDER BY created_at DESC LIMIT 200`)
 		if err != nil {
 			return err
 		}
@@ -535,7 +501,7 @@ func listTenants(api *httpapi.API, w http.ResponseWriter, r *http.Request, id st
 		/* 关键字查询：联系人/电话/微信/QQ/支付宝在密文库是 enc:v1 信封，SQL ILIKE 无意义；
 		 * q 非空时不在 SQL 过滤，全部读出解密后在内存中匹配（含厂编码/名称/标识明文列）。 */
 	}
-	rows, err := api.DB.Query(r.Context(), `SELECT t.id,t.code,t.name,t.short_code,t.timezone,t.status,t.registration_status,t.customer_type,
+	rows, err := api.DBW.Query(r.Context(), `SELECT t.id,t.code,t.name,t.short_code,t.timezone,t.status,t.registration_status,t.customer_type,
 		COALESCE(t.contact_name,''),COALESCE(t.contact_phone,''),COALESCE(t.contact_wechat,''),COALESCE(t.contact_qq,''),
 		COALESCE(t.contact_alipay,''),COALESCE(t.address,''),COALESCE(t.region,''),COALESCE(t.scale,''),COALESCE(t.remark,''),
 		COALESCE(t.admin_login_name,''),t.registered_at,t.approved_at,t.version,t.created_at,

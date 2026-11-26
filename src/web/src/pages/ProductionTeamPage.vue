@@ -199,7 +199,7 @@ async function assignPicked() {
 const teamModal = ref(false)
 const teamForm = reactive({ name: '', code: '', manager_employee_id: '', remark: '' })
 const teamSaving = ref(false)
-const managerOptions = computed(() => candidates.value.filter(p => p.person_type === 'manager').map(p => ({ value: p.id, label: `${p.name}（${p.employee_no}）` })))
+const managerOptions = computed(() => candidates.value.map(p => ({ value: p.id, label: `${p.name}（${p.employee_no}）` })))
 
 function openTeamModal() {
   if (!posLineID.value) { error.value = '班组需要挂在生产线之下：请先选择车间与生产线'; return }
@@ -434,15 +434,14 @@ function gotoAssign(t: TeamRow) {
       <table>
         <thead><tr>
           <th style="width:44px"><input type="checkbox" :checked="allSelected" @change="toggleAll"></th>
-          <th>工号</th><th>姓名</th><th>类型</th><th>车间</th><th>生产线</th><th>班组</th><th>在职</th><th>操作</th>
+          <th>工号</th><th>姓名</th><th>车间</th><th>生产线</th><th>班组</th><th>在职</th><th>操作</th>
         </tr></thead>
         <tbody>
-          <tr v-if="!items.length"><td colspan="9">暂无人员</td></tr>
+          <tr v-if="!items.length"><td colspan="8">暂无人员</td></tr>
           <tr v-for="p in items" :key="p.id">
             <td><input type="checkbox" :checked="selected.includes(p.id)" @change="toggleOne(p.id, $event)"></td>
             <td><strong>{{ p.employee_no }}</strong></td>
             <td>{{ p.name }}</td>
-            <td>{{ p.person_type === 'manager' ? '管理' : '工人' }}</td>
             <td>{{ p.workshop_name || '—' }}</td>
             <td>{{ p.line_name || '—' }}</td>
             <td>{{ p.team_name || '—' }}</td>
@@ -459,7 +458,7 @@ function gotoAssign(t: TeamRow) {
     <div v-if="error" class="notice error">{{ error }}</div>
     <div class="form-grid">
       <div class="field"><label class="required">班组名称</label><input v-model.trim="editTeamForm.name"></div>
-      <div class="field"><label>组长（可选，须为管理人员）</label><FilterSelect v-model="editTeamForm.manager_employee_id" :options="[{ value: '', label: '暂不指定' }, ...managerOptions]" placeholder="选择组长" /></div>
+      <div class="field"><label>组长（可选）</label><FilterSelect v-model="editTeamForm.manager_employee_id" :options="[{ value: '', label: '暂不指定' }, ...managerOptions]" placeholder="选择组长" /></div>
       <div class="field full"><label>备注</label><textarea v-model="editTeamForm.remark" rows="2"></textarea></div>
     </div>
     <template #footer><button class="button secondary" @click="editTeamOpen = false">取消</button><button class="button" :disabled="saving" @click="saveEditTeam">保存</button></template>
@@ -471,12 +470,11 @@ function gotoAssign(t: TeamRow) {
     <div v-else-if="!members.length" class="text-muted">暂无组员</div>
     <div v-else class="table-wrap">
       <table>
-        <thead><tr><th>工号</th><th>姓名</th><th>类型</th><th style="width:140px">操作</th></tr></thead>
+        <thead><tr><th>工号</th><th>姓名</th><th style="width:140px">操作</th></tr></thead>
         <tbody>
           <tr v-for="m in members" :key="m.id">
             <td><strong>{{ m.employee_no }}</strong></td>
             <td>{{ m.name }}</td>
-            <td>{{ m.person_type === 'manager' ? '管理' : '工人' }}</td>
             <td>
               <button class="button link" :disabled="!canWrite" style="color:#d92d20" @click="removeMember(m)">调出</button>
             </td>
@@ -495,7 +493,7 @@ function gotoAssign(t: TeamRow) {
     <div class="form-grid">
       <div class="field"><label class="required">班组名称</label><input v-model.trim="teamForm.name" placeholder="如 一组 / 缝纫A班"></div>
       <div class="field"><label>编码（留空自动生成）</label><input v-model.trim="teamForm.code" placeholder="如 BZ-00001"></div>
-      <div class="field"><label>组长（可选，须为管理人员）</label><FilterSelect v-model="teamForm.manager_employee_id" :options="[{ value: '', label: '暂不指定' }, ...managerOptions]" placeholder="选择组长" /></div>
+      <div class="field"><label>组长（可选）</label><FilterSelect v-model="teamForm.manager_employee_id" :options="[{ value: '', label: '暂不指定' }, ...managerOptions]" placeholder="选择组长" /></div>
       <div class="field"><label>备注</label><input v-model.trim="teamForm.remark" placeholder="可选"></div>
     </div>
     <div class="notice">班组挂在当前选定的生产线之下；组员请创建后回到下方勾选调入。</div>

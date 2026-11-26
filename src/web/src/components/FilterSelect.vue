@@ -109,18 +109,18 @@ onBeforeUnmount(() => {
 .fs-panel {
   position: fixed; z-index: 9000; min-width: 260px; max-width: 380px; background: #fff;
   border: 1px solid #e4e9f0; border-radius: 10px; box-shadow: 0 12px 32px rgba(16, 24, 40, 0.18);
-  padding: 10px;
+  padding: 10px; font-size: 12pt;
 }
 .fs-panel.wrap { max-width: none; }
-.fs-search { width: 100%; margin-bottom: 8px; }
+.fs-search { width: 100%; margin-bottom: 8px; font-size: 12pt; }
 .fs-options { display: flex; flex-direction: column; gap: 2px; max-height: 250px; overflow: auto; }
 .fs-options button {
   flex: 0 0 auto;
   border: 0; background: transparent; text-align: left; padding: 9px 10px; border-radius: 7px;
-  font-size: 14px; line-height: 1.4; color: #344054; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 12pt; line-height: 1.4; color: #344054; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .fs-panel.wrap .fs-options button { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; }
 .fs-options button:hover { background: #eff4ff; }
 .fs-options button.active { background: var(--primary, #155eef); color: #fff; }
-.fs-empty { padding: 18px; text-align: center; color: #98a2b3; font-size: 13px; }
+.fs-empty { padding: 18px; text-align: center; color: #98a2b3; font-size: 12pt; }
 </style>

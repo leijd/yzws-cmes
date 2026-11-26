@@ -65,7 +65,7 @@ func listMaterialIssues(api *httpapi.API, w http.ResponseWriter, r *http.Request
 		inner := strings.TrimSuffix(strings.TrimPrefix(orgCond, " AND ("), ")")
 		where += " AND (mi.operator_employee_id IS NULL OR (" + inner + "))"
 	}
-	rows, err := api.DB.Query(r.Context(), `SELECT mi.id,mi.issue_no,mi.issue_date,mi.work_order_id,w.work_order_code,mi.project_id,p.project_code,
+	rows, err := api.DBW.Query(r.Context(), `SELECT mi.id,mi.issue_no,mi.issue_date,mi.work_order_id,w.work_order_code,mi.project_id,p.project_code,
 		mi.warehouse_id,wh.code,wh.name,mi.material_id,m.code,m.name,m.unit,mi.qty::text,mi.unit,COALESCE(mi.purpose,''),
 		COALESCE(e.name,''),mi.status,mi.version,
 		COALESCE(re.name,''),mi.confirm_status,mi.confirmed_at
@@ -121,7 +121,7 @@ func createMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Reques
 	if err != nil || !qty.GreaterThan(decimal.Zero) {
 		return httpapi.Error(400, "VALIDATION_ERROR", "领料数量必须大于零")
 	}
-	tx, err := api.DB.Begin(r.Context())
+	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}
@@ -224,12 +224,12 @@ func listPendingMaterialIssues(api *httpapi.API, w http.ResponseWriter, r *http.
 	}
 	if countOnly {
 		var count int64
-		if err := api.DB.QueryRow(r.Context(), "SELECT COUNT(*) FROM material_issue mi WHERE "+where, args...).Scan(&count); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT COUNT(*) FROM material_issue mi WHERE "+where, args...).Scan(&count); err != nil {
 			return err
 		}
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"count": count})
 	}
-	rows, err := api.DB.Query(r.Context(), `SELECT mi.id,mi.issue_no,mi.issue_date,mi.work_order_id,w.work_order_code,mi.project_id,pj.project_code,
+	rows, err := api.DBW.Query(r.Context(), `SELECT mi.id,mi.issue_no,mi.issue_date,mi.work_order_id,w.work_order_code,mi.project_id,pj.project_code,
 		mi.warehouse_id,wh.name,mi.material_id,m.name,m.unit,mi.qty::text,COALESCE(mi.purpose,''),mi.version,COALESCE(re.name,''),mi.notified_at
 		FROM material_issue mi
 		JOIN work_order w ON w.tenant_id=mi.tenant_id AND w.id=mi.work_order_id
@@ -272,7 +272,7 @@ func confirmMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Reque
 	if in.Version <= 0 {
 		return httpapi.Error(400, "VERSION_REQUIRED", "必须提供领料单版本")
 	}
-	tx, err := api.DB.Begin(r.Context())
+	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}
@@ -339,7 +339,7 @@ func reverseMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Reque
 	if in.Reason == "" {
 		return httpapi.Error(400, "REASON_REQUIRED", "冲销原因必填")
 	}
-	tx, err := api.DB.Begin(r.Context())
+	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}

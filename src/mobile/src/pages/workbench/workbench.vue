@@ -197,6 +197,7 @@ const groups: Group[] = [
       { icon: "🔑", name: "用户角色权限", url: "/pages/settings/identity", perm: "identity:read" },
       { icon: "🔐", name: "敏感信息授权申请", url: "/pages/notify/sensitive-requests", perm: "identity:write" },
       { icon: "⚙️", name: "功能设置", url: "/pages/settings/features", perm: "settings:read" },
+      { icon: "🔀", name: "待办配置", url: "/pages/settings/workflow-badges", perm: "settings:read" },
       { icon: "⇅", name: "导入导出", url: "/pages/settings/import-export", perm: "settings:read" },
       { icon: "🗄️", name: "备份与同步", url: "/pages/settings/backup", perm: "settings:read" },
       { icon: "🛡️", name: "明文备份导出", url: "/pages/settings/plain-backups", perm: "backup:export" },

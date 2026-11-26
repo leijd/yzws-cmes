@@ -17,7 +17,7 @@ import (
 func registerWorkOrderGroups(api *httpapi.API) {
 	api.Handle("GET /api/v1/work-orders/{id}/groups", "work_order:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		workOrderID := r.PathValue("id")
-		rows, err := api.DB.Query(r.Context(), `SELECT g.id,g.name,COALESCE(g.workshop_org_unit_id,''),COALESCE(g.line_org_unit_id,''),COALESCE(g.leader_employee_id,''),
+		rows, err := api.DBW.Query(r.Context(), `SELECT g.id,g.name,COALESCE(g.workshop_org_unit_id,''),COALESCE(g.line_org_unit_id,''),COALESCE(g.leader_employee_id,''),
 			COALESCE(ws.name,''),COALESCE(l.name,''),COALESCE(le.name,'')
 			FROM work_order_group g
 			LEFT JOIN org_unit ws ON ws.tenant_id=g.tenant_id AND ws.id=g.workshop_org_unit_id
@@ -46,7 +46,7 @@ func registerWorkOrderGroups(api *httpapi.API) {
 			byID[g["id"].(string)] = g
 		}
 		if len(groups) > 0 {
-			memberRows, err := api.DB.Query(r.Context(), `SELECT m.group_id,e.id,e.employee_no,e.name FROM work_order_group_member m
+			memberRows, err := api.DBW.Query(r.Context(), `SELECT m.group_id,e.id,e.employee_no,e.name FROM work_order_group_member m
 				JOIN employee e ON e.tenant_id=m.tenant_id AND e.id=m.employee_id
 				WHERE m.tenant_id=$1 AND m.group_id=ANY($2::text[]) ORDER BY e.employee_no`, p.TenantID, groupIDs(groups))
 			if err != nil {
@@ -64,7 +64,7 @@ func registerWorkOrderGroups(api *httpapi.API) {
 			if err := memberRows.Err(); err != nil {
 				return err
 			}
-			sheetRows, err := api.DB.Query(r.Context(), `SELECT s.group_id,s.cutting_sheet_id,cs.cutting_no,cs.status FROM work_order_group_sheet s
+			sheetRows, err := api.DBW.Query(r.Context(), `SELECT s.group_id,s.cutting_sheet_id,cs.cutting_no,cs.status FROM work_order_group_sheet s
 				LEFT JOIN cutting_sheet cs ON cs.tenant_id=s.tenant_id AND cs.id=s.cutting_sheet_id
 				WHERE s.tenant_id=$1 AND s.group_id=ANY($2::text[]) ORDER BY cs.cutting_no`, p.TenantID, groupIDs(groups))
 			if err != nil {
@@ -89,18 +89,18 @@ func registerWorkOrderGroups(api *httpapi.API) {
 
 	api.Handle("POST /api/v1/work-orders/{id}/groups", "work_order:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var in struct {
-			Name               string   `json:"name"`
-			WorkshopOrgUnitID  string   `json:"workshop_org_unit_id"`
-			LineOrgUnitID      string   `json:"line_org_unit_id"`
-			LeaderEmployeeID   string   `json:"leader_employee_id"`
-			MemberIDs          []string `json:"member_ids"`
-			CuttingSheetIDs    []string `json:"cutting_sheet_ids"`
+			Name              string   `json:"name"`
+			WorkshopOrgUnitID string   `json:"workshop_org_unit_id"`
+			LineOrgUnitID     string   `json:"line_org_unit_id"`
+			LeaderEmployeeID  string   `json:"leader_employee_id"`
+			MemberIDs         []string `json:"member_ids"`
+			CuttingSheetIDs   []string `json:"cutting_sheet_ids"`
 		}
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
 		workOrderID := r.PathValue("id")
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -205,7 +205,7 @@ func registerWorkOrderGroups(api *httpapi.API) {
 	})
 
 	api.Handle("DELETE /api/v1/work-orders/{id}/groups/{gid}", "work_order:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}

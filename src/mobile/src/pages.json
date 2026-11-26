@@ -290,6 +290,12 @@
 			}
 		},
 		{
+			"path": "pages/products/topology",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
 			"path": "pages/markers/list",
 			"style": {
 				"navigationStyle": "custom"
@@ -381,6 +387,12 @@
 		},
 		{
 			"path": "pages/settings/audit",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
+			"path": "pages/settings/workflow-badges",
 			"style": {
 				"navigationStyle": "custom"
 			}

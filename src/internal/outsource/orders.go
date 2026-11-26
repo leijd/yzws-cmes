@@ -6,17 +6,18 @@ import (
 	"strings"
 
 	"clothp/internal/auth"
+	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
 	"clothp/internal/platform"
 	"github.com/jackc/pgx/v5"
 )
 
 type orderItemInput struct {
-	ProcessID  string   `json:"process_id"`
-	Segment    string   `json:"segment"`
-	BundleRange string  `json:"bundle_range"`
-	Qty        float64  `json:"qty"`
-	UnitPrice  *float64 `json:"unit_price"`
+	ProcessID   string   `json:"process_id"`
+	Segment     string   `json:"segment"`
+	BundleRange string   `json:"bundle_range"`
+	Qty         float64  `json:"qty"`
+	UnitPrice   *float64 `json:"unit_price"`
 }
 
 /* registerOrders 委外单（设计 4.25.4~4.25.7）：明细、发出/取消、物料流水、进度填报与三视图查询。 */
@@ -98,14 +99,14 @@ func registerOrders(api *httpapi.API) {
 			totalQty += it.Qty
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
 		var partnerTenantID *string
 		var partnerStatus string
-		if err := tx.QueryRow(ctx, `SELECT partner_tenant_id,status FROM outsourcing_partner WHERE tenant_id=$1 AND id=$2`,
+		if err := qtx(tx).QueryRow(ctx, `SELECT partner_tenant_id,status FROM outsourcing_partner WHERE tenant_id=$1 AND id=$2`,
 			p.TenantID, in.PartnerID).Scan(&partnerTenantID, &partnerStatus); err != nil {
 			return httpapi.Error(http.StatusBadRequest, "PARTNER_NOT_FOUND", "外协厂商不存在")
 		}
@@ -115,7 +116,7 @@ func registerOrders(api *httpapi.API) {
 		/* 受托方为系统租户时必须存在 active 协作（设计 4.25.4） */
 		var collaborationID *string
 		if partnerTenantID != nil {
-			cid, err := findActiveCollaboration(ctx, tx, p.TenantID, *partnerTenantID)
+			cid, err := findActiveCollaboration(ctx, qtx(tx), p.TenantID, *partnerTenantID)
 			if err == pgx.ErrNoRows {
 				return httpapi.Error(http.StatusConflict, "COLLAB_NOT_ACTIVE", "受托方为系统租户但协作未生效，请先建立并确认协作")
 			}
@@ -124,13 +125,13 @@ func registerOrders(api *httpapi.API) {
 			}
 			collaborationID = &cid
 		}
-		orderNo, err := nextSeqNo(ctx, tx, p.TenantID, "outsourcing_order", "order_no", "WW")
+		orderNo, err := nextSeqNo(ctx, qtx(tx), p.TenantID, "outsourcing_order", "order_no", "WW")
 		if err != nil {
 			return err
 		}
 		orderID := platform.ID()
 		now := platform.Now()
-		if _, err := tx.Exec(ctx, `INSERT INTO outsourcing_order(tenant_id,id,order_no,partner_id,collaboration_id,project_id,work_order_id,
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO outsourcing_order(tenant_id,id,order_no,partner_id,collaboration_id,project_id,work_order_id,
 			scope_type,pricing_type,total_qty,agreed_due_date,status,remark,created_at,created_by,created_node,updated_at,updated_by,updated_node,version)
 			VALUES($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,NULLIF($11,''),'draft',NULLIF($12,''),$13,$14,$15,$13,$14,$15,1)`,
 			p.TenantID, orderID, orderNo, in.PartnerID, collaborationID, in.ProjectID, in.WorkOrderID,
@@ -138,7 +139,7 @@ func registerOrders(api *httpapi.API) {
 			return err
 		}
 		for _, it := range in.Items {
-			if _, err := tx.Exec(ctx, `INSERT INTO outsourcing_order_item(tenant_id,id,outsourcing_order_id,process_id,segment,bundle_range,qty,unit_price,
+			if _, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO outsourcing_order_item(tenant_id,id,outsourcing_order_id,process_id,segment,bundle_range,qty,unit_price,
 				created_at,created_by,created_node,updated_at,updated_by,updated_node,version)
 				VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,$8,$9,$10,$11,$9,$10,$11,1)`,
 				p.TenantID, platform.ID(), orderID, it.ProcessID, it.Segment, it.BundleRange, it.Qty, it.UnitPrice,
@@ -146,7 +147,7 @@ func registerOrders(api *httpapi.API) {
 				return err
 			}
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "create_outsource_order", "outsourcing_order", orderID, nil,
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "create_outsource_order", "outsourcing_order", orderID, nil,
 			map[string]any{"order_no": orderNo, "total_qty": totalQty, "scope_type": in.ScopeType}, ""); err != nil {
 			return err
 		}
@@ -264,14 +265,14 @@ func registerOrders(api *httpapi.API) {
 	/* 发出：校验协作、明细与数量（设计 5.14 发出事务） */
 	api.Handle("POST /api/v1/outsource/orders/{id}/issue", "outsource:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
 		var status string
 		var collaborationID *string
-		if err := tx.QueryRow(ctx, `SELECT status,collaboration_id FROM outsourcing_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+		if err := qtx(tx).QueryRow(ctx, `SELECT status,collaboration_id FROM outsourcing_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
 			p.TenantID, r.PathValue("id")).Scan(&status, &collaborationID); err != nil {
 			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "委外单不存在")
 		}
@@ -280,7 +281,7 @@ func registerOrders(api *httpapi.API) {
 		}
 		if collaborationID != nil {
 			var cStatus string
-			if err := tx.QueryRow(ctx, `SELECT status FROM tenant_collaboration WHERE id=$1`, *collaborationID).Scan(&cStatus); err != nil {
+			if err := qtx(tx).QueryRow(ctx, `SELECT status FROM tenant_collaboration WHERE id=$1`, *collaborationID).Scan(&cStatus); err != nil {
 				return err
 			}
 			if cStatus != "active" {
@@ -288,7 +289,7 @@ func registerOrders(api *httpapi.API) {
 			}
 		}
 		var itemCount int
-		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM outsourcing_order_item WHERE tenant_id=$1 AND outsourcing_order_id=$2`,
+		if err := qtx(tx).QueryRow(ctx, `SELECT COUNT(*) FROM outsourcing_order_item WHERE tenant_id=$1 AND outsourcing_order_id=$2`,
 			p.TenantID, r.PathValue("id")).Scan(&itemCount); err != nil {
 			return err
 		}
@@ -296,11 +297,11 @@ func registerOrders(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "ITEMS_REQUIRED", "委外明细至少一行")
 		}
 		now := platform.Now()
-		if _, err := tx.Exec(ctx, `UPDATE outsourcing_order SET status='issued',issued_at=$3,updated_at=$3,updated_by=$4,updated_node=$5,version=version+1
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE outsourcing_order SET status='issued',issued_at=$3,updated_at=$3,updated_by=$4,updated_node=$5,version=version+1
 			WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id"), now, p.UserID, api.Config.NodeID); err != nil {
 			return err
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "issue_outsource_order", "outsourcing_order", r.PathValue("id"),
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "issue_outsource_order", "outsourcing_order", r.PathValue("id"),
 			map[string]any{"status": "draft"}, map[string]any{"status": "issued"}, ""); err != nil {
 			return err
 		}
@@ -312,21 +313,21 @@ func registerOrders(api *httpapi.API) {
 
 	api.Handle("POST /api/v1/outsource/orders/{id}/cancel", "outsource:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
 		now := platform.Now()
-		result, err := tx.Exec(ctx, `UPDATE outsourcing_order SET status='cancelled',updated_at=$3,updated_by=$4,updated_node=$5,version=version+1
+		result, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE outsourcing_order SET status='cancelled',updated_at=$3,updated_by=$4,updated_node=$5,version=version+1
 			WHERE tenant_id=$1 AND id=$2 AND status='draft'`, p.TenantID, r.PathValue("id"), now, p.UserID, api.Config.NodeID)
 		if err != nil {
 			return err
 		}
-		if result.RowsAffected() == 0 {
+		if result == 0 {
 			return httpapi.Error(http.StatusConflict, "SHEET_STATUS_INVALID", "仅草稿委外单可取消")
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "cancel_outsource_order", "outsourcing_order", r.PathValue("id"), nil, nil, ""); err != nil {
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "cancel_outsource_order", "outsourcing_order", r.PathValue("id"), nil, nil, ""); err != nil {
 			return err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -356,7 +357,7 @@ func registerOrders(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "QTY_INVALID", "物料名称必填且数量必须大于 0")
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -364,7 +365,7 @@ func registerOrders(api *httpapi.API) {
 		orderID := r.PathValue("id")
 		var status string
 		var totalQty float64
-		if err := tx.QueryRow(ctx, `SELECT status,total_qty FROM outsourcing_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+		if err := qtx(tx).QueryRow(ctx, `SELECT status,total_qty FROM outsourcing_order WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
 			p.TenantID, orderID).Scan(&status, &totalQty); err != nil {
 			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "委外单不存在")
 		}
@@ -379,18 +380,18 @@ func registerOrders(api *httpapi.API) {
 		} else {
 			/* 回货：数量守恒校验（按明细行；未指定明细时按整单口径） */
 			if in.ItemID != "" {
-				result, err := tx.Exec(ctx, `UPDATE outsourcing_order_item SET returned_qty=returned_qty+$4,updated_at=$5,updated_by=$6,updated_node=$7,version=version+1
+				result, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE outsourcing_order_item SET returned_qty=returned_qty+$4,updated_at=$5,updated_by=$6,updated_node=$7,version=version+1
 					WHERE tenant_id=$1 AND id=$2 AND outsourcing_order_id=$3 AND returned_qty+rework_qty+defect_qty+$4<=qty`,
 					p.TenantID, in.ItemID, orderID, in.Qty, platform.Now(), p.UserID, api.Config.NodeID)
 				if err != nil {
 					return err
 				}
-				if result.RowsAffected() == 0 {
+				if result == 0 {
 					return httpapi.Error(http.StatusConflict, "OUTSOURCE_QTY_EXCEEDED", "回货数量超出委外数量")
 				}
 			} else {
 				var returnedTotal float64
-				if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(returned_qty),0) FROM outsourcing_order_item
+				if err := qtx(tx).QueryRow(ctx, `SELECT COALESCE(SUM(returned_qty),0) FROM outsourcing_order_item
 					WHERE tenant_id=$1 AND outsourcing_order_id=$2`, p.TenantID, orderID).Scan(&returnedTotal); err != nil {
 					return err
 				}
@@ -399,7 +400,7 @@ func registerOrders(api *httpapi.API) {
 				}
 			}
 			var returnedTotal float64
-			if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(returned_qty+rework_qty+defect_qty),0) FROM outsourcing_order_item
+			if err := qtx(tx).QueryRow(ctx, `SELECT COALESCE(SUM(returned_qty+rework_qty+defect_qty),0) FROM outsourcing_order_item
 				WHERE tenant_id=$1 AND outsourcing_order_id=$2`, p.TenantID, orderID).Scan(&returnedTotal); err != nil {
 				return err
 			}
@@ -409,7 +410,7 @@ func registerOrders(api *httpapi.API) {
 				newStatus = "partially_returned"
 			}
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO outsourcing_material_flow(tenant_id,id,outsourcing_order_id,item_id,flow_type,material_name,qty,
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO outsourcing_material_flow(tenant_id,id,outsourcing_order_id,item_id,flow_type,material_name,qty,
 			flow_date,voucher_no,status,remark,created_at,created_by,created_node,updated_at,updated_by,updated_node,version)
 			VALUES($1,$2,$3,NULLIF($4,''),$5,$6,$7,$8,NULLIF($9,''),'posted',NULLIF($10,''),$11,$12,$13,$11,$12,$13,1)`,
 			p.TenantID, platform.ID(), orderID, in.ItemID, in.FlowType, in.MaterialName, in.Qty, in.FlowDate, in.VoucherNo, in.Remark,
@@ -417,13 +418,13 @@ func registerOrders(api *httpapi.API) {
 			return err
 		}
 		if newStatus != status {
-			if _, err := tx.Exec(ctx, `UPDATE outsourcing_order SET status=$3,closed_at=CASE WHEN $3='completed' THEN $4 ELSE closed_at END,
+			if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE outsourcing_order SET status=$3,closed_at=CASE WHEN $3='completed' THEN $4 ELSE closed_at END,
 				updated_at=$4,updated_by=$5,updated_node=$6,version=version+1 WHERE tenant_id=$1 AND id=$2`,
 				p.TenantID, orderID, newStatus, platform.Now(), p.UserID, api.Config.NodeID); err != nil {
 				return err
 			}
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "outsource_material_"+in.FlowType, "outsourcing_order", orderID, nil,
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "outsource_material_"+in.FlowType, "outsourcing_order", orderID, nil,
 			map[string]any{"material": in.MaterialName, "qty": in.Qty, "status": newStatus}, ""); err != nil {
 			return err
 		}
@@ -445,14 +446,14 @@ func registerOrders(api *httpapi.API) {
 			return err
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
 		var totalQty float64
 		var status string
-		if err := tx.QueryRow(ctx, `SELECT total_qty,status FROM outsourcing_order WHERE tenant_id=$1 AND id=$2`,
+		if err := qtx(tx).QueryRow(ctx, `SELECT total_qty,status FROM outsourcing_order WHERE tenant_id=$1 AND id=$2`,
 			p.TenantID, r.PathValue("id")).Scan(&totalQty, &status); err != nil {
 			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "委外单不存在")
 		}
@@ -466,7 +467,7 @@ func registerOrders(api *httpapi.API) {
 		if reportedBy == "" {
 			reportedBy = p.UserID
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO outsourcing_progress_projection(tenant_id,id,outsourcing_order_id,reported_at,
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO outsourcing_progress_projection(tenant_id,id,outsourcing_order_id,reported_at,
 			completed_qty,in_process_qty,quality_pass_qty,stage_note,reported_by,created_at,updated_at)
 			VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9,$4,$4)`,
 			p.TenantID, platform.ID(), r.PathValue("id"), platform.Now(), in.CompletedQty, in.InProcessQty, in.QualityPassQty,
@@ -474,12 +475,12 @@ func registerOrders(api *httpapi.API) {
 			return err
 		}
 		if status == "issued" || status == "in_transit" {
-			if _, err := tx.Exec(ctx, `UPDATE outsourcing_order SET status='processing',updated_at=$3,updated_by=$4,updated_node=$5,version=version+1
+			if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE outsourcing_order SET status='processing',updated_at=$3,updated_by=$4,updated_node=$5,version=version+1
 				WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id"), platform.Now(), p.UserID, api.Config.NodeID); err != nil {
 				return err
 			}
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "outsource_progress_report", "outsourcing_order", r.PathValue("id"), nil,
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "outsource_progress_report", "outsourcing_order", r.PathValue("id"), nil,
 			map[string]any{"completed": in.CompletedQty, "in_process": in.InProcessQty}, ""); err != nil {
 			return err
 		}

@@ -15,14 +15,14 @@ import (
 )
 
 // taskTopologyAvailability 返回当前工序可继续报工的上游可用量与是否满足拓扑前置条件。
-func taskTopologyAvailability(ctx context.Context, api *httpapi.API, tenantID, workOrderID string, prevRaw []byte, sequenceNo int) (int64, bool, bool, error) {
+func taskTopologyAvailability(ctx context.Context, api *httpapi.API, tenantID, workOrderID string, snapshotVersion int64, prevRaw []byte, sequenceNo int) (int64, bool, bool, error) {
 	var prevIDs []string
 	_ = json.Unmarshal(prevRaw, &prevIDs)
 	if len(prevIDs) > 0 {
-		rows, err := api.DB.Query(ctx, `SELECT p.ppid,COALESCE(SUM(t.approved_good_qty),0)
+		rows, err := api.DBW.Query(ctx, `SELECT p.ppid,COALESCE(SUM(t.reported_qty),0)
 			FROM unnest($3::text[]) AS p(ppid)
-			LEFT JOIN production_task t ON t.tenant_id=$1 AND t.work_order_id=$2 AND t.product_process_id=p.ppid
-			GROUP BY p.ppid`, tenantID, workOrderID, prevIDs)
+			LEFT JOIN production_task t ON t.tenant_id=$1 AND t.work_order_id=$2 AND t.product_process_id=p.ppid AND t.snapshot_version=$4
+			GROUP BY p.ppid`, tenantID, workOrderID, prevIDs, snapshotVersion)
 		if err != nil {
 			return 0, false, true, err
 		}
@@ -53,11 +53,11 @@ func taskTopologyAvailability(ctx context.Context, api *httpapi.API, tenantID, w
 		return available, ready, true, nil
 	}
 	var available int64
-	if err := api.DB.QueryRow(ctx, `SELECT COALESCE(SUM(t.approved_good_qty),0) FROM production_task t JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id WHERE t.tenant_id=$1 AND t.work_order_id=$2 AND s.sequence_no<$3 AND (s.route_flags->>'parallel')::boolean=false`, tenantID, workOrderID, sequenceNo).Scan(&available); err != nil {
+	if err := api.DBW.QueryRow(ctx, `SELECT COALESCE(SUM(t.reported_qty),0) FROM production_task t JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id AND s.snapshot_version=t.snapshot_version WHERE t.tenant_id=$1 AND t.work_order_id=$2 AND t.snapshot_version=$4 AND s.sequence_no<$3 AND (s.route_flags->>'parallel')::boolean=false`, tenantID, workOrderID, sequenceNo, snapshotVersion).Scan(&available); err != nil {
 		return 0, false, false, err
 	}
 	var hasPrevious bool
-	if err := api.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM work_order_process_snapshot WHERE tenant_id=$1 AND work_order_id=$2 AND sequence_no<$3)`, tenantID, workOrderID, sequenceNo).Scan(&hasPrevious); err != nil {
+	if err := api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM work_order_process_snapshot WHERE tenant_id=$1 AND work_order_id=$2 AND snapshot_version=$4 AND sequence_no<$3)`, tenantID, workOrderID, sequenceNo, snapshotVersion).Scan(&hasPrevious); err != nil {
 		return 0, false, false, err
 	}
 	return available, !hasPrevious || available > 0, hasPrevious, nil
@@ -66,7 +66,7 @@ func taskTopologyAvailability(ctx context.Context, api *httpapi.API, tenantID, w
 func registerTickets(api *httpapi.API) {
 	loadTicket := func(w http.ResponseWriter, r *http.Request, p auth.Principal, ticketID string) error {
 		var ticket map[string]any
-		if err := api.DB.QueryRow(r.Context(), `SELECT row_to_json(t) FROM (SELECT tk.id,tk.bundle_id,tk.bundle_part_id,tk.public_code,tk.status,tk.print_status,tk.print_count,tk.print_revision,tk.last_print_job_id,tk.voided_at,COALESCE(tk.voided_reason,'') AS voided_reason,tk.printed_at,
+		if err := api.DBW.QueryRow(r.Context(), `SELECT row_to_json(t) FROM (SELECT tk.id,tk.bundle_id,tk.bundle_part_id,tk.public_code,tk.status,tk.print_status,tk.print_count,tk.print_revision,tk.last_print_job_id,tk.voided_at,COALESCE(tk.voided_reason,'') AS voided_reason,tk.printed_at,
 			b.bundle_no,b.color,b.size,b.current_qty,b.work_order_id,COALESCE(bp.part_code,'') AS part_code,COALESCE(bp.part_name,'') AS part_name,COALESCE(bp.qty,0) AS part_qty
 			FROM ticket tk JOIN bundle b ON b.tenant_id=tk.tenant_id AND b.id=tk.bundle_id LEFT JOIN bundle_part bp ON bp.tenant_id=tk.tenant_id AND bp.id=tk.bundle_part_id
 			WHERE tk.tenant_id=$1 AND tk.id=$2) t`, p.TenantID, ticketID).Scan(&ticket); err != nil {
@@ -93,7 +93,7 @@ func registerTickets(api *httpapi.API) {
 		if strings.TrimSpace(in.Reason) == "" {
 			return httpapi.Error(400, "REASON_REQUIRED", "作废必须填写原因")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -143,7 +143,7 @@ func registerTickets(api *httpapi.API) {
 		payload = normalizeScanPayload(payload)
 		var ticketID, status, printStatus, bundleID string
 		var revision int64
-		err := api.DB.QueryRow(r.Context(), `SELECT tk.id,tk.status,tk.print_status,tk.bundle_id,tk.print_revision
+		err := api.DBW.QueryRow(r.Context(), `SELECT tk.id,tk.status,tk.print_status,tk.bundle_id,tk.print_revision
 			FROM ticket tk JOIN bundle b ON b.tenant_id=tk.tenant_id AND b.id=tk.bundle_id
 			WHERE tk.tenant_id=$1 AND (
 				tk.public_code=$2 OR tk.id=$2 OR (
@@ -157,7 +157,7 @@ func registerTickets(api *httpapi.API) {
 		/* 兼容裁床单打印的旧二维码：裁床单号|床次|扎号|尺码|颜色[|部位]。 */
 		if errors.Is(err, pgx.ErrNoRows) {
 			if legacy, ok := parseLegacyTicketPayload(payload); ok {
-				err = api.DB.QueryRow(r.Context(), `SELECT tk.id,tk.status,tk.print_status,tk.bundle_id,tk.print_revision
+				err = api.DBW.QueryRow(r.Context(), `SELECT tk.id,tk.status,tk.print_status,tk.bundle_id,tk.print_revision
 					FROM cutting_sheet s
 					JOIN cutting_bed bed ON bed.tenant_id=s.tenant_id AND bed.sheet_id=s.id
 					JOIN cutting_bundle_detail d ON d.tenant_id=bed.tenant_id AND d.bed_id=bed.id
@@ -188,18 +188,21 @@ func registerTickets(api *httpapi.API) {
 		}
 		return httpapi.JSON(w, 200, result)
 	}
-	api.Handle("GET /api/v1/scan/resolve", "task:read", resolve)
-	api.Handle("POST /api/v1/scan/resolve", "task:read", resolve)
+	api.Handle("GET /api/v1/scan/resolve", "task:read,work_order:read", resolve)
+	api.Handle("POST /api/v1/scan/resolve", "task:read,work_order:read", resolve)
 }
 
-/* employeeProcessScope 返回员工被限制的工序（process_definition.id）集合；
-员工没有任何技能记录时不受限制（restricted=false）。 */
+/*
+	employeeProcessScope 返回员工被限制的工序（process_definition.id）集合；
+
+员工没有任何技能记录时不受限制（restricted=false）。
+*/
 func employeeProcessScope(ctx context.Context, api *httpapi.API, tenantID, employeeID string) (map[string]bool, bool, error) {
 	scope := map[string]bool{}
 	if employeeID == "" {
 		return scope, false, nil
 	}
-	rows, err := api.DB.Query(ctx, "SELECT process_id FROM employee_skill WHERE tenant_id=$1 AND employee_id=$2", tenantID, employeeID)
+	rows, err := api.DBW.Query(ctx, "SELECT process_id FROM employee_skill WHERE tenant_id=$1 AND employee_id=$2", tenantID, employeeID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -217,17 +220,20 @@ func employeeProcessScope(ctx context.Context, api *httpapi.API, tenantID, emplo
 	return scope, len(scope) > 0, nil
 }
 
-/* buildBundleReportContext 按扎号组装报工上下文：扎/工单/订单摘要、部位/菲票列表、按工序拓扑计算的
+/*
+	buildBundleReportContext 按扎号组装报工上下文：扎/工单/订单摘要、部位/菲票列表、按工序拓扑计算的
+
 任务列表（含上游可用量与就绪状态）、员工工序范围标记、派工员工清单。扫码解析与
-选款号报工（按订单/扎号选择）共用同一份数据；ticketID 非空时优先采用扫码命中的菲票。 */
+选款号报工（按订单/扎号选择）共用同一份数据；ticketID 非空时优先采用扫码命中的菲票。
+*/
 func buildBundleReportContext(ctx context.Context, api *httpapi.API, p auth.Principal, bundleID, ticketID string) (map[string]any, error) {
 	tenantID := p.TenantID
 	var result map[string]any
-	if err := api.DB.QueryRow(ctx, `SELECT row_to_json(t) FROM (SELECT
+	if err := api.DBW.QueryRow(ctx, `SELECT row_to_json(t) FROM (SELECT
 			tk.id AS ticket_id,tk.status AS ticket_status,tk.print_status,tk.print_revision,tk.public_code,
 			b.id AS bundle_id,b.bundle_no,b.color,b.size,b.current_qty,b.work_order_id,COALESCE(NULLIF(b.bed_no,''),co.bed_no,'') AS bed_no,
 			COALESCE(bp.id,'') AS bundle_part_id,COALESCE(bp.part_code,'') AS part_code,COALESCE(bp.part_name,'') AS part_name,COALESCE(bp.qty,0) AS part_qty,
-			wo.work_order_code,COALESCE(wo.report_mode,'B') AS report_mode,COALESCE(pj.project_code,'') AS project_code,COALESCE(cu.code,'') AS customer_code,COALESCE(cu.name,'') AS customer_name,
+			wo.work_order_code,COALESCE(wo.report_mode,'B') AS report_mode,COALESCE(pj.project_code,'') AS project_code,COALESCE(pj.style_no,'') AS style_no,COALESCE(cu.code,'') AS customer_code,COALESCE(cu.name,'') AS customer_name,
 			COALESCE(pr.product_code,'') AS product_code,COALESCE(pr.name,'') AS product_name,COALESCE(pr.spec,'') AS product_spec,
 			COALESCE(co.cutting_no,'') AS cutting_no,COALESCE(co.marker_no,'') AS marker_no,COALESCE(co.fabric_layers,0) AS fabric_layers,COALESCE(co.cutting_date,0) AS cutting_date,
 			COALESCE(cutter.name,'') AS cutter_name,tn.code AS tenant_code,tn.name AS tenant_name
@@ -250,7 +256,7 @@ func buildBundleReportContext(ctx context.Context, api *httpapi.API, p auth.Prin
 			WHERE b.tenant_id=$1 AND b.id=$2) t`, tenantID, bundleID, ticketID).Scan(&result); err != nil {
 		return nil, err
 	}
-	partRows, err := api.DB.Query(ctx, `SELECT COALESCE(bp.id,''),COALESCE(bp.part_code,''),COALESCE(bp.part_name,''),COALESCE(bp.qty,0),
+	partRows, err := api.DBW.Query(ctx, `SELECT COALESCE(bp.id,''),COALESCE(bp.part_code,''),COALESCE(bp.part_name,''),COALESCE(bp.qty,0),
 			COALESCE(tk.id,''),COALESCE(tk.public_code,''),COALESCE(tk.status,''),COALESCE(tk.print_status,'')
 			FROM bundle_part bp
 			LEFT JOIN LATERAL (
@@ -304,15 +310,17 @@ func buildBundleReportContext(ctx context.Context, api *httpapi.API, p auth.Prin
 	if err != nil {
 		return nil, err
 	}
-	rows, err := api.DB.Query(ctx, `SELECT t.id,t.version,s.sequence_no,s.process_code,s.process_name,s.prev_ids::text,
+	rows, err := api.DBW.Query(ctx, `SELECT t.id,t.version,s.snapshot_version,s.sequence_no,s.process_code,s.process_name,s.prev_ids::text,
 			t.planned_qty,t.reported_qty,t.planned_qty-t.reported_qty,
 			COALESCE((SELECT SUM(a.planned_qty) FROM task_bundle_assignment a WHERE a.tenant_id=t.tenant_id AND a.bundle_id=$2 AND a.task_id=t.id AND a.status='active'),0),
 			COALESCE((SELECT SUM(wr.good_qty+wr.defect_qty) FROM work_report wr WHERE wr.tenant_id=t.tenant_id AND wr.task_id=t.id AND wr.bundle_id=$2 AND wr.report_kind<>'reversal' AND wr.review_status IN ('pending','approved') AND NOT EXISTS (SELECT 1 FROM work_report rv WHERE rv.tenant_id=wr.tenant_id AND rv.original_report_id=wr.id AND rv.report_kind='reversal')),0) AS bundle_reported_qty,
 			COALESCE(pp.process_id,'')
 			FROM production_task t
-			JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id
+			JOIN work_order_process_snapshot s ON s.tenant_id=t.tenant_id AND s.work_order_id=t.work_order_id AND s.product_process_id=t.product_process_id AND s.snapshot_version=t.snapshot_version
 			LEFT JOIN product_process pp ON pp.tenant_id=t.tenant_id AND pp.id=t.product_process_id
-			WHERE t.tenant_id=$1 AND t.work_order_id=(SELECT work_order_id FROM bundle WHERE tenant_id=$1 AND id=$2) AND t.parent_task_id IS NULL
+			WHERE t.tenant_id=$1 AND t.work_order_id=(SELECT work_order_id FROM bundle WHERE tenant_id=$1 AND id=$2)
+				AND t.parent_task_id IS NULL
+				AND t.snapshot_version=COALESCE((SELECT process_snapshot_version FROM bundle WHERE tenant_id=$1 AND id=$2),1)
 			ORDER BY s.sequence_no`, tenantID, bundleID)
 	if err != nil {
 		return nil, err
@@ -323,13 +331,13 @@ func buildBundleReportContext(ctx context.Context, api *httpapi.API, p auth.Prin
 	for rows.Next() {
 		var taskID, code, name, processDefID string
 		var sequence int
-		var version, planned, reported, remaining, assigned, bundleReported int64
+		var version, snapshotVersion, planned, reported, remaining, assigned, bundleReported int64
 		var prevRaw []byte
-		if err := rows.Scan(&taskID, &version, &sequence, &code, &name, &prevRaw, &planned, &reported, &remaining, &assigned, &bundleReported, &processDefID); err != nil {
+		if err := rows.Scan(&taskID, &version, &snapshotVersion, &sequence, &code, &name, &prevRaw, &planned, &reported, &remaining, &assigned, &bundleReported, &processDefID); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		available, previousReady, hasPrevious, err := taskTopologyAvailability(ctx, api, tenantID, workOrderID, prevRaw, sequence)
+		available, previousReady, hasPrevious, err := taskTopologyAvailability(ctx, api, tenantID, workOrderID, snapshotVersion, prevRaw, sequence)
 		if err != nil {
 			rows.Close()
 			return nil, err
@@ -338,7 +346,7 @@ func buildBundleReportContext(ctx context.Context, api *httpapi.API, p auth.Prin
 		process := map[string]any{"task_id": taskID, "sequence_no": sequence, "process_code": code, "process_name": name}
 		processes = append(processes, process)
 		tasks = append(tasks, map[string]any{
-			"task_id": taskID, "version": version, "sequence_no": sequence,
+			"task_id": taskID, "version": version, "snapshot_version": snapshotVersion, "sequence_no": sequence,
 			"process_code": code, "process_name": name,
 			"planned_qty": planned, "reported_qty": reported, "remaining_qty": remaining,
 			"assigned_qty": assigned, "bundle_reported_qty": bundleReported, "available_qty": available, "previous_ready": previousReady, "has_previous": hasPrevious,
@@ -352,7 +360,7 @@ func buildBundleReportContext(ctx context.Context, api *httpapi.API, p auth.Prin
 	rows.Close()
 	/* 本扎内各工序×部位的已报量（待审+已通过，剔除冲销），供前端按部位灰显"已报N" */
 	partReported := map[string]map[string]int64{}
-	prRows, err := api.DB.Query(ctx, `SELECT task_id,COALESCE(bundle_part_id,''),COALESCE(SUM(good_qty+defect_qty),0)
+	prRows, err := api.DBW.Query(ctx, `SELECT task_id,COALESCE(bundle_part_id,''),COALESCE(SUM(good_qty+defect_qty),0)
 		FROM work_report wr WHERE wr.tenant_id=$1 AND wr.bundle_id=$2 AND wr.report_kind<>'reversal'
 		AND wr.review_status IN ('pending','approved')
 		AND NOT EXISTS (SELECT 1 FROM work_report rv WHERE rv.tenant_id=wr.tenant_id AND rv.original_report_id=wr.id AND rv.report_kind='reversal')
@@ -387,7 +395,7 @@ func buildBundleReportContext(ctx context.Context, api *httpapi.API, p auth.Prin
 	result["can_report"] = p.Permissions["report:create"]
 	result["employee_id"] = p.EmployeeID
 	if p.Permissions["task:assign"] {
-		employeeRows, err := api.DB.Query(ctx, `SELECT id,employee_no,name FROM employee WHERE tenant_id=$1 AND status='active' ORDER BY employee_no,id`, tenantID)
+		employeeRows, err := api.DBW.Query(ctx, `SELECT id,employee_no,name FROM employee WHERE tenant_id=$1 AND status='active' ORDER BY employee_no,id`, tenantID)
 		if err != nil {
 			return nil, err
 		}

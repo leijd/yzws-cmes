@@ -321,7 +321,7 @@ async function saveDetails() {
   try {
     const res = await api<any>(`/cutting-sheets/${detail.value.id}/details`, {
       method: 'PUT', body: JSON.stringify({ bed_id: activeBed.value.id, rows: detailPayload() }) })
-    notice.value = `已正式保存 ${res.count} 条扎号，分配扎号段 ${res.bundle_range}`
+    notice.value = `已保存并发布 ${res.count} 条扎号，生成 ${res.bundles ?? 0} 个扎 / ${res.tickets ?? 0} 张菲票，分配扎号段 ${res.bundle_range}`
     modal.value = 'sheet'
     await load(); await openSheet(detail.value.id)
   } catch (e) { error.value = (e as Error).message } finally { saving.value = false }
@@ -586,7 +586,7 @@ onMounted(load)
           <option value="ticket">逐张打印</option><option value="copy">逐份打印</option>
         </select>
         <span class="hint">复制行后自动插入下面 <input v-model="copyRows" class="n-input" type="number" min="1" max="50"> 行</span>
-        <button v-if="canWrite" type="button" class="btn-outline" :disabled="saving" @click="publish">发布到工单</button>
+        <!-- 正式保存明细即发布，无需单独发布按钮 -->
       </div>
       <div class="table-wrap scroll-x">
         <table class="detail-table">

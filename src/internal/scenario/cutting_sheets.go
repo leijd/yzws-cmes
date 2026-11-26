@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 
 	"clothp/internal/auth"
+	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
 	"github.com/jackc/pgx/v5"
 )
@@ -71,7 +73,7 @@ func registerCuttingSheets(api *httpapi.API) {
 			where += fmt.Sprintf(" AND s.cutting_no ILIKE $%d", len(args))
 		}
 		args = append(args, 200)
-		rows, err := api.DB.Query(r.Context(), `SELECT s.id,s.cutting_no,s.scene_type,s.scene_sub,s.cutting_date,s.status,
+		rows, err := api.DBW.Query(r.Context(), `SELECT s.id,s.cutting_no,s.scene_type,s.scene_sub,s.cutting_date,s.status,
 			COALESCE(c.name,''),COALESCE(s.remark,''),s.version,COALESCE(p.project_code,''),COALESCE(s.project_id,''),
 			(SELECT COUNT(*) FROM cutting_bed b WHERE b.tenant_id=s.tenant_id AND b.sheet_id=s.id),
 			COALESCE((SELECT b.style_no FROM cutting_bed b WHERE b.tenant_id=s.tenant_id AND b.sheet_id=s.id ORDER BY b.sort_no,b.id LIMIT 1),''),
@@ -125,12 +127,12 @@ func registerCuttingSheets(api *httpapi.API) {
 		if in.CuttingDate == 0 {
 			in.CuttingDate = now
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := beginTx(r.Context(), api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(r.Context())
-		if _, err = tx.Exec(r.Context(), `INSERT INTO cutting_sheet(tenant_id,id,cutting_no,scene_type,scene_sub,project_id,customer_id,cutting_date,status,remark,total_qty,
+		if _, err = dualwrite.ExecBothResult(r.Context(), tx, `INSERT INTO cutting_sheet(tenant_id,id,cutting_no,scene_type,scene_sub,project_id,customer_id,cutting_date,status,remark,total_qty,
 			created_at,created_by,created_node,updated_at,updated_by,updated_node)
 			VALUES($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),$8,'draft',NULLIF($9,''),$10,$11,$12,$13,$11,$12,$13)`,
 			p.TenantID, id, in.CuttingNo, in.SceneType, in.SceneSub, in.ProjectID, in.CustomerID, in.CuttingDate, in.Remark, in.TotalQty,
@@ -145,7 +147,7 @@ func registerCuttingSheets(api *httpapi.API) {
 				return err
 			}
 		}
-		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "create_cutting_sheet", "cutting_sheet", id, nil,
+		if err := httpapi.Audit(r.Context(), qtx(tx), p, api.Config.NodeID, "create_cutting_sheet", "cutting_sheet", id, nil,
 			map[string]any{"cutting_no": in.CuttingNo, "scene_type": in.SceneType, "scene_sub": in.SceneSub}, ""); err != nil {
 			return err
 		}
@@ -161,7 +163,7 @@ func registerCuttingSheets(api *httpapi.API) {
 		var cuttingDate, version int64
 		var storedTotal *int64
 		var detailSum int64
-		if err := api.DB.QueryRow(r.Context(), `SELECT s.cutting_no,s.scene_type,s.scene_sub,s.status,COALESCE(c.name,''),
+		if err := api.DBW.QueryRow(r.Context(), `SELECT s.cutting_no,s.scene_type,s.scene_sub,s.status,COALESCE(c.name,''),
 			COALESCE(s.remark,''),s.cutting_date,s.version,COALESCE(s.project_id,''),s.total_qty,
 			COALESCE((SELECT SUM(d.piece_qty) FROM cutting_bed b JOIN cutting_bundle_detail d ON d.tenant_id=b.tenant_id AND d.bed_id=b.id WHERE b.tenant_id=s.tenant_id AND b.sheet_id=s.id),0)
 			FROM cutting_sheet s
@@ -177,7 +179,7 @@ func registerCuttingSheets(api *httpapi.API) {
 		if storedTotal != nil {
 			totalQty = *storedTotal
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT b.id,COALESCE(b.work_order_id,''),COALESCE(b.project_id,''),b.style_no,
+		rows, err := api.DBW.Query(r.Context(), `SELECT b.id,COALESCE(b.work_order_id,''),COALESCE(b.project_id,''),b.style_no,
 			COALESCE(b.style_name,''),COALESCE(c.name,''),b.color,b.bed_no,COALESCE(b.marker_no,''),b.fabric_layers,b.cut_qty,
 			COALESCE(b.bundle_range,''),b.size_ratio::text,COALESCE(b.cutter_id,''),COALESCE(b.reviewer_id,''),
 			COALESCE(b.remark,''),b.sort_no,b.status,b.version,
@@ -229,13 +231,13 @@ func registerCuttingSheets(api *httpapi.API) {
 		}
 		sheetID := r.PathValue("id")
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
 		var version int64
-		if err := tx.QueryRow(ctx, `SELECT version FROM cutting_sheet WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, p.TenantID, sheetID).Scan(&version); err != nil {
+		if err := qtx(tx).QueryRow(ctx, `SELECT version FROM cutting_sheet WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, p.TenantID, sheetID).Scan(&version); err != nil {
 			if err == pgx.ErrNoRows {
 				return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "裁床单不存在")
 			}
@@ -248,7 +250,7 @@ func registerCuttingSheets(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "SCENE_INVALID", "业务场景或子类型无效")
 		}
 		now := platformNow()
-		if _, err := tx.Exec(ctx, `UPDATE cutting_sheet SET
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE cutting_sheet SET
 			scene_type=COALESCE(NULLIF($3,''),scene_type),scene_sub=COALESCE(NULLIF($4,''),scene_sub),
 			customer_id=COALESCE(NULLIF($5,''),customer_id),remark=NULLIF($6,''),
 			updated_at=$7,updated_by=$8,updated_node=$9,version=version+1
@@ -271,7 +273,7 @@ func registerCuttingSheets(api *httpapi.API) {
 					return err
 				}
 			} else {
-				if _, err := tx.Exec(ctx, `UPDATE cutting_bed SET work_order_id=NULLIF($3,''),project_id=NULLIF($4,''),
+				if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE cutting_bed SET work_order_id=NULLIF($3,''),project_id=NULLIF($4,''),
 					style_no=$5,style_name=NULLIF($6,''),customer_id=NULLIF($7,''),color=$8,bed_no=$9,
 					marker_no=NULLIF($10,''),fabric_layers=$11,cut_qty=$12,bundle_range=NULLIF($13,''),
 					size_ratio=$14::jsonb,cutter_id=NULLIF($15,''),reviewer_id=NULLIF($16,''),remark=NULLIF($17,''),
@@ -286,7 +288,7 @@ func registerCuttingSheets(api *httpapi.API) {
 			}
 			keep = append(keep, b.ID)
 		}
-		rows, err := tx.Query(ctx, `SELECT id FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2`, p.TenantID, sheetID)
+		rows, err := qtx(tx).Query(ctx, `SELECT id FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2`, p.TenantID, sheetID)
 		if err != nil {
 			return err
 		}
@@ -309,24 +311,24 @@ func registerCuttingSheets(api *httpapi.API) {
 				continue
 			}
 			var cnt int64
-			if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM cutting_bundle_detail WHERE tenant_id=$1 AND bed_id=$2`, p.TenantID, old).Scan(&cnt); err != nil {
+			if err := qtx(tx).QueryRow(ctx, `SELECT COUNT(*) FROM cutting_bundle_detail WHERE tenant_id=$1 AND bed_id=$2`, p.TenantID, old).Scan(&cnt); err != nil {
 				return err
 			}
 			if cnt > 0 {
 				return httpapi.Error(http.StatusConflict, "CUTTING_BUNDLE_LOCKED", "该床次已产生扎号明细，不能删除")
 			}
-			if _, err := tx.Exec(ctx, `DELETE FROM cutting_bed_draft WHERE tenant_id=$1 AND bed_id=$2`, p.TenantID, old); err != nil {
+			if _, err := dualwrite.ExecBothResult(ctx, tx, `DELETE FROM cutting_bed_draft WHERE tenant_id=$1 AND bed_id=$2`, p.TenantID, old); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `DELETE FROM cutting_bed WHERE tenant_id=$1 AND id=$2`, p.TenantID, old); err != nil {
+			if _, err := dualwrite.ExecBothResult(ctx, tx, `DELETE FROM cutting_bed WHERE tenant_id=$1 AND id=$2`, p.TenantID, old); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE cutting_sheet SET status=CASE WHEN status='published' THEN status ELSE 'saved' END
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE cutting_sheet SET status=CASE WHEN status='published' THEN status ELSE 'saved' END
 			WHERE tenant_id=$1 AND id=$2`, p.TenantID, sheetID); err != nil {
 			return err
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "save_cutting_sheet", "cutting_sheet", sheetID, nil,
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "save_cutting_sheet", "cutting_sheet", sheetID, nil,
 			map[string]any{"bed_count": len(in.Beds)}, ""); err != nil {
 			return err
 		}
@@ -339,13 +341,13 @@ func registerCuttingSheets(api *httpapi.API) {
 	/* 4b. 删除裁床单：未发布且未分配工单才可删除；级联清理床次行/明细/草稿 */
 	api.Handle("DELETE /api/v1/cutting-sheets/{id}", "cutting:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		sheetID := r.PathValue("id")
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := beginTx(r.Context(), api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(r.Context())
 		var status string
-		if err := tx.QueryRow(r.Context(), "SELECT status FROM cutting_sheet WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, sheetID).Scan(&status); err != nil {
+		if err := qtx(tx).QueryRow(r.Context(), "SELECT status FROM cutting_sheet WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, sheetID).Scan(&status); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "裁床单不存在")
 			}
@@ -355,13 +357,13 @@ func registerCuttingSheets(api *httpapi.API) {
 			return httpapi.Error(http.StatusConflict, "INVALID_STATE", "已发布的裁床单不能删除")
 		}
 		var blocked int
-		if err := tx.QueryRow(r.Context(), `SELECT COUNT(*) FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2 AND status IN ('published','locked')`, p.TenantID, sheetID).Scan(&blocked); err != nil {
+		if err := qtx(tx).QueryRow(r.Context(), `SELECT COUNT(*) FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2 AND status IN ('published','locked')`, p.TenantID, sheetID).Scan(&blocked); err != nil {
 			return err
 		}
 		if blocked > 0 {
 			return httpapi.Error(http.StatusConflict, "CUTTING_BUNDLE_LOCKED", "存在已发布或已锁定的床次，不能删除")
 		}
-		if err := tx.QueryRow(r.Context(), "SELECT COUNT(*) FROM work_order_cutting_sheet WHERE tenant_id=$1 AND cutting_sheet_id=$2", p.TenantID, sheetID).Scan(&blocked); err != nil {
+		if err := qtx(tx).QueryRow(r.Context(), "SELECT COUNT(*) FROM work_order_cutting_sheet WHERE tenant_id=$1 AND cutting_sheet_id=$2", p.TenantID, sheetID).Scan(&blocked); err != nil {
 			return err
 		}
 		if blocked > 0 {
@@ -372,7 +374,7 @@ func registerCuttingSheets(api *httpapi.API) {
 		downstreamTables := []string{"work_report", "process_inspection", "final_inspection", "finished_receipt", "rework_order"}
 		for _, table := range downstreamTables {
 			var used int
-			if err := tx.QueryRow(r.Context(), fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE tenant_id=$1 AND bundle_id IN (
+			if err := qtx(tx).QueryRow(r.Context(), fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE tenant_id=$1 AND bundle_id IN (
 				SELECT tk.bundle_id FROM ticket tk
 				JOIN cutting_bundle_detail d ON d.tenant_id=tk.tenant_id AND d.ticket_id=tk.id
 				JOIN cutting_bed b ON b.tenant_id=d.tenant_id AND d.bed_id=b.id
@@ -383,19 +385,19 @@ func registerCuttingSheets(api *httpapi.API) {
 				return httpapi.Error(http.StatusConflict, "CUTTING_DOWNSTREAM_DATA", "流程下游已存在相关业务数据（报工/质检/入库等），不能删除")
 			}
 		}
-		if _, err := tx.Exec(r.Context(), `DELETE FROM cutting_bed_draft WHERE tenant_id=$1 AND bed_id IN (SELECT id FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2)`, p.TenantID, sheetID); err != nil {
+		if _, err := dualwrite.ExecBothResult(r.Context(), tx, `DELETE FROM cutting_bed_draft WHERE tenant_id=$1 AND bed_id IN (SELECT id FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2)`, p.TenantID, sheetID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), `DELETE FROM cutting_bundle_detail WHERE tenant_id=$1 AND bed_id IN (SELECT id FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2)`, p.TenantID, sheetID); err != nil {
+		if _, err := dualwrite.ExecBothResult(r.Context(), tx, `DELETE FROM cutting_bundle_detail WHERE tenant_id=$1 AND bed_id IN (SELECT id FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2)`, p.TenantID, sheetID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), "DELETE FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2", p.TenantID, sheetID); err != nil {
+		if _, err := dualwrite.ExecBothResult(r.Context(), tx, "DELETE FROM cutting_bed WHERE tenant_id=$1 AND sheet_id=$2", p.TenantID, sheetID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), "DELETE FROM cutting_sheet WHERE tenant_id=$1 AND id=$2", p.TenantID, sheetID); err != nil {
+		if _, err := dualwrite.ExecBothResult(r.Context(), tx, "DELETE FROM cutting_sheet WHERE tenant_id=$1 AND id=$2", p.TenantID, sheetID); err != nil {
 			return err
 		}
-		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "delete_cutting_sheet", "cutting_sheet", sheetID, map[string]any{"status": status}, nil, ""); err != nil {
+		if err := httpapi.Audit(r.Context(), qtx(tx), p, api.Config.NodeID, "delete_cutting_sheet", "cutting_sheet", sheetID, map[string]any{"status": status}, nil, ""); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {
@@ -434,7 +436,7 @@ func registerCuttingSheets(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT d.id,COALESCE(d.work_order_no,''),COALESCE(d.style_no,''),d.color,d.bed_no,d.size,d.bundle_no,
+		rows, err := api.DBW.Query(r.Context(), `SELECT d.id,COALESCE(d.work_order_no,''),COALESCE(d.style_no,''),d.color,d.bed_no,d.size,d.bundle_no,
 			d.piece_qty,d.parts::text,d.sort_no,d.locked,COALESCE(d.ticket_id,''),
 			COALESCE(tk.public_code,''),COALESCE(tk.bundle_id,''),
 			COALESCE((SELECT jsonb_agg(jsonb_build_object('id',bp.id,'part_code',bp.part_code,'part_name',bp.part_name,
@@ -508,7 +510,7 @@ func registerCuttingSheets(api *httpapi.API) {
 			return err
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -539,11 +541,11 @@ func registerCuttingSheets(api *httpapi.API) {
 				submittedIDs = append(submittedIDs, d.ID)
 			}
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM cutting_bundle_detail WHERE tenant_id=$1 AND bed_id=$2 AND locked=FALSE AND NOT (id = ANY($3::text[]))`, p.TenantID, in.BedID, submittedIDs); err != nil {
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `DELETE FROM cutting_bundle_detail WHERE tenant_id=$1 AND bed_id=$2 AND locked=FALSE AND NOT (id = ANY($3::text[]))`, p.TenantID, in.BedID, submittedIDs); err != nil {
 			return err
 		}
 		var lockedCount int64
-		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM cutting_bundle_detail WHERE tenant_id=$1 AND bed_id=$2`, p.TenantID, in.BedID).Scan(&lockedCount); err != nil {
+		if err := qtx(tx).QueryRow(ctx, `SELECT COUNT(*) FROM cutting_bundle_detail WHERE tenant_id=$1 AND bed_id=$2`, p.TenantID, in.BedID).Scan(&lockedCount); err != nil {
 			return err
 		}
 		if lockedCount > 0 && len(submittedIDs) == 0 {
@@ -565,7 +567,7 @@ func registerCuttingSheets(api *httpapi.API) {
 			if parts == nil {
 				parts = []string{}
 			}
-			_, err := tx.Exec(ctx, `INSERT INTO cutting_bundle_detail(tenant_id,id,bed_id,work_order_no,style_no,color,bed_no,
+			_, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO cutting_bundle_detail(tenant_id,id,bed_id,work_order_no,style_no,color,bed_no,
 				size,bundle_no,piece_qty,parts,sort_no,locked,created_at,created_by,created_node,updated_at,updated_by,updated_node)
 				VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11::jsonb,$12,FALSE,$13,$14,$15,$13,$14,$15)`,
 				p.TenantID, id, in.BedID, d.WorkOrderNo, d.StyleNo, bed.Color, bed.BedNo, d.Size, d.BundleNo,
@@ -578,17 +580,17 @@ func registerCuttingSheets(api *httpapi.API) {
 				toInsert = append(toInsert, existingRow{data: d, index: idx})
 				continue
 			}
-			tag, err := tx.Exec(ctx, `UPDATE cutting_bundle_detail SET bundle_no=$4 WHERE tenant_id=$1 AND bed_id=$2 AND id=$3 AND locked=FALSE`,
+			tag, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE cutting_bundle_detail SET bundle_no=$4 WHERE tenant_id=$1 AND bed_id=$2 AND id=$3 AND locked=FALSE`,
 				p.TenantID, in.BedID, d.ID, "__updating__"+d.ID)
 			if err != nil {
 				return err
 			}
-			if tag.RowsAffected() > 0 {
+			if tag > 0 {
 				existing = append(existing, existingRow{data: d, index: idx})
 				continue
 			}
 			var locked bool
-			err = tx.QueryRow(ctx, `SELECT locked FROM cutting_bundle_detail WHERE tenant_id=$1 AND bed_id=$2 AND id=$3`, p.TenantID, in.BedID, d.ID).Scan(&locked)
+			err = qtx(tx).QueryRow(ctx, `SELECT locked FROM cutting_bundle_detail WHERE tenant_id=$1 AND bed_id=$2 AND id=$3`, p.TenantID, in.BedID, d.ID).Scan(&locked)
 			if err == nil {
 				if locked {
 					continue
@@ -610,7 +612,7 @@ func registerCuttingSheets(api *httpapi.API) {
 			if parts == nil {
 				parts = []string{}
 			}
-			if _, err := tx.Exec(ctx, `UPDATE cutting_bundle_detail SET work_order_no=NULLIF($4,''),style_no=NULLIF($5,''),color=$6,bed_no=$7,
+			if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE cutting_bundle_detail SET work_order_no=NULLIF($4,''),style_no=NULLIF($5,''),color=$6,bed_no=$7,
 				size=$8,bundle_no=$9,piece_qty=$10,parts=$11::jsonb,sort_no=$12,updated_at=$13,updated_by=$14,updated_node=$15,version=version+1
 				WHERE tenant_id=$1 AND bed_id=$2 AND id=$3 AND locked=FALSE`,
 				p.TenantID, in.BedID, d.ID, d.WorkOrderNo, d.StyleNo, bed.Color, bed.BedNo, d.Size, d.BundleNo,
@@ -625,28 +627,33 @@ func registerCuttingSheets(api *httpapi.API) {
 		}
 		bundleRange := summarizeBundleRange(in.Rows)
 		sizeRatio := summarizeSizeRatio(in.Rows)
-		if _, err := tx.Exec(ctx, `UPDATE cutting_bed SET bundle_range=$3,size_ratio=$4::jsonb,status='saved',
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE cutting_bed SET bundle_range=$3,size_ratio=$4::jsonb,status='saved',
 			updated_at=$5,updated_by=$6,updated_node=$7,version=version+1 WHERE tenant_id=$1 AND id=$2`,
 			p.TenantID, in.BedID, bundleRange, jsonString(sizeRatio), now, p.UserID, api.Config.NodeID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE cutting_sheet SET status=CASE WHEN status='published' THEN status ELSE 'saved' END,
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE cutting_sheet SET status=CASE WHEN status='published' THEN status ELSE 'saved' END,
 			updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$1 AND id=$2`,
 			p.TenantID, r.PathValue("id"), now, p.UserID, api.Config.NodeID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM cutting_bed_draft WHERE tenant_id=$1 AND bed_id=$2`, p.TenantID, in.BedID); err != nil {
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `DELETE FROM cutting_bed_draft WHERE tenant_id=$1 AND bed_id=$2`, p.TenantID, in.BedID); err != nil {
 			return err
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "save_cutting_details", "cutting_bed", in.BedID, nil,
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "save_cutting_details", "cutting_bed", in.BedID, nil,
 			map[string]any{"rows": len(in.Rows), "total_qty": total, "bundle_range": bundleRange}, ""); err != nil {
 			return err
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
-		return httpapi.JSON(w, http.StatusOK, map[string]any{"saved": true, "draft": false, "count": len(in.Rows),
-			"bundle_range": bundleRange, "size_ratio": sizeRatio, "total_qty": total})
+		/* 正式保存明细即发布：不再依赖单独的发布按钮；重复发布由 bundle_id IS NULL 条件保证幂等。 */
+		var bundleCount, ticketCount int64
+		if err := publishCuttingBed(ctx, api, p, r.PathValue("id"), in.BedID, &bundleCount, &ticketCount); err != nil {
+			return err
+		}
+		return httpapi.JSON(w, http.StatusOK, map[string]any{"saved": true, "draft": false, "published": true, "count": len(in.Rows),
+			"bundles": bundleCount, "tickets": ticketCount, "bundle_range": bundleRange, "size_ratio": sizeRatio, "total_qty": total})
 	})
 
 	/* 9. 批量打印菲票：按扎号明细 ID 列表，生成打印任务（print_job） */
@@ -689,10 +696,15 @@ func registerCuttingSheets(api *httpapi.API) {
 			args = append(args, in.BedID)
 			where += " AND d.bed_id=$" + itoa(len(args))
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT d.id,s.cutting_no,b.style_no,b.color,b.bed_no,d.size,d.bundle_no,
-			d.piece_qty,d.parts::text,COALESCE(d.work_order_no,'') FROM cutting_bundle_detail d
+		rows, err := api.DBW.Query(r.Context(), `SELECT d.id,s.cutting_no,b.style_no,b.color,b.bed_no,d.size,d.bundle_no,
+			d.piece_qty,d.parts::text,COALESCE(d.work_order_no,''),
+			COALESCE((SELECT jsonb_object_agg(t.part_name,t.public_code) FROM ticket t
+				WHERE t.tenant_id=d.tenant_id AND t.bundle_id=d.bundle_id),'{}'::jsonb)::text,
+			COALESCE(tn.code,'')
+			FROM cutting_bundle_detail d
 			JOIN cutting_bed b ON b.tenant_id=d.tenant_id AND b.id=d.bed_id
 			JOIN cutting_sheet s ON s.tenant_id=b.tenant_id AND s.id=b.sheet_id
+			JOIN tenant tn ON tn.id=d.tenant_id
 			WHERE `+where+` ORDER BY d.sort_no,d.id`, args...)
 		if err != nil {
 			return err
@@ -700,20 +712,33 @@ func registerCuttingSheets(api *httpapi.API) {
 		defer rows.Close()
 		items := []map[string]any{}
 		for rows.Next() {
-			var id, cuttingNo, styleNo, color, bedNo, size, bundleNo, partsRaw, woNo string
+			var id, cuttingNo, styleNo, color, bedNo, size, bundleNo, partsRaw, woNo, ticketCodesRaw, tenantCode string
 			var qty int64
-			if err := rows.Scan(&id, &cuttingNo, &styleNo, &color, &bedNo, &size, &bundleNo, &qty, &partsRaw, &woNo); err != nil {
+			if err := rows.Scan(&id, &cuttingNo, &styleNo, &color, &bedNo, &size, &bundleNo, &qty, &partsRaw, &woNo, &ticketCodesRaw, &tenantCode); err != nil {
 				return err
 			}
+			ticketCodes := map[string]string{}
+			_ = json.Unmarshal([]byte(ticketCodesRaw), &ticketCodes)
 			parts := parseParts(partsRaw)
 			if len(parts) == 0 {
 				parts = []string{""}
 			}
 			/* 每个部位单独一张菲票；未填部位时保留一张整件票 */
 			for _, partName := range parts {
-				qrcode := fmt.Sprintf("%s|%s|%s|%s|%s", cuttingNo, bedNo, bundleNo, size, color)
+				legacy := fmt.Sprintf("%s|%s|%s|%s|%s", cuttingNo, bedNo, bundleNo, size, color)
 				if partName != "" {
-					qrcode += "|" + partName
+					legacy += "|" + partName
+				}
+				publicCode := ticketCodes[partName]
+				if publicCode == "" {
+					for _, code := range ticketCodes {
+						publicCode = code
+						break
+					}
+				}
+				qrcode := buildCuttingScanPayload(r, api.Config.PublicBaseURL, tenantCode, publicCode)
+				if qrcode == "" {
+					qrcode = legacy
 				}
 				items = append(items, map[string]any{"id": id, "cutting_no": cuttingNo, "style_no": styleNo,
 					"color": color, "bed_no": bedNo, "size": size, "bundle_no": bundleNo, "piece_qty": qty,
@@ -725,12 +750,12 @@ func registerCuttingSheets(api *httpapi.API) {
 		}
 		/* 打印任务（print_job）：无打印机/模板时只返回渲染载荷，前端走浏览器打印 */
 		var printerID, templateID string
-		_ = api.DB.QueryRow(r.Context(), `SELECT id FROM printer WHERE tenant_id=$1 AND status='active' ORDER BY id LIMIT 1`, p.TenantID).Scan(&printerID)
-		_ = api.DB.QueryRow(r.Context(), `SELECT id FROM print_template WHERE tenant_id=$1 AND template_type='ticket' AND status='active' ORDER BY id LIMIT 1`, p.TenantID).Scan(&templateID)
+		_ = api.DBW.QueryRow(r.Context(), `SELECT id FROM printer WHERE tenant_id=$1 AND status='active' ORDER BY id LIMIT 1`, p.TenantID).Scan(&printerID)
+		_ = api.DBW.QueryRow(r.Context(), `SELECT id FROM print_template WHERE tenant_id=$1 AND template_type='ticket' AND status='active' ORDER BY id LIMIT 1`, p.TenantID).Scan(&templateID)
 		jobID := ""
 		if printerID != "" && templateID != "" {
 			jobID = platformNewID()
-			_, _ = api.DB.Exec(r.Context(), `INSERT INTO print_job(tenant_id,id,printer_id,template_id,owner_type,owner_id,
+			_, _ = api.DBW.Exec(r.Context(), `INSERT INTO print_job(tenant_id,id,printer_id,template_id,owner_type,owner_id,
 				rendered_payload,copies,status,requested_by,requested_at) VALUES($1,$2,$3,$4,'cutting_bundle_detail',$5,$6,$7,'queued',$8,$9)`,
 				p.TenantID, jobID, printerID, templateID, in.BedID, jsonString(items), in.Copies, p.UserID, platformNow())
 		}
@@ -750,191 +775,227 @@ func registerCuttingSheets(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		bed, err := loadBed(r, api, p, r.PathValue("id"), in.BedID)
-		if err != nil {
+		var bundleCount, ticketCount int64
+		if err := publishCuttingBed(r.Context(), api, p, r.PathValue("id"), in.BedID, &bundleCount, &ticketCount); err != nil {
 			return err
 		}
-		/* 既有 cutting_order.cut_qty 有 CHECK(>0)：发布前显式校验，避免数据库 500 */
-		if bed.CutQty <= 0 {
-			return httpapi.Error(http.StatusBadRequest, "CUTTING_CUT_QTY_REQUIRED",
-				"本床裁片数须大于 0，请在床次行填写裁片数后再发布")
-		}
-		ctx := r.Context()
-		if bed.WorkOrderID == "" {
-			/* 裁床单先于生产工单存在：发布时直接生成未归属工单的扎号，关联时再回填工单号。 */
-			tx, err := api.DB.Begin(ctx)
-			if err != nil {
-				return err
-			}
-			defer tx.Rollback(ctx)
-			bundleCount, ticketCount, err := GenerateBundlesForWorkOrder(ctx, tx, p, api.Config.NodeID, "", []string{in.BedID})
-			if err != nil {
-				return err
-			}
-			var linkedWorkOrder string
-			err = tx.QueryRow(ctx, `SELECT w.work_order_id FROM work_order_cutting_sheet w WHERE w.tenant_id=$1 AND w.cutting_sheet_id=$2 ORDER BY w.created_at LIMIT 1`, p.TenantID, r.PathValue("id")).Scan(&linkedWorkOrder)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				log.Printf("publish cutting sheet: lookup linked work order failed: %v", err)
-				return err
-			}
-			if err == nil {
-				log.Printf("publish cutting sheet: linked work order=%s, generated bundles=%d, tickets=%d", linkedWorkOrder, bundleCount, ticketCount)
-				rows, qerr := tx.Query(ctx, `UPDATE bundle b SET work_order_id=$3
-					WHERE b.tenant_id=$1 AND b.work_order_id IS NULL
-					  AND b.bed_no=(SELECT bed_no FROM cutting_bed WHERE tenant_id=$1 AND id=$2)
-					RETURNING b.id`, p.TenantID, in.BedID, linkedWorkOrder)
-				if qerr != nil {
-					log.Printf("publish cutting sheet: assign bundles failed: %v", qerr)
-					return qerr
-				}
-				assigned := []string{}
-				for rows.Next() {
-					var bundleID string
-					if err = rows.Scan(&bundleID); err != nil {
-						rows.Close()
-						return err
-					}
-					assigned = append(assigned, bundleID)
-				}
-				rows.Close()
-				if err = RegenerateTicketCodesForWorkOrder(ctx, tx, p, linkedWorkOrder, assigned); err != nil {
-					log.Printf("publish cutting sheet: regenerate ticket codes failed: %v", err)
-					return err
-				}
-			}
-			now := platformNow()
-			if _, err = tx.Exec(ctx, `UPDATE cutting_bed SET status='published',updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$1 AND id=$2`, p.TenantID, in.BedID, now, p.UserID, api.Config.NodeID); err != nil {
-				return err
-			}
-			if _, err = tx.Exec(ctx, `UPDATE cutting_sheet SET status='published',updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id"), now, p.UserID, api.Config.NodeID); err != nil {
-				return err
-			}
-			if err = httpapi.Audit(ctx, tx, p, api.Config.NodeID, "publish_cutting_sheet", "cutting_sheet", r.PathValue("id"), nil, map[string]any{"bed_id": in.BedID, "published": bundleCount, "tickets": ticketCount}, ""); err != nil {
-				return err
-			}
-			if err = tx.Commit(ctx); err != nil {
-				return err
-			}
-			return httpapi.JSON(w, http.StatusOK, map[string]any{"published": true, "bundles": bundleCount, "tickets": ticketCount})
-		}
-		tx, err := api.DB.Begin(ctx)
+		return httpapi.JSON(w, http.StatusOK, map[string]any{"published": true, "bundles": bundleCount, "tickets": ticketCount})
+	})
+}
+
+/* publishCuttingBed 供显式发布与“正式保存明细即发布”共用，保持原有事务与幂等口径。 */
+func publishCuttingBed(ctx context.Context, api *httpapi.API, p auth.Principal, sheetID, bedID string, bundleCount, ticketCount *int64) error {
+	bed, err := loadBedCtx(ctx, api, p, sheetID, bedID)
+	if err != nil {
+		return err
+	}
+	/* 既有 cutting_order.cut_qty 有 CHECK(>0)：发布前显式校验，避免数据库 500 */
+	if bed.CutQty <= 0 {
+		return httpapi.Error(http.StatusBadRequest, "CUTTING_CUT_QTY_REQUIRED",
+			"本床裁片数须大于 0，请在床次行填写裁片数后再发布")
+	}
+	if bed.WorkOrderID == "" {
+		/* 裁床单先于生产工单存在：发布时直接生成未归属工单的扎号，关联时再回填工单号。 */
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
-		var woStatus string
-		if err := tx.QueryRow(ctx, `SELECT status FROM work_order WHERE tenant_id=$1 AND id=$2`, p.TenantID, bed.WorkOrderID).Scan(&woStatus); err != nil {
-			if err == pgx.ErrNoRows {
-				return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "关联工单不存在")
-			}
-			return err
-		}
-		rows, err := tx.Query(ctx, `SELECT id,size,bundle_no,piece_qty,color,bed_no,parts::text FROM cutting_bundle_detail
-			WHERE tenant_id=$1 AND bed_id=$2 AND bundle_id IS NULL ORDER BY sort_no,id`, p.TenantID, in.BedID)
+		bc, tc, err := GenerateBundlesForWorkOrder(ctx, tx, p, api.Config.NodeID, "", []string{bedID})
 		if err != nil {
 			return err
 		}
-		type drow struct {
-			id, size, bundleNo, color, bedNo string
-			qty                              int64
-			parts                            []string
+		*bundleCount, *ticketCount = bc, tc
+		var linkedWorkOrder string
+		err = qtx(tx).QueryRow(ctx, `SELECT w.work_order_id FROM work_order_cutting_sheet w WHERE w.tenant_id=$1 AND w.cutting_sheet_id=$2 ORDER BY w.created_at LIMIT 1`, p.TenantID, sheetID).Scan(&linkedWorkOrder)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			log.Printf("publish cutting sheet: lookup linked work order failed: %v", err)
+			return err
 		}
-		list := []drow{}
-		for rows.Next() {
-			var d drow
-			var partsRaw string
-			if err := rows.Scan(&d.id, &d.size, &d.bundleNo, &d.qty, &d.color, &d.bedNo, &partsRaw); err != nil {
-				rows.Close()
+		if err == nil {
+			log.Printf("publish cutting sheet: linked work order=%s, generated bundles=%d, tickets=%d", linkedWorkOrder, bc, tc)
+			rows, qerr := qtx(tx).Query(ctx, `UPDATE bundle b SET work_order_id=$3
+				WHERE b.tenant_id=$1 AND b.work_order_id IS NULL
+				  AND b.bed_no=(SELECT bed_no FROM cutting_bed WHERE tenant_id=$1 AND id=$2)
+				RETURNING b.id`, p.TenantID, bedID, linkedWorkOrder)
+			if qerr != nil {
+				log.Printf("publish cutting sheet: assign bundles failed: %v", qerr)
+				return qerr
+			}
+			assigned := []string{}
+			for rows.Next() {
+				var bundleID string
+				if err = rows.Scan(&bundleID); err != nil {
+					rows.Close()
+					return err
+				}
+				assigned = append(assigned, bundleID)
+			}
+			rows.Close()
+			if err = RegenerateTicketCodesForWorkOrder(ctx, tx, p, linkedWorkOrder, assigned); err != nil {
+				log.Printf("publish cutting sheet: regenerate ticket codes failed: %v", err)
 				return err
 			}
-			d.parts = parseParts(partsRaw)
-			list = append(list, d)
 		}
-		rows.Close()
 		now := platformNow()
-		ticketCount := int64(0)
-		for _, d := range list {
-			/* 复用既有 cutting_order（一工单一张），没有则补建 */
-			var cuttingOrderID string
-			err := tx.QueryRow(ctx, `SELECT id FROM cutting_order WHERE tenant_id=$1 AND work_order_id=$2`, p.TenantID, bed.WorkOrderID).Scan(&cuttingOrderID)
-			if err == pgx.ErrNoRows {
-				cuttingOrderID = platformNewID()
-				if _, err := tx.Exec(ctx, `INSERT INTO cutting_order(tenant_id,id,cutting_no,work_order_id,cutting_date,bed_no,marker_no,
-					fabric_layers,cut_qty,bundle_range,size_ratio,status,created_at,created_by,created_node,updated_at,updated_by,updated_node)
-					VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,NULLIF($10,''),$11::jsonb,'draft',$12,$13,$14,$12,$13,$14)`,
-					p.TenantID, cuttingOrderID, "CB-"+bed.BedNo+"-"+bed.WorkOrderID, bed.WorkOrderID, now, bed.BedNo, bed.MarkerNo,
-					bed.FabricLayers, bed.CutQty, bed.BundleRange, jsonString(bed.SizeRatio), now, p.UserID, api.Config.NodeID); err != nil {
-					return err
-				}
-			} else if err != nil {
-				return err
-			}
-			detailID := platformNewID()
-			if _, err := tx.Exec(ctx, `INSERT INTO cutting_detail(tenant_id,id,cutting_order_id,color,size,bundle_count,piece_qty,sort_no)
-				VALUES($1,$2,$3,$4,$5,1,$6,1)`, p.TenantID, detailID, cuttingOrderID, d.color, d.size, d.qty); err != nil {
-				return err
-			}
-			bundleID := platformNewID()
-			if _, err := tx.Exec(ctx, `INSERT INTO bundle(tenant_id,id,work_order_id,cutting_detail_id,bundle_no,bed_no,color,size,
-				original_qty,current_qty,status,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,'active',$10)`,
-				p.TenantID, bundleID, bed.WorkOrderID, detailID, d.bundleNo, d.bedNo, d.color, d.size, d.qty, now); err != nil {
-				return err
-			}
-			parts := d.parts
-			if len(parts) == 0 {
-				parts = []string{"整件"}
-			}
-			firstTicketID := ""
-			for pi, partName := range parts {
-				partCode := fmt.Sprintf("P%d", pi+1)
-				partName = strings.TrimSpace(partName)
-				if len(parts) == 1 && partName == "整件" {
-					partCode = "whole"
-				}
-				partID := platformNewID()
-				if _, err := tx.Exec(ctx, `INSERT INTO bundle_part(tenant_id,id,bundle_id,part_code,part_name,sort_no,qty,status,
-					created_at,created_by,created_node,updated_at,updated_by,updated_node)
-					VALUES($1,$2,$3,$4,$5,$6,$7,'active',$8,$9,$10,$8,$9,$10)`,
-					p.TenantID, partID, bundleID, partCode, partName, pi+1, d.qty, now, p.UserID, api.Config.NodeID); err != nil {
-					return err
-				}
-				ticketID := platformNewID()
-				if firstTicketID == "" {
-					firstTicketID = ticketID
-				}
-				publicCode, err := nextTicketPublicCode(ctx, tx, p.TenantID, bed.WorkOrderID, d.color, d.bundleNo, partName, pi+1)
-				if err != nil {
-					return err
-				}
-				if _, err := tx.Exec(ctx, `INSERT INTO ticket(tenant_id,id,bundle_id,bundle_part_id,part_code,part_name,public_code,
-					signature_key_id,payload_hash,status,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,'scene',md5($8),'active',$9)`,
-					p.TenantID, ticketID, bundleID, partID, partCode, partName, publicCode, d.bundleNo, now); err != nil {
-					return err
-				}
-				ticketCount++
-			}
-			if _, err := tx.Exec(ctx, `UPDATE cutting_bundle_detail SET bundle_id=$3,ticket_id=$4,updated_at=$5,updated_by=$6,updated_node=$7
-				WHERE tenant_id=$1 AND id=$2`, p.TenantID, d.id, bundleID, firstTicketID, now, p.UserID, api.Config.NodeID); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, `UPDATE cutting_bed SET status='published',updated_at=$3,updated_by=$4,updated_node=$5
-			WHERE tenant_id=$1 AND id=$2`, p.TenantID, in.BedID, now, p.UserID, api.Config.NodeID); err != nil {
+		if _, err = dualwrite.ExecBothResult(ctx, tx, `UPDATE cutting_bed SET status='published',updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$1 AND id=$2`, p.TenantID, bedID, now, p.UserID, api.Config.NodeID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE cutting_sheet SET status='published',updated_at=$3,updated_by=$4,updated_node=$5
-			WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id"), now, p.UserID, api.Config.NodeID); err != nil {
+		if _, err = dualwrite.ExecBothResult(ctx, tx, `UPDATE cutting_sheet SET status='published',updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$1 AND id=$2`, p.TenantID, sheetID, now, p.UserID, api.Config.NodeID); err != nil {
 			return err
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "publish_cutting_sheet", "cutting_sheet", r.PathValue("id"), nil,
-			map[string]any{"bed_id": in.BedID, "published": len(list), "tickets": ticketCount}, ""); err != nil {
+		if err = httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "publish_cutting_sheet", "cutting_sheet", sheetID, nil, map[string]any{"bed_id": bedID, "published": bc, "tickets": tc}, ""); err != nil {
 			return err
 		}
-		if err := tx.Commit(ctx); err != nil {
+		if err = tx.Commit(ctx); err != nil {
 			return err
 		}
-		return httpapi.JSON(w, http.StatusOK, map[string]any{"published": true, "bundles": len(list), "tickets": ticketCount})
-	})
+		return nil
+	}
+	tx, err := beginTx(ctx, api, p.TenantID)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var woStatus string
+	if err := qtx(tx).QueryRow(ctx, `SELECT status FROM work_order WHERE tenant_id=$1 AND id=$2`, p.TenantID, bed.WorkOrderID).Scan(&woStatus); err != nil {
+		if err == pgx.ErrNoRows {
+			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "关联工单不存在")
+		}
+		return err
+	}
+	rows, err := qtx(tx).Query(ctx, `SELECT id,size,bundle_no,piece_qty,color,bed_no,parts::text FROM cutting_bundle_detail
+		WHERE tenant_id=$1 AND bed_id=$2 AND bundle_id IS NULL ORDER BY sort_no,id`, p.TenantID, bedID)
+	if err != nil {
+		return err
+	}
+	type drow struct {
+		id, size, bundleNo, color, bedNo string
+		qty                              int64
+		parts                            []string
+	}
+	list := []drow{}
+	for rows.Next() {
+		var d drow
+		var partsRaw string
+		if err := rows.Scan(&d.id, &d.size, &d.bundleNo, &d.qty, &d.color, &d.bedNo, &partsRaw); err != nil {
+			rows.Close()
+			return err
+		}
+		d.parts = parseParts(partsRaw)
+		list = append(list, d)
+	}
+	rows.Close()
+	now := platformNow()
+	tc := int64(0)
+	for _, d := range list {
+		/* 复用既有 cutting_order（一工单一张），没有则补建 */
+		var cuttingOrderID string
+		err := qtx(tx).QueryRow(ctx, `SELECT id FROM cutting_order WHERE tenant_id=$1 AND work_order_id=$2`, p.TenantID, bed.WorkOrderID).Scan(&cuttingOrderID)
+		if err == pgx.ErrNoRows {
+			cuttingOrderID = platformNewID()
+			if _, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO cutting_order(tenant_id,id,cutting_no,work_order_id,cutting_date,bed_no,marker_no,
+				fabric_layers,cut_qty,bundle_range,size_ratio,status,created_at,created_by,created_node,updated_at,updated_by,updated_node)
+				VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,NULLIF($10,''),$11::jsonb,'draft',$12,$13,$14,$12,$13,$14)`,
+				p.TenantID, cuttingOrderID, "CB-"+bed.BedNo+"-"+bed.WorkOrderID, bed.WorkOrderID, now, bed.BedNo, bed.MarkerNo,
+				bed.FabricLayers, bed.CutQty, bed.BundleRange, jsonString(bed.SizeRatio), now, p.UserID, api.Config.NodeID); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		detailID := platformNewID()
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO cutting_detail(tenant_id,id,cutting_order_id,color,size,bundle_count,piece_qty,sort_no)
+			VALUES($1,$2,$3,$4,$5,1,$6,1)`, p.TenantID, detailID, cuttingOrderID, d.color, d.size, d.qty); err != nil {
+			return err
+		}
+		bundleID := platformNewID()
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO bundle(tenant_id,id,work_order_id,cutting_detail_id,bundle_no,bed_no,color,size,
+			original_qty,current_qty,status,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,'active',$10)`,
+			p.TenantID, bundleID, bed.WorkOrderID, detailID, d.bundleNo, d.bedNo, d.color, d.size, d.qty, now); err != nil {
+			return err
+		}
+		parts := d.parts
+		if len(parts) == 0 {
+			parts = []string{"整件"}
+		}
+		firstTicketID := ""
+		for pi, partName := range parts {
+			partCode := fmt.Sprintf("P%d", pi+1)
+			partName = strings.TrimSpace(partName)
+			if len(parts) == 1 && partName == "整件" {
+				partCode = "whole"
+			}
+			partID := platformNewID()
+			if _, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO bundle_part(tenant_id,id,bundle_id,part_code,part_name,sort_no,qty,status,
+				created_at,created_by,created_node,updated_at,updated_by,updated_node)
+				VALUES($1,$2,$3,$4,$5,$6,$7,'active',$8,$9,$10,$8,$9,$10)`,
+				p.TenantID, partID, bundleID, partCode, partName, pi+1, d.qty, now, p.UserID, api.Config.NodeID); err != nil {
+				return err
+			}
+			ticketID := platformNewID()
+			if firstTicketID == "" {
+				firstTicketID = ticketID
+			}
+			publicCode, err := nextTicketPublicCode(ctx, qtx(tx), p.TenantID, bed.WorkOrderID, d.color, d.bundleNo, partName, pi+1)
+			if err != nil {
+				return err
+			}
+			if _, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO ticket(tenant_id,id,bundle_id,bundle_part_id,part_code,part_name,public_code,
+				signature_key_id,payload_hash,status,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,'scene',md5($8),'active',$9)`,
+				p.TenantID, ticketID, bundleID, partID, partCode, partName, publicCode, d.bundleNo, now); err != nil {
+				return err
+			}
+			tc++
+		}
+		if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE cutting_bundle_detail SET bundle_id=$3,ticket_id=$4,updated_at=$5,updated_by=$6,updated_node=$7
+			WHERE tenant_id=$1 AND id=$2`, p.TenantID, d.id, bundleID, firstTicketID, now, p.UserID, api.Config.NodeID); err != nil {
+			return err
+		}
+	}
+	if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE cutting_bed SET status='published',updated_at=$3,updated_by=$4,updated_node=$5
+		WHERE tenant_id=$1 AND id=$2`, p.TenantID, bedID, now, p.UserID, api.Config.NodeID); err != nil {
+		return err
+	}
+	if _, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE cutting_sheet SET status='published',updated_at=$3,updated_by=$4,updated_node=$5
+		WHERE tenant_id=$1 AND id=$2`, p.TenantID, sheetID, now, p.UserID, api.Config.NodeID); err != nil {
+		return err
+	}
+	if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "publish_cutting_sheet", "cutting_sheet", sheetID, nil,
+		map[string]any{"bed_id": bedID, "published": len(list), "tickets": tc}, ""); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	*bundleCount, *ticketCount = int64(len(list)), tc
+	return nil
+}
+
+/* 手机扫码统一使用 /s/{tenant_code}/{public_code} 链接；未发布或缺少公开码时返回空串以回退旧载荷。 */
+func buildCuttingScanPayload(r *http.Request, configuredBase, tenantCode, publicCode string) string {
+	publicCode = strings.TrimSpace(publicCode)
+	tenantCode = strings.TrimSpace(tenantCode)
+	if publicCode == "" || tenantCode == "" {
+		return ""
+	}
+	base := strings.TrimRight(strings.TrimSpace(configuredBase), "/")
+	if base == "" && r != nil {
+		host := r.Host
+		if host != "" {
+			scheme := "http"
+			if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); forwarded != "" {
+				scheme = forwarded
+			} else if r.TLS != nil {
+				scheme = "https"
+			}
+			base = scheme + "://" + host
+		}
+	}
+	if base == "" {
+		return ""
+	}
+	return base + "/s/" + url.PathEscape(tenantCode) + "/" + url.PathEscape(publicCode)
 }
 
 /* 菲票码：制衣厂标识-工单号-颜色-扎号-部位。 */
@@ -992,16 +1053,16 @@ func nextTicketPublicCode(ctx context.Context, tx pgx.Tx, tenantID, workOrderID,
 }
 
 /* RegenerateTicketCodesForWorkOrder 在工单关联建立后，把未归属时生成的菲票码换成带工单号的正式码。 */
-func RegenerateTicketCodesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Principal, workOrderID string, bundleIDs []string) error {
+func RegenerateTicketCodesForWorkOrder(ctx context.Context, tx *dualwrite.Tx, p auth.Principal, workOrderID string, bundleIDs []string) error {
 	if workOrderID == "" || len(bundleIDs) == 0 {
 		return nil
 	}
 	log.Printf("RegenerateTicketCodesForWorkOrder: workOrder=%s bundles=%d", workOrderID, len(bundleIDs))
-	factory, workOrder, err := ticketCodeHeader(ctx, tx, p.TenantID, workOrderID)
+	factory, workOrder, err := ticketCodeHeader(ctx, qtx(tx), p.TenantID, workOrderID)
 	if err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `SELECT t.id,b.color,b.bundle_no,t.part_code,t.part_name
+	rows, err := qtx(tx).Query(ctx, `SELECT t.id,b.color,b.bundle_no,t.part_code,t.part_name
 		FROM ticket t JOIN bundle b ON b.tenant_id=t.tenant_id AND b.id=t.bundle_id
 		WHERE t.tenant_id=$1 AND b.id = ANY($2::text[])`, p.TenantID, bundleIDs)
 	if err != nil {
@@ -1023,7 +1084,7 @@ func RegenerateTicketCodesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Pr
 		candidate := base
 		for suffix := 2; ; suffix++ {
 			var exists int
-			if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM ticket WHERE tenant_id=$1 AND public_code=$2 AND id<>$3`, p.TenantID, candidate, item.id).Scan(&exists); err != nil {
+			if err := qtx(tx).QueryRow(ctx, `SELECT COUNT(*) FROM ticket WHERE tenant_id=$1 AND public_code=$2 AND id<>$3`, p.TenantID, candidate, item.id).Scan(&exists); err != nil {
 				return err
 			}
 			if exists == 0 {
@@ -1031,7 +1092,7 @@ func RegenerateTicketCodesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Pr
 			}
 			candidate = fmt.Sprintf("%s-%d", base, suffix)
 		}
-		if _, err := tx.Exec(ctx, `UPDATE ticket SET public_code=$3 WHERE tenant_id=$1 AND id=$2`, p.TenantID, item.id, candidate); err != nil {
+		if err := dualwrite.ExecBoth(ctx, tx, `UPDATE ticket SET public_code=$3 WHERE tenant_id=$1 AND id=$2`, p.TenantID, item.id, candidate); err != nil {
 			return err
 		}
 	}
@@ -1040,14 +1101,14 @@ func RegenerateTicketCodesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Pr
 
 /* GenerateBundlesForWorkOrder 为已关联生产工单的裁床床次生成扎号与菲票。
  * 裁床单可以先发布、后关联工单；关联建立时调用本函数即可补齐 bundle。 */
-func GenerateBundlesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Principal, nodeID, workOrderID string, bedIDs []string) (int64, int64, error) {
+func GenerateBundlesForWorkOrder(ctx context.Context, tx *dualwrite.Tx, p auth.Principal, nodeID, workOrderID string, bedIDs []string) (int64, int64, error) {
 	if len(bedIDs) == 0 {
 		return 0, 0, nil
 	}
 	log.Printf("GenerateBundlesForWorkOrder: tenant=%s workOrder=%s beds=%d", p.TenantID, workOrderID, len(bedIDs))
 	if workOrderID != "" {
 		var woStatus string
-		if err := tx.QueryRow(ctx, `SELECT status FROM work_order WHERE tenant_id=$1 AND id=$2`, p.TenantID, workOrderID).Scan(&woStatus); err != nil {
+		if err := qtx(tx).QueryRow(ctx, `SELECT status FROM work_order WHERE tenant_id=$1 AND id=$2`, p.TenantID, workOrderID).Scan(&woStatus); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return 0, 0, httpapi.Error(http.StatusNotFound, "NOT_FOUND", "关联工单不存在")
 			}
@@ -1055,7 +1116,7 @@ func GenerateBundlesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Principa
 		}
 	}
 	log.Printf("GenerateBundlesForWorkOrder: query bundle details beds=%v", bedIDs)
-	rows, err := tx.Query(ctx, `SELECT d.id,d.size,d.bundle_no,d.piece_qty,d.color,COALESCE(d.bed_no,''),COALESCE(d.parts::text,'[]'),
+	rows, err := qtx(tx).Query(ctx, `SELECT d.id,d.size,d.bundle_no,d.piece_qty,d.color,COALESCE(d.bed_no,''),COALESCE(d.parts::text,'[]'),
 		COALESCE(b.marker_no,''),b.fabric_layers,b.cut_qty,COALESCE(b.bundle_range,''),COALESCE(b.size_ratio::text,'[]')
 		FROM cutting_bundle_detail d JOIN cutting_bed b ON b.tenant_id=d.tenant_id AND b.id=d.bed_id
 		WHERE d.tenant_id=$1 AND d.bundle_id IS NULL AND d.bed_id = ANY($2::text[])
@@ -1086,7 +1147,7 @@ func GenerateBundlesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Principa
 	for _, d := range list {
 		var cuttingOrderID string
 		log.Printf("GenerateBundlesForWorkOrder: ensure cutting_order bedNo=%s workOrder=%s", d.bedNo, workOrderID)
-		err := tx.QueryRow(ctx, `SELECT id FROM cutting_order WHERE tenant_id=$1 AND bed_no=$3::text AND (($2::text='' AND work_order_id IS NULL) OR work_order_id=$2::text)`, p.TenantID, workOrderID, d.bedNo).Scan(&cuttingOrderID)
+		err := qtx(tx).QueryRow(ctx, `SELECT id FROM cutting_order WHERE tenant_id=$1 AND bed_no=$3::text AND (($2::text='' AND work_order_id IS NULL) OR work_order_id=$2::text)`, p.TenantID, workOrderID, d.bedNo).Scan(&cuttingOrderID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return 0, 0, err
 		}
@@ -1097,7 +1158,7 @@ func GenerateBundlesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Principa
 				cuttingNo = "CB-" + d.bedNo + "-UNASSIGNED-" + d.id
 			}
 			log.Printf("GenerateBundlesForWorkOrder: insert cutting_order cuttingNo=%s workOrder=%s", cuttingNo, workOrderID)
-			if _, err := tx.Exec(ctx, `INSERT INTO cutting_order(tenant_id,id,cutting_no,work_order_id,cutting_date,bed_no,marker_no,
+			if err := dualwrite.ExecBoth(ctx, tx, `INSERT INTO cutting_order(tenant_id,id,cutting_no,work_order_id,cutting_date,bed_no,marker_no,
 				fabric_layers,cut_qty,bundle_range,size_ratio,status,created_at,created_by,created_node,updated_at,updated_by,updated_node)
 				VALUES($1::text,$2::text,$3::text,NULLIF($4::text,''),$5,$6::text,NULLIF($7::text,''),$8,$9,NULLIF($10::text,''),$11::jsonb,'draft',$12,$13::text,$14::text,$12,$13::text,$14::text)`,
 				p.TenantID, cuttingOrderID, cuttingNo, workOrderID, now, d.bedNo, d.markerNo,
@@ -1108,7 +1169,7 @@ func GenerateBundlesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Principa
 		}
 		detailID := platformNewID()
 		log.Printf("GenerateBundlesForWorkOrder: insert cutting_detail detail=%s order=%s", detailID, cuttingOrderID)
-		if _, err := tx.Exec(ctx, `INSERT INTO cutting_detail(tenant_id,id,cutting_order_id,color,size,bundle_count,piece_qty,sort_no)
+		if err := dualwrite.ExecBoth(ctx, tx, `INSERT INTO cutting_detail(tenant_id,id,cutting_order_id,color,size,bundle_count,piece_qty,sort_no)
 			VALUES($1::text,$2::text,$3::text,$4::text,$5::text,1,$6,1)`, p.TenantID, detailID, cuttingOrderID, d.color, d.size, d.qty); err != nil {
 			log.Printf("GenerateBundlesForWorkOrder: insert cutting_detail failed: %v", err)
 			return 0, 0, err
@@ -1116,7 +1177,7 @@ func GenerateBundlesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Principa
 		bundleNo := d.bundleNo
 		bundleID := platformNewID()
 		log.Printf("GenerateBundlesForWorkOrder: insert bundle bundleNo=%s", bundleNo)
-		if _, err := tx.Exec(ctx, `INSERT INTO bundle(tenant_id,id,work_order_id,cutting_detail_id,bundle_no,bed_no,color,size,
+		if err := dualwrite.ExecBoth(ctx, tx, `INSERT INTO bundle(tenant_id,id,work_order_id,cutting_detail_id,bundle_no,bed_no,color,size,
 			original_qty,current_qty,status,created_at) VALUES($1::text,$2::text,NULLIF($3::text,''),$4::text,$5::text,$6::text,$7::text,$8::text,$9,$9,'active',$10)`,
 			p.TenantID, bundleID, workOrderID, detailID, bundleNo, d.bedNo, d.color, d.size, d.qty, now); err != nil {
 			log.Printf("GenerateBundlesForWorkOrder: insert bundle failed: %v", err)
@@ -1135,7 +1196,7 @@ func GenerateBundlesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Principa
 				partCode = "whole"
 			}
 			partID := platformNewID()
-			if _, err := tx.Exec(ctx, `INSERT INTO bundle_part(tenant_id,id,bundle_id,part_code,part_name,sort_no,qty,status,
+			if err := dualwrite.ExecBoth(ctx, tx, `INSERT INTO bundle_part(tenant_id,id,bundle_id,part_code,part_name,sort_no,qty,status,
 				created_at,created_by,created_node,updated_at,updated_by,updated_node)
 				VALUES($1,$2,$3,$4,$5,$6,$7,'active',$8,$9,$10,$8,$9,$10)`,
 				p.TenantID, partID, bundleID, partCode, partName, pi+1, d.qty, now, p.UserID, nodeID); err != nil {
@@ -1145,18 +1206,18 @@ func GenerateBundlesForWorkOrder(ctx context.Context, tx pgx.Tx, p auth.Principa
 			if firstTicketID == "" {
 				firstTicketID = ticketID
 			}
-			publicCode, err := nextTicketPublicCode(ctx, tx, p.TenantID, workOrderID, d.color, bundleNo, partName, pi+1)
+			publicCode, err := nextTicketPublicCode(ctx, qtx(tx), p.TenantID, workOrderID, d.color, bundleNo, partName, pi+1)
 			if err != nil {
 				return 0, 0, err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO ticket(tenant_id,id,bundle_id,bundle_part_id,part_code,part_name,public_code,
+			if err := dualwrite.ExecBoth(ctx, tx, `INSERT INTO ticket(tenant_id,id,bundle_id,bundle_part_id,part_code,part_name,public_code,
 				signature_key_id,payload_hash,status,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,'scene',md5($8),'active',$9)`,
 				p.TenantID, ticketID, bundleID, partID, partCode, partName, publicCode, d.bundleNo, now); err != nil {
 				return 0, 0, err
 			}
 			ticketCount++
 		}
-		if _, err := tx.Exec(ctx, `UPDATE cutting_bundle_detail SET bundle_id=$3,ticket_id=$4,updated_at=$5,updated_by=$6,updated_node=$7
+		if err := dualwrite.ExecBoth(ctx, tx, `UPDATE cutting_bundle_detail SET bundle_id=$3,ticket_id=$4,updated_at=$5,updated_by=$6,updated_node=$7
 			WHERE tenant_id=$1 AND id=$2`, p.TenantID, d.id, bundleID, firstTicketID, now, p.UserID, nodeID); err != nil {
 			return 0, 0, err
 		}
@@ -1174,9 +1235,13 @@ type bedRow struct {
 }
 
 func loadBed(r *http.Request, api *httpapi.API, p auth.Principal, sheetID, bedID string) (*bedRow, error) {
+	return loadBedCtx(r.Context(), api, p, sheetID, bedID)
+}
+
+func loadBedCtx(ctx context.Context, api *httpapi.API, p auth.Principal, sheetID, bedID string) (*bedRow, error) {
 	var b bedRow
 	var sizeRatio string
-	err := api.DB.QueryRow(r.Context(), `SELECT b.id,COALESCE(b.work_order_id,''),COALESCE(b.project_id,''),b.style_no,
+	err := api.DBW.QueryRow(ctx, `SELECT b.id,COALESCE(b.work_order_id,''),COALESCE(b.project_id,''),b.style_no,
 		COALESCE(b.style_name,''),COALESCE(c.name,''),b.color,b.bed_no,COALESCE(b.marker_no,''),b.fabric_layers,b.cut_qty,
 		COALESCE(b.bundle_range,''),b.size_ratio::text,COALESCE(b.cutter_id,''),COALESCE(b.reviewer_id,''),COALESCE(b.remark,''),b.status
 		FROM cutting_bed b LEFT JOIN customer c ON c.tenant_id=b.tenant_id AND c.id=b.customer_id
@@ -1193,7 +1258,7 @@ func loadBed(r *http.Request, api *httpapi.API, p auth.Principal, sheetID, bedID
 	return &b, nil
 }
 
-func insertBed(r *http.Request, tx pgx.Tx, p auth.Principal, nodeID, sheetID string, b bedInput, now int64) error {
+func insertBed(r *http.Request, tx *dualwrite.Tx, p auth.Principal, nodeID, sheetID string, b bedInput, now int64) error {
 	id := b.ID
 	if id == "" {
 		id = platformNewID()
@@ -1201,7 +1266,7 @@ func insertBed(r *http.Request, tx pgx.Tx, p auth.Principal, nodeID, sheetID str
 	if b.StyleNo == "" || b.Color == "" || b.BedNo == "" {
 		return httpapi.Error(http.StatusBadRequest, "CUTTING_BED_REQUIRED", "款号、颜色、床次为必填")
 	}
-	_, err := tx.Exec(r.Context(), `INSERT INTO cutting_bed(tenant_id,id,sheet_id,work_order_id,project_id,style_no,style_name,
+	err := dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO cutting_bed(tenant_id,id,sheet_id,work_order_id,project_id,style_no,style_name,
 		customer_id,color,bed_no,marker_no,fabric_layers,cut_qty,bundle_range,size_ratio,cutter_id,reviewer_id,remark,sort_no,status,
 		created_at,created_by,created_node,updated_at,updated_by,updated_node)
 		VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,NULLIF($7,''),NULLIF($8,''),$9,$10,NULLIF($11,''),$12,$13,
@@ -1217,10 +1282,22 @@ func saveDraft(r *http.Request, api *httpapi.API, p auth.Principal, bed *bedRow,
 	if rows == nil {
 		rows = []detailInput{}
 	}
-	_, err := api.DB.Exec(r.Context(), `INSERT INTO cutting_bed_draft(tenant_id,id,bed_id,payload,saved_at)
+	draftSQL := `INSERT INTO cutting_bed_draft(tenant_id,id,bed_id,payload,saved_at)
 		VALUES($1,$2,$3,$4::jsonb,$5) ON CONFLICT(tenant_id,bed_id) DO UPDATE SET payload=EXCLUDED.payload,
-		saved_at=EXCLUDED.saved_at,version=cutting_bed_draft.version+1`,
-		p.TenantID, platformNewID(), bed.ID, jsonString(rows), now)
+		saved_at=EXCLUDED.saved_at,version=cutting_bed_draft.version+1`
+	args := []any{p.TenantID, platformNewID(), bed.ID, jsonString(rows), now}
+	if api.Writer != nil && api.Store != nil && api.Store.Plain != nil && api.Store.Secure != nil {
+		tx, err := beginTx(r.Context(), api, p.TenantID)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(r.Context())
+		if err := dualwrite.ExecBoth(r.Context(), tx, draftSQL, args...); err != nil {
+			return err
+		}
+		return tx.Commit(r.Context())
+	}
+	_, err := api.DBW.Exec(r.Context(), draftSQL, args...)
 	if err != nil {
 		return err
 	}

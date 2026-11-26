@@ -37,14 +37,14 @@ func registerPrint(api *httpapi.API) {
 			capabilities = in.Capabilities
 		}
 		id, now := platform.ID(), platform.Now()
-		if _, err := api.DB.Exec(r.Context(), `INSERT INTO printer(tenant_id,id,name,model,connection_type,address,capabilities,default_template_id,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'active',$9,$9)`, p.TenantID, id, in.Name, in.Model, in.ConnectionType, in.Address, capabilities, in.DefaultTemplateID, now); err != nil {
+		if _, err := api.DBW.Exec(r.Context(), `INSERT INTO printer(tenant_id,id,name,model,connection_type,address,capabilities,default_template_id,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'active',$9,$9)`, p.TenantID, id, in.Name, in.Model, in.ConnectionType, in.Address, capabilities, in.DefaultTemplateID, now); err != nil {
 			return err
 		}
 		return httpapi.JSON(w, 201, map[string]any{"id": id, "status": "active", "version": 1})
 	})
 
 	api.Handle("GET /api/v1/printers", "print:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,name,COALESCE(model,''),connection_type,COALESCE(default_template_id,''),status,version FROM printer WHERE tenant_id=$1 ORDER BY name,id`, p.TenantID)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,name,COALESCE(model,''),connection_type,COALESCE(default_template_id,''),status,version FROM printer WHERE tenant_id=$1 ORDER BY name,id`, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -77,14 +77,14 @@ func registerPrint(api *httpapi.API) {
 			return httpapi.Error(400, "VALIDATION_ERROR", "模板名称、类型和有效的 JSON 内容必填")
 		}
 		id, now := platform.ID(), platform.Now()
-		if _, err := api.DB.Exec(r.Context(), `INSERT INTO print_template(tenant_id,id,name,template_type,paper_width,paper_height,content,version,status,created_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,1,'active',$8,$9)`, p.TenantID, id, in.Name, in.TemplateType, in.PaperWidth, in.PaperHeight, []byte(in.Content), now, p.UserID); err != nil {
+		if _, err := api.DBW.Exec(r.Context(), `INSERT INTO print_template(tenant_id,id,name,template_type,paper_width,paper_height,content,version,status,created_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,1,'active',$8,$9)`, p.TenantID, id, in.Name, in.TemplateType, in.PaperWidth, in.PaperHeight, []byte(in.Content), now, p.UserID); err != nil {
 			return err
 		}
 		return httpapi.JSON(w, 201, map[string]any{"id": id, "version": 1, "status": "active"})
 	})
 
 	api.Handle("GET /api/v1/print-templates", "print:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,name,template_type,version,status FROM print_template WHERE tenant_id=$1 ORDER BY name,version DESC`, p.TenantID)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,name,template_type,version,status FROM print_template WHERE tenant_id=$1 ORDER BY name,version DESC`, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -117,7 +117,7 @@ func registerPrint(api *httpapi.API) {
 		if in.PrinterID == "" || in.TemplateID == "" || in.TicketID == "" || in.Copies < 1 || in.Copies > 50 {
 			return httpapi.Error(400, "VALIDATION_ERROR", "打印机、模板、菲票必填，份数须在 1～50 之间")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -154,7 +154,7 @@ func registerPrint(api *httpapi.API) {
 		var originalID, errText *string
 		var copies, retry, requestedAt int64
 		var payload string
-		err := api.DB.QueryRow(r.Context(), `SELECT id,printer_id,template_id,owner_type,owner_id,original_job_id,rendered_payload,copies,status,error,retry_count,requested_by,requested_at FROM print_job WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&id, &printerID, &templateID, &ownerType, &ownerID, &originalID, &payload, &copies, &status, &errText, &retry, &requestedBy, &requestedAt)
+		err := api.DBW.QueryRow(r.Context(), `SELECT id,printer_id,template_id,owner_type,owner_id,original_job_id,rendered_payload,copies,status,error,retry_count,requested_by,requested_at FROM print_job WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&id, &printerID, &templateID, &ownerType, &ownerID, &originalID, &payload, &copies, &status, &errText, &retry, &requestedBy, &requestedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpapi.Error(404, "NOT_FOUND", "打印任务不存在")
 		}
@@ -175,7 +175,7 @@ func registerPrint(api *httpapi.API) {
 		if in.Result != "succeeded" && in.Result != "failed" {
 			return httpapi.Error(400, "VALIDATION_ERROR", "回执结果只能是 succeeded 或 failed")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -230,7 +230,7 @@ func registerPrint(api *httpapi.API) {
 		if in.Copies < 1 || in.Copies > 50 {
 			return httpapi.Error(400, "VALIDATION_ERROR", "份数须在 1～50 之间")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}

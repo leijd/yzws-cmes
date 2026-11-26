@@ -50,7 +50,7 @@ async function load() {
 
 async function loadManagers() {
   try {
-    const r = await api<{ items: { id: string; employee_no: string; name: string }[] }>('/people?person_type=manager&status=active', {}, { silent: true })
+    const r = await api<{ items: { id: string; employee_no: string; name: string }[] }>('/people?status=active', {}, { silent: true })
     managers.value = r.items || []
   } catch { managers.value = [] }
 }

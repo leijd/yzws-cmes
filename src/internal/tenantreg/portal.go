@@ -104,7 +104,7 @@ func registerTenantPortal(api *httpapi.API) {
 		}
 		var data []byte
 		var contentType string
-		err := api.DB.QueryRow(r.Context(), `SELECT p.logo_data,COALESCE(p.logo_content_type,'') FROM tenant_portal p
+		err := api.DBW.QueryRow(r.Context(), `SELECT p.logo_data,COALESCE(p.logo_content_type,'') FROM tenant_portal p
 			JOIN tenant t ON t.id=p.tenant_id
 			WHERE t.code=$1 AND p.logo_data IS NOT NULL AND t.status='active'`, code).Scan(&data, &contentType)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -132,7 +132,7 @@ func registerTenantPortal(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "VALIDATION_ERROR", "缺少制衣厂编码")
 		}
 		var tenantID, name, shortCode, customerType string
-		err := api.DB.QueryRow(r.Context(), `SELECT id,name,COALESCE(short_code,''),customer_type FROM tenant
+		err := api.DBW.QueryRow(r.Context(), `SELECT id,name,COALESCE(short_code,''),customer_type FROM tenant
 			WHERE code=$1 AND status='active' AND registration_status='approved'`, code).
 			Scan(&tenantID, &name, &shortCode, &customerType)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -147,17 +147,17 @@ func registerTenantPortal(api *httpapi.API) {
 		}
 		var welcomeTitle, welcomeText, logoType *string
 		var portalVersion int64
-		_ = api.DB.QueryRow(r.Context(), `SELECT welcome_title,welcome_text,logo_content_type,version FROM tenant_portal WHERE tenant_id=$1`, tenantID).
+		_ = api.DBW.QueryRow(r.Context(), `SELECT welcome_title,welcome_text,logo_content_type,version FROM tenant_portal WHERE tenant_id=$1`, tenantID).
 			Scan(&welcomeTitle, &welcomeText, &logoType, &portalVersion)
 		var trialEnds *int64
-		_ = api.DB.QueryRow(r.Context(), `SELECT trial_ends_at FROM tenant_subscription WHERE tenant_id=$1 AND customer_type='trial'`, tenantID).
+		_ = api.DBW.QueryRow(r.Context(), `SELECT trial_ends_at FROM tenant_subscription WHERE tenant_id=$1 AND customer_type='trial'`, tenantID).
 			Scan(&trialEnds)
 
 		/* 概览数据：今日工单（今天创建的工单）、在制订单（未完成的工单）、员工总数、累计工单 */
 		now := time.Now()
 		dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).UnixMicro()
 		var todayOrders, wipOrders, employees, totalOrders int64
-		_ = api.DB.QueryRow(r.Context(), `SELECT
+		_ = api.DBW.QueryRow(r.Context(), `SELECT
 			(SELECT COUNT(*) FROM work_order WHERE tenant_id=$1 AND created_at>=$2),
 			(SELECT COUNT(*) FROM work_order WHERE tenant_id=$1 AND status IN ('pending_release','in_production','paused')),
 			(SELECT COUNT(*) FROM employee WHERE tenant_id=$1 AND status='active'),
@@ -207,7 +207,7 @@ func registerTenantPortal(api *httpapi.API) {
 			return httpapi.Error(http.StatusForbidden, "FORBIDDEN", "仅本厂管理员可查看门户内容")
 		}
 		var code, name, customerType string
-		if err := api.DB.QueryRow(r.Context(), `SELECT code,name,customer_type FROM tenant WHERE id=$1`, p.TenantID).
+		if err := api.DBW.QueryRow(r.Context(), `SELECT code,name,customer_type FROM tenant WHERE id=$1`, p.TenantID).
 			Scan(&code, &name, &customerType); err != nil {
 			return err
 		}
@@ -221,7 +221,7 @@ func registerTenantPortal(api *httpapi.API) {
 		var systemName, welcomeTitle, welcomeText, logoType, styleCode *string
 		var sections []byte
 		var version int64
-		err = api.DB.QueryRow(r.Context(), `SELECT system_name,welcome_title,welcome_text,logo_content_type,style_code,sections,version FROM tenant_portal WHERE tenant_id=$1`, p.TenantID).
+		err = api.DBW.QueryRow(r.Context(), `SELECT system_name,welcome_title,welcome_text,logo_content_type,style_code,sections,version FROM tenant_portal WHERE tenant_id=$1`, p.TenantID).
 			Scan(&systemName, &welcomeTitle, &welcomeText, &logoType, &styleCode, &sections, &version)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -251,7 +251,7 @@ func registerTenantPortal(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "INVALID_REQUEST", "audience 必须为 manager 或 employee")
 		}
 		var code, name string
-		if err := api.DB.QueryRow(r.Context(), `SELECT code,name FROM tenant WHERE id=$1`, p.TenantID).Scan(&code, &name); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT code,name FROM tenant WHERE id=$1`, p.TenantID).Scan(&code, &name); err != nil {
 			return err
 		}
 		if audience == "employee" {
@@ -263,7 +263,7 @@ func registerTenantPortal(api *httpapi.API) {
 		}
 		var styleCode *string
 		var sections []byte
-		_ = api.DB.QueryRow(r.Context(), `SELECT style_code,sections FROM tenant_portal WHERE tenant_id=$1`, p.TenantID).Scan(&styleCode, &sections)
+		_ = api.DBW.QueryRow(r.Context(), `SELECT style_code,sections FROM tenant_portal WHERE tenant_id=$1`, p.TenantID).Scan(&styleCode, &sections)
 		return httpapi.JSON(w, http.StatusOK, map[string]any{
 			"audience": "manager", "style_code": deref(styleCode), "tenant_name": name,
 			"sections": parsePortalSections(sections),
@@ -274,7 +274,7 @@ func registerTenantPortal(api *httpapi.API) {
 	api.Handle("GET /api/v1/tenant/qr-code", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var code string
 		var content *string
-		if err := api.DB.QueryRow(r.Context(), `SELECT code,qr_code_content FROM tenant WHERE id=$1`, p.TenantID).Scan(&code, &content); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT code,qr_code_content FROM tenant WHERE id=$1`, p.TenantID).Scan(&code, &content); err != nil {
 			return err
 		}
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"content": deref(content), "tenant_code": code,
@@ -290,11 +290,11 @@ func registerTenantPortal(api *httpapi.API) {
 			return httpapi.Error(http.StatusForbidden, "FORBIDDEN", "仅本厂管理员可重置厂二维码")
 		}
 		var code string
-		if err := api.DB.QueryRow(r.Context(), `SELECT code FROM tenant WHERE id=$1`, p.TenantID).Scan(&code); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT code FROM tenant WHERE id=$1`, p.TenantID).Scan(&code); err != nil {
 			return err
 		}
 		content := "YZWS:" + code + ":" + platform.ID()
-		if _, err := api.DB.Exec(r.Context(), `UPDATE tenant SET qr_code_content=$2,updated_at=$3,version=version+1 WHERE id=$1`,
+		if _, err := api.DBW.Exec(r.Context(), `UPDATE tenant SET qr_code_content=$2,updated_at=$3,version=version+1 WHERE id=$1`,
 			p.TenantID, content, platform.Now()); err != nil {
 			return err
 		}
@@ -313,7 +313,7 @@ func registerTenantPortal(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "VALIDATION_ERROR", "二维码内容不能为空")
 		}
 		var code string
-		if err := api.DB.QueryRow(r.Context(), `SELECT code FROM tenant WHERE qr_code_content=$1 AND status='active' AND registration_status='approved'`, content).Scan(&code); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT code FROM tenant WHERE qr_code_content=$1 AND status='active' AND registration_status='approved'`, content).Scan(&code); err != nil {
 			return httpapi.Error(http.StatusNotFound, "QR_CODE_INVALID", "二维码无效或已重置，请向厂管理员索取新码")
 		}
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"tenant_code": code, "portal_path": "/s/" + code + "/" + code})
@@ -322,12 +322,12 @@ func registerTenantPortal(api *httpapi.API) {
 	/* 工作页面品牌：本厂 logo + 制衣厂系统名称（未配置时前端显示平台默认） */
 	api.Handle("GET /api/v1/tenant/branding", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var code, tenantName string
-		if err := api.DB.QueryRow(r.Context(), `SELECT code,name FROM tenant WHERE id=$1`, p.TenantID).Scan(&code, &tenantName); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT code,name FROM tenant WHERE id=$1`, p.TenantID).Scan(&code, &tenantName); err != nil {
 			return err
 		}
 		var systemName, logoType *string
 		var version int64
-		_ = api.DB.QueryRow(r.Context(), `SELECT system_name,logo_content_type,version FROM tenant_portal WHERE tenant_id=$1`, p.TenantID).
+		_ = api.DBW.QueryRow(r.Context(), `SELECT system_name,logo_content_type,version FROM tenant_portal WHERE tenant_id=$1`, p.TenantID).
 			Scan(&systemName, &logoType, &version)
 		logo := ""
 		if logoType != nil && strings.TrimSpace(*logoType) != "" {
@@ -432,7 +432,7 @@ func registerTenantPortal(api *httpapi.API) {
 				return err
 			}
 		} else {
-			if _, err := api.DB.Exec(r.Context(), contentSQL,
+			if _, err := api.DBW.Exec(r.Context(), contentSQL,
 				p.TenantID, systemName, title, text, platform.Now(), p.UserID, in.ResetLogo,
 				styleCode, sectionsJSON, in.ResetSections); err != nil {
 				return err
@@ -481,7 +481,7 @@ func registerTenantPortal(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "UNSUPPORTED_LOGO", "logo 仅支持 PNG、JPG 或 GIF 格式")
 		}
 		var code string
-		if err := api.DB.QueryRow(r.Context(), `SELECT code FROM tenant WHERE id=$1`, p.TenantID).Scan(&code); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT code FROM tenant WHERE id=$1`, p.TenantID).Scan(&code); err != nil {
 			return err
 		}
 		logoSQL := `INSERT INTO tenant_portal(tenant_id,logo_url,logo_data,logo_content_type,updated_at,updated_by,version)
@@ -511,7 +511,7 @@ func registerTenantPortal(api *httpapi.API) {
 				return err
 			}
 		} else {
-			err = api.DB.QueryRow(r.Context(), logoSQL+`
+			err = api.DBW.QueryRow(r.Context(), logoSQL+`
 				RETURNING version`, p.TenantID, data, contentType, platform.Now(), p.UserID).Scan(&version)
 			if err != nil {
 				return err
@@ -550,7 +550,7 @@ func registerTenantPortal(api *httpapi.API) {
 				return err
 			}
 		} else {
-			if _, err := api.DB.Exec(r.Context(), removeSQL, p.TenantID, platform.Now(), p.UserID); err != nil {
+			if _, err := api.DBW.Exec(r.Context(), removeSQL, p.TenantID, platform.Now(), p.UserID); err != nil {
 				return err
 			}
 		}
@@ -561,7 +561,7 @@ func registerTenantPortal(api *httpapi.API) {
 /* 是否为该厂管理员（tenant_admin 角色） */
 func isTenantAdmin(r *http.Request, api *httpapi.API, p auth.Principal) (bool, error) {
 	var ok bool
-	err := api.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM user_role ur JOIN role ro ON ro.tenant_id=ur.tenant_id AND ro.id=ur.role_id
+	err := api.DBW.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM user_role ur JOIN role ro ON ro.tenant_id=ur.tenant_id AND ro.id=ur.role_id
 		WHERE ur.tenant_id=$1 AND ur.user_id=$2 AND ro.code='tenant_admin')`, p.TenantID, p.UserID).Scan(&ok)
 	return ok, err
 }

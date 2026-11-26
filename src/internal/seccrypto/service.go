@@ -19,19 +19,19 @@ import (
 type KeyType string
 
 const (
-	KeyTypeDEK    KeyType = "dek"    // 数据加密密钥（AES-256-GCM 字段加密）
-	KeyTypeIndex  KeyType = "index"  // 手机号盲索引 HMAC 密钥
+	KeyTypeDEK   KeyType = "dek"   // 数据加密密钥（AES-256-GCM 字段加密）
+	KeyTypeIndex KeyType = "index" // 手机号盲索引 HMAC 密钥
 )
 
 /* TenantKeyRecord 库存密钥记录（tenant_crypto_key 行）。 */
 type TenantKeyRecord struct {
-	TenantID    string
-	KeyVersion  int64
-	KeyType     KeyType
-	Provider    string // local | softhsm2 | cloud_kms
-	WrappedKey  string
-	KeyWrapRef  string
-	Status      string // active | rotated | revoked
+	TenantID   string
+	KeyVersion int64
+	KeyType    KeyType
+	Provider   string // local | softhsm2 | cloud_kms
+	WrappedKey string
+	KeyWrapRef string
+	Status     string // active | rotated | revoked
 }
 
 /* KeyStore 由调用方实现：从库中读取指定版本（version=0 表示当前 active）的密钥记录。 */

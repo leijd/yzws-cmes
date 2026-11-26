@@ -11,7 +11,7 @@ import (
 
 func registerModules(api *httpapi.API) {
 	api.PlatformHandle("GET /api/v1/platform/modules", func(w http.ResponseWriter, r *http.Request, p auth.PlatformPrincipal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,parent_id,module_type,code,name,COALESCE(path,''),permission_code,sort_no,status,is_admin_only FROM platform_module ORDER BY sort_no,code`)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,parent_id,module_type,code,name,COALESCE(path,''),permission_code,sort_no,status,is_admin_only FROM platform_module ORDER BY sort_no,code`)
 		if err != nil {
 			return err
 		}
@@ -37,7 +37,7 @@ func registerModules(api *httpapi.API) {
 		if err := in.validate(); err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -62,7 +62,7 @@ func registerModules(api *httpapi.API) {
 		if err := in.validate(); err != nil {
 			return err
 		}
-		result, err := api.DB.Exec(r.Context(), `UPDATE platform_module SET parent_id=$1,module_type=$2,name=$3,path=$4,sort_no=$5,status=$6,is_admin_only=$7 WHERE id=$8`, in.ParentID, in.ModuleType, in.Name, in.Path, in.SortNo, in.Status, in.IsAdminOnly, r.PathValue("id"))
+		result, err := api.DBW.Exec(r.Context(), `UPDATE platform_module SET parent_id=$1,module_type=$2,name=$3,path=$4,sort_no=$5,status=$6,is_admin_only=$7 WHERE id=$8`, in.ParentID, in.ModuleType, in.Name, in.Path, in.SortNo, in.Status, in.IsAdminOnly, r.PathValue("id"))
 		if err != nil {
 			return err
 		}

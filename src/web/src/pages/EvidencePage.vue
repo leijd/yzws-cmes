@@ -2,6 +2,7 @@
 /* 巡厂与证据（设计 4.26/5.15/6.9）：摄像设备管理、手机拍摄存证、证据封存与一次性导出 */
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, formatTime } from '../api'
+import { sha256Hex } from '../utils/crypto'
 import { toastError, toastSuccess } from '../toast'
 import { usePermissions } from '../permissions'
 import ModalDialog from '../components/ModalDialog.vue'
@@ -74,8 +75,7 @@ async function uploadCapture() {
   try {
     const file = captureFile.value
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const hashBuffer = await crypto.subtle.digest('SHA-256', bytes)
-    const sha256 = Array.from(new Uint8Array(hashBuffer), b => b.toString(16).padStart(2, '0')).join('')
+    const sha256 = await sha256Hex(bytes)
     const init = await api<{ attachment_id: string; chunk_size: number }>('/attachments/init', {
       method: 'POST', body: JSON.stringify({ sha256, size_bytes: file.size, mime_type: file.type || 'image/jpeg', owner_type: 'evidence' }),
     })

@@ -51,7 +51,7 @@ var assistantPermissionSet = func() map[string]bool {
 
 func registerAssistants(api *httpapi.API) {
 	api.PlatformHandle("GET /api/v1/platform/assistants", func(w http.ResponseWriter, r *http.Request, p auth.PlatformPrincipal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT a.id,a.login_name,COALESCE(a.name,''),a.status,a.created_at,a.last_login_at,
+		rows, err := api.DBW.Query(r.Context(), `SELECT a.id,a.login_name,COALESCE(a.name,''),a.status,a.created_at,a.last_login_at,
 			COALESCE((SELECT json_agg(permission_code) FROM platform_admin_permission ap WHERE ap.admin_id=a.id),'[]'::json)
 			FROM platform_admin a WHERE a.role='assistant' ORDER BY a.created_at`)
 		if err != nil {
@@ -98,7 +98,7 @@ func registerAssistants(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -136,7 +136,7 @@ func registerAssistants(api *httpapi.API) {
 		if in.Status != "active" && in.Status != "disabled" {
 			return httpapi.Error(http.StatusBadRequest, "VALIDATION_ERROR", "status 只能为 active 或 disabled")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -175,7 +175,7 @@ func registerAssistants(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -209,7 +209,7 @@ func registerAssistants(api *httpapi.API) {
 		if strings.TrimSpace(in.Reason) == "" {
 			return httpapi.Error(http.StatusBadRequest, "VALIDATION_ERROR", "请填写重置原因")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}

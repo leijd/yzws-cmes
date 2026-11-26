@@ -337,6 +337,7 @@ import { auth } from "../../store/auth";
 interface EmployeeItem {
   id: string; code: string; name: string; status: string;
   gender?: string | null; hire_date?: string | null; pay_mode?: string | null;
+  skill_grade?: string | null; rate_level?: string | null;
   position?: string; workshop?: string; production_line?: string; phone?: string;
   has_account: boolean; account?: { login_name: string; status: string };
   version: number;
@@ -770,7 +771,7 @@ function applyDetail(d: EmployeeDetail) {
   setGradeIndex(d.skill_grade);
   setRateIndex(d.rate_level);
   if (d.pay_mode) form.value.pay_mode = d.pay_mode === "monthly" ? "monthly" : "piecework";
-  detectLocked(d as Record<string, unknown>);
+  detectLocked(d as unknown as Record<string, unknown>);
   void loadFormLines(form.value.workshop);
 }
 

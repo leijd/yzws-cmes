@@ -157,7 +157,7 @@ func listPayrollWide(api *httpapi.API, w http.ResponseWriter, r *http.Request, p
 	columns := []string{"s.id", "e.employee_no", "e.name", "COALESCE(e.position,'')", "COALESCE(e.workshop,'')", "COALESCE(e.production_line,'')", "s.attendance_days::text",
 		pieceQty, pieceAmount, sumOf("base_salary"), sumOf("position_allowance"), sumOf("attendance_bonus"), sumOf("meal_allowance"), sumOf("defect_deduction"), sumOf("late_deduction"), sumOf("advance_deduction"),
 		"s.gross_amount::text", sumOf("social_insurance"), sumOf("tax"), "s.net_amount::text", "s.paid_amount::text", "s.outstanding_amount::text", "e.bank_card", "s.status"}
-	rows, err := api.DB.Query(r.Context(), fmt.Sprintf(`SELECT %s FROM payroll_sheet s JOIN employee e ON e.tenant_id=s.tenant_id AND e.id=s.employee_id WHERE %s ORDER BY s.payroll_period DESC,e.employee_no,s.id LIMIT 500`, strings.Join(columns, ","), where), args...)
+	rows, err := api.DBW.Query(r.Context(), fmt.Sprintf(`SELECT %s FROM payroll_sheet s JOIN employee e ON e.tenant_id=s.tenant_id AND e.id=s.employee_id WHERE %s ORDER BY s.payroll_period DESC,e.employee_no,s.id LIMIT 500`, strings.Join(columns, ","), where), args...)
 	if err != nil {
 		return err
 	}
@@ -216,7 +216,7 @@ func registerPayrollWide(api *httpapi.API) {
 		if spec.deduction {
 			amount = amount.Abs().Neg()
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -277,7 +277,7 @@ func registerPayrollWide(api *httpapi.API) {
 		if in.Reason == "" {
 			return httpapi.Error(400, "REASON_REQUIRED", "工资调整必须填写原因")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}

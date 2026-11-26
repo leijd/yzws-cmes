@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"clothp/internal/auth"
+	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
 	"clothp/internal/platform"
 	"github.com/jackc/pgx/v5"
@@ -14,7 +15,7 @@ import (
 
 func registerRoleTemplates(api *httpapi.API) {
 	api.PlatformHandle("GET /api/v1/platform/permissions", func(w http.ResponseWriter, r *http.Request, p auth.PlatformPrincipal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT code,module,name,kind,COALESCE(description,''),sort_no FROM platform_permission WHERE admin_only=FALSE ORDER BY sort_no,code`)
+		rows, err := api.DBW.Query(r.Context(), `SELECT code,module,name,kind,COALESCE(description,''),sort_no FROM platform_permission WHERE admin_only=FALSE ORDER BY sort_no,code`)
 		if err != nil {
 			return err
 		}
@@ -31,7 +32,7 @@ func registerRoleTemplates(api *httpapi.API) {
 		return httpapi.JSON(w, 200, map[string]any{"items": items})
 	})
 	api.PlatformHandle("GET /api/v1/platform/role-templates", func(w http.ResponseWriter, r *http.Request, p auth.PlatformPrincipal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT t.id,t.code,t.name,COALESCE(t.description,''),t.sort_no,t.status,COALESCE(json_agg(p.permission_code) FILTER(WHERE p.permission_code IS NOT NULL),'[]'),(SELECT COUNT(*) FROM role r WHERE r.platform_template_id=t.id) FROM platform_role_template t LEFT JOIN platform_role_template_permission p ON p.template_id=t.id GROUP BY t.id ORDER BY t.sort_no,t.code`)
+		rows, err := api.DBW.Query(r.Context(), `SELECT t.id,t.code,t.name,COALESCE(t.description,''),t.sort_no,t.status,COALESCE(json_agg(p.permission_code) FILTER(WHERE p.permission_code IS NOT NULL),'[]'),(SELECT COUNT(*) FROM role r WHERE r.platform_template_id=t.id) FROM platform_role_template t LEFT JOIN platform_role_template_permission p ON p.template_id=t.id GROUP BY t.id ORDER BY t.sort_no,t.code`)
 		if err != nil {
 			return err
 		}
@@ -62,7 +63,7 @@ func registerRoleTemplates(api *httpapi.API) {
 			in.Status = "active"
 		}
 		id := platform.ID()
-		_, err := api.DB.Exec(r.Context(), `INSERT INTO platform_role_template(id,code,name,description,sort_no,status,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`, id, in.Code, in.Name, in.Description, in.SortNo, in.Status, platform.Now())
+		_, err := api.DBW.Exec(r.Context(), `INSERT INTO platform_role_template(id,code,name,description,sort_no,status,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`, id, in.Code, in.Name, in.Description, in.SortNo, in.Status, platform.Now())
 		if err != nil {
 			return httpapi.Error(409, "DUPLICATE_TEMPLATE", "角色模板编码已存在")
 		}
@@ -79,7 +80,7 @@ func registerRoleTemplates(api *httpapi.API) {
 		if in.Status == "" {
 			in.Status = "active"
 		}
-		result, err := api.DB.Exec(r.Context(), `UPDATE platform_role_template SET name=$1,description=$2,sort_no=$3,status=$4 WHERE id=$5`, in.Name, in.Description, in.SortNo, in.Status, r.PathValue("id"))
+		result, err := api.DBW.Exec(r.Context(), `UPDATE platform_role_template SET name=$1,description=$2,sort_no=$3,status=$4 WHERE id=$5`, in.Name, in.Description, in.SortNo, in.Status, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
@@ -89,7 +90,7 @@ func registerRoleTemplates(api *httpapi.API) {
 		return httpapi.JSON(w, 200, map[string]any{"id": r.PathValue("id"), "status": in.Status})
 	})
 	api.PlatformHandle("DELETE /api/v1/platform/role-templates/{id}", func(w http.ResponseWriter, r *http.Request, p auth.PlatformPrincipal) error {
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -126,7 +127,7 @@ func registerRoleTemplates(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -168,20 +169,11 @@ func registerRoleTemplates(api *httpapi.API) {
 		}
 		tx.MarkAggregate("tenant", tenantID)
 		if err := func() error {
-			if tx.Plain() != nil {
-				if err := plan.apply(ctx, tx.Plain()); err != nil {
-					return err
-				}
+			q := dualwrite.NewPgxTx(tx)
+			if err := plan.apply(ctx, q); err != nil {
+				return err
 			}
-			if tx.Secure() != nil {
-				if err := plan.apply(ctx, tx.Secure()); err != nil {
-					return err
-				}
-			}
-			if tx.Plain() != nil {
-				return platformAudit(ctx, tx.Plain(), p.AdminID, "tenant_role_template_apply", "tenant", tenantID, nil, plan.Summary(), "")
-			}
-			return nil
+			return platformAudit(ctx, q, p.AdminID, "tenant_role_template_apply", "tenant", tenantID, nil, plan.Summary(), "")
 		}(); err != nil {
 			_ = tx.Rollback(ctx)
 			return err
@@ -223,8 +215,8 @@ type plannedPermission struct {
 
 type plannedRole struct {
 	RoleID, Code, Name, Description, TemplateID string
-	IsNew                                      bool
-	Permissions                                []plannedPermission
+	IsNew                                       bool
+	Permissions                                 []plannedPermission
 }
 
 type roleApplyPlan struct {

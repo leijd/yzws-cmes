@@ -37,6 +37,7 @@ func main() {
 	configPath := flag.String("config", "", "指定配置文件路径（该文件中的配置优先于环境变量；也可用 CLOTHP_CONFIG 环境变量指定）")
 	datatoolCmd := flag.String("datatool", "", "运维工具：convert=全量互转；repair-phone-hash=修复手机号盲索引；repair-permission-divergence=修复两库权限点/授权主键分叉；align-subscription-keys=对齐订阅表业务键分叉；rewrap-local-master=用新口令重包租户密钥（读 CLOTHP_NEW_JWT_SECRET）；verify-backup=校验明文备份包；restore-plain=导入明文备份包；执行后退出")
 	datatoolDirection := flag.String("direction", "plain2secure", "convert 方向：plain2secure（明文→密文）| secure2plain（密文→明文）")
+	datatoolTables := flag.String("tables", "", "convert 仅处理指定表，逗号分隔；留空处理全部表")
 	datatoolDryRun := flag.Bool("dry-run", true, "convert/repair-phone-hash/restore-plain 仅预检不落库；确认行数后用 -dry-run=false 执行")
 	datatoolBackupDir := flag.String("backup-dir", "", "verify-backup/restore-plain 使用的明文备份包目录（含 manifest.json）")
 	datatoolBackupTenant := flag.String("backup-tenant", "", "restore-plain 导入的租户 ID；留空则用备份包记录的租户")
@@ -103,7 +104,7 @@ func main() {
 
 	/* 数据互转工具（设计 3.8）：历史数据回补/反向迁移；执行后退出，不启动 HTTP 服务 */
 	if *datatoolCmd == "convert" {
-		result, err := datatool.Convert(ctx, store, cryptoSvc, *datatoolDirection, *datatoolDryRun, "cli:"+cfg.NodeID, "datatool convert")
+		result, err := datatool.Convert(ctx, store, cryptoSvc, *datatoolDirection, *datatoolDryRun, *datatoolTables, "cli:"+cfg.NodeID, "datatool convert")
 		datatool.LogResult(result)
 		if err != nil {
 			log.Fatal(err)
@@ -186,6 +187,7 @@ func main() {
 	_ = cryptoSvc
 
 	authService := auth.NewService(db, cfg.JWTSecret, cfg.NodeID, cfg.AccessTokenTTL, cfg.OfflineSessionTTL)
+	authService.SetDualWrite(writer)
 	if err := authService.Bootstrap(ctx, cfg.BootstrapAdminPassword); err != nil {
 		log.Fatal(err)
 	}
@@ -194,6 +196,7 @@ func main() {
 	}
 	api := httpapi.New(db, authService, cfg)
 	api.Store, api.Writer, api.Crypto = store, writer, cryptoSvc
+	api.DBW.SetWriter(writer)
 	api.RegisterDataStoreRoutes(store)
 	api.RegisterAccountLoginRoutes()
 	api.RegisterPlainBackupRoutes()

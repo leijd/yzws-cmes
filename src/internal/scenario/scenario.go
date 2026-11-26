@@ -43,12 +43,23 @@ func requireAll(p auth.Principal, codes ...string) error {
 /* auditWrite：无事务的轻量写（自动保存草稿、打印任务等）同样落审计（设计 5.1）。
  * 与事务内写共用同一 audit_log 结构，after 只记聚合标识与计数，不记业务明文。 */
 func auditWrite(ctx context.Context, api *httpapi.API, p auth.Principal, action, ownerType, ownerID string, after any) error {
-	tx, err := api.DB.Begin(ctx)
+	if api.Writer != nil && api.Store != nil && api.Store.Plain != nil && api.Store.Secure != nil {
+		tx, err := beginTx(ctx, api, p.TenantID)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, action, ownerType, ownerID, nil, after, ""); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	tx, err := beginTx(ctx, api, p.TenantID)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, action, ownerType, ownerID, nil, after, ""); err != nil {
+	if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, action, ownerType, ownerID, nil, after, ""); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

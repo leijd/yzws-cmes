@@ -46,7 +46,7 @@ export const nav: NavItem[] = [
   { path: '/materials/master', label: '仓库信息', icon: '▦', group: '基本资料', permission: 'warehouse:read' },
   { path: '/process-standards', label: '标准工序', icon: '☷', group: '基本资料', permission: 'process:read' },
   { path: '/settings/dictionaries', label: '数据字典', icon: '☰', group: '基本资料', permission: 'masterdata:read' },
-  { path: '/settings/workflow-badges', label: '流程待办配置', icon: '↝', group: '系统管理', permission: 'settings:read' },
+  { path: '/settings/workflow-badges', label: '生产管理待办配置', icon: '↝', group: '系统管理', permission: 'settings:read' },
 
   /* 分析中心 */
   { path: '/progress/F01', label: '进度与统计', icon: '◫', group: '分析中心', permission: 'progress:read' },

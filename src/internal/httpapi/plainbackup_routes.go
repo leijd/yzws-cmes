@@ -33,7 +33,7 @@ func (a *API) RegisterPlainBackupRoutes() {
 
 	/* 本厂导出任务列表（不含敏感内容） */
 	a.Handle("GET /api/v1/tenant/plain-backups", "backup:export", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := a.DB.Query(r.Context(), `SELECT id,status,manifest_sha256,total_rows,table_count,snapshot_at,started_at,finished_at,error,
+		rows, err := a.DBW.Query(r.Context(), `SELECT id,status,manifest_sha256,total_rows,table_count,snapshot_at,started_at,finished_at,error,
 			(downloaded_at IS NOT NULL) AS downloaded
 			FROM backup_job WHERE tenant_id=$1 AND backup_type='plaintext_export' ORDER BY started_at DESC LIMIT 50`, p.TenantID)
 		if err != nil {

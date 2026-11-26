@@ -33,7 +33,7 @@ func Register(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "POINT_REQUIRED", "考勤点不能为空")
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}
@@ -65,7 +65,7 @@ func Register(api *httpapi.API) {
 	api.Handle("GET /api/v1/attendance/qr/current", "attendance:screen", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		point := r.URL.Query().Get("point")
 		var expiresAt int64
-		err := api.DB.QueryRow(r.Context(), `SELECT expires_at FROM attendance_qr_ticket
+		err := api.DBW.QueryRow(r.Context(), `SELECT expires_at FROM attendance_qr_ticket
 			WHERE tenant_id=$1 AND att_point=$2 AND status='active' AND expires_at>$3 ORDER BY created_at DESC LIMIT 1`,
 			p.TenantID, point, platform.Now()).Scan(&expiresAt)
 		if err == pgx.ErrNoRows {
@@ -95,7 +95,7 @@ func Register(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "ATTENDANCE_NO_EMPLOYEE", "当前账号未关联员工档案，不能考勤")
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}
@@ -154,7 +154,7 @@ func Register(api *httpapi.API) {
 	})
 
 	api.Handle("GET /api/v1/attendance/my", "attendance:record", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,att_type,att_at,att_point,status FROM attendance_record
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,att_type,att_at,att_point,status FROM attendance_record
 			WHERE tenant_id=$1 AND employee_id=$2 ORDER BY att_at DESC LIMIT 100`, p.TenantID, p.EmployeeID)
 		if err != nil {
 			return err
@@ -195,7 +195,7 @@ func Register(api *httpapi.API) {
 				where += " AND a.att_at>=$" + intStr(len(args)-1) + " AND a.att_at<$" + intStr(len(args))
 			}
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT a.id,COALESCE(e.employee_no,''),COALESCE(e.name,''),a.att_type,a.att_at,a.att_point,a.status
+		rows, err := api.DBW.Query(r.Context(), `SELECT a.id,COALESCE(e.employee_no,''),COALESCE(e.name,''),a.att_type,a.att_at,a.att_point,a.status
 			FROM attendance_record a LEFT JOIN employee e ON e.tenant_id=a.tenant_id AND e.id=a.employee_id
 			WHERE `+where+` ORDER BY a.att_at DESC LIMIT 500`, args...)
 		if err != nil {
@@ -228,7 +228,7 @@ func Register(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "REASON_REQUIRED", "作废必须填写原因")
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := api.DBW.Begin(ctx)
 		if err != nil {
 			return err
 		}

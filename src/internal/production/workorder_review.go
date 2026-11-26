@@ -29,7 +29,7 @@ func registerWorkOrderReview(api *httpapi.API) {
 		if in.Decision == "reject" && in.Reason == "" {
 			return httpapi.Error(400, "VALIDATION_ERROR", "驳回必须填写原因")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -86,7 +86,7 @@ func registerWorkOrderReview(api *httpapi.API) {
 		if in.ReportMode != "A" && in.ReportMode != "B" {
 			return httpapi.Error(400, "VALIDATION_ERROR", "报工模式只能是 A（派工受控）或 B（自主选工序）")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}

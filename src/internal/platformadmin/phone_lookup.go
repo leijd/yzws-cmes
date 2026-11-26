@@ -15,9 +15,9 @@ import (
 
 /* phoneLookupLimiter 按平台账号限流：60 秒窗口最多 10 次查询（设计 5.6.3 限流要求）。 */
 type phoneLookupLimiter struct {
-	mu       sync.Mutex
-	window   map[string][]time.Time
-	max      int
+	mu        sync.Mutex
+	window    map[string][]time.Time
+	max       int
 	windowDur time.Duration
 }
 
@@ -120,7 +120,7 @@ func registerPhoneLookup(api *httpapi.API) {
 			"phone_masked": maskPhoneLookup(phone), "hits": len(matches),
 			"result": map[bool]string{true: "found", false: "not_found"}[len(matches) > 0],
 		})
-		_, _ = db.Exec(r.Context(), `INSERT INTO platform_audit_log(id,request_id,actor_id,action,owner_type,owner_id,after_values,reason,created_at)
+		_, _ = api.DBW.Exec(r.Context(), `INSERT INTO platform_audit_log(id,request_id,actor_id,action,owner_type,owner_id,after_values,reason,created_at)
 			VALUES($1,$2,$3,'phone_lookup','phone',$4,$5,'平台手机号归属核实',$6)`,
 			"paudit-"+platform.ID(), httpapi.RequestID(r.Context()), p.AdminID, maskPhoneLookup(phone), auditBody, platform.Now())
 		return httpapi.JSON(w, http.StatusOK, map[string]any{

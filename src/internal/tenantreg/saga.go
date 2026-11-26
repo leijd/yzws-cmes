@@ -55,17 +55,7 @@ func existingSubscriptionID(ctx context.Context, tx *dualwrite.Tx, tenantID stri
 }
 
 func execBothTx(ctx context.Context, tx *dualwrite.Tx, sql string, args ...any) error {
-	if tx.Plain() != nil {
-		if _, err := tx.Plain().Exec(ctx, sql, args...); err != nil {
-			return err
-		}
-	}
-	if tx.Secure() != nil {
-		if _, err := tx.Secure().Exec(ctx, sql, args...); err != nil {
-			return err
-		}
-	}
-	return nil
+	return dualwrite.ExecBoth(ctx, tx, sql, args...)
 }
 
 /* tenantApproveSteps 审批步骤与补偿；do 传 nil（崩溃恢复）时只保留补偿闭包。 */

@@ -108,6 +108,14 @@ func Reconcile(ctx context.Context, db *pgxpool.Pool) error {
 	return nil
 }
 
+/* droppedConstraints 记录已被后续迁移显式删除的历史约束：reconcile 按迁移文件重建"应有结构"时
+ * 不得再把这些约束补回去（否则 101 删除的组织全厂编码唯一约束会在每次启动时被 001 重建）。
+ * key=表名，value=normalizeConstraint 之后的约束定义（设计 4.2 组织编码分类型唯一）。 */
+var droppedConstraints = map[string]map[string]bool{
+	"org_unit":                    {"uniquetenant_id,code": true},
+	"work_order_process_snapshot": {"uniquetenant_id,work_order_id,product_process_id": true},
+}
+
 func reconcileTable(ctx context.Context, tx pgx.Tx, statement string) error {
 	matches := createTablePattern.FindStringSubmatch(statement)
 	table, body := matches[1], matches[2]
@@ -134,6 +142,9 @@ func reconcileTable(ctx context.Context, tx pgx.Tx, statement string) error {
 			continue
 		}
 		if isTableConstraint(definition) {
+			if droppedConstraints[table][normalizeConstraint(definition)] {
+				continue
+			}
 			if !constraints[normalizeConstraint(definition)] {
 				log.Printf("schema repair: add constraint to %s", table)
 				if _, err := tx.Exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD %s", table, definition)); err != nil {

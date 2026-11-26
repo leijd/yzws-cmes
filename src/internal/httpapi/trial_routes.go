@@ -94,7 +94,7 @@ type trialTenantHit struct {
  * 供 /auth/trial/verify 登录选厂与 /auth/my-factories 切换厂列表共用。 */
 func matchTrialTenants(ctx context.Context, a *API, phone string) ([]trialTenantHit, error) {
 	var hits []trialTenantHit
-	candRows, err := a.DB.Query(ctx, `SELECT t.id,t.code,t.name,COALESCE(t.short_code,''),COALESCE(t.admin_login_name,''),COALESCE(s.trial_ends_at,0),t.registration_status
+	candRows, err := a.DBW.Query(ctx, `SELECT t.id,t.code,t.name,COALESCE(t.short_code,''),COALESCE(t.admin_login_name,''),COALESCE(s.trial_ends_at,0),t.registration_status
 		FROM tenant t LEFT JOIN tenant_subscription s ON s.tenant_id=t.id
 		WHERE t.customer_type='trial' AND t.status='active' AND t.registration_status='approved'
 		ORDER BY t.registered_at DESC`)
@@ -127,11 +127,11 @@ func matchTrialTenants(ctx context.Context, a *API, phone string) ([]trialTenant
 				return nil, errH2
 			}
 			var hit bool
-			_ = a.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenant WHERE id=$1 AND (contact_phone_hash=$2 OR contact_phone=$3))`, c.id, contactHash, phone).Scan(&hit)
+			_ = a.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenant WHERE id=$1 AND (contact_phone_hash=$2 OR contact_phone=$3))`, c.id, contactHash, phone).Scan(&hit)
 			if !hit {
 				/* phone_hash 优先；明文兜底兼容历史明文行（早期写入路径未加密/未建盲索引），
 				 * 密文行等值比较自然不中，不会绕过盲索引。 */
-				_ = a.DB.QueryRow(ctx, `SELECT EXISTS(
+				_ = a.DBW.QueryRow(ctx, `SELECT EXISTS(
 						SELECT 1 FROM user_account u
 						LEFT JOIN employee e ON e.tenant_id=u.tenant_id AND e.id=u.employee_id
 						WHERE u.tenant_id=$1 AND u.status='active' AND (e.phone_hash=$3 OR e.phone=$4 OR u.login_name=$2))`, c.id, phone, empHash, phone).Scan(&hit)
@@ -145,7 +145,7 @@ func matchTrialTenants(ctx context.Context, a *API, phone string) ([]trialTenant
 	/* 明文库模式：明文等值比较 */
 	for _, c := range cands {
 		var hit bool
-		_ = a.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenant WHERE id=$1 AND (contact_phone=$2 OR EXISTS(
+		_ = a.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenant WHERE id=$1 AND (contact_phone=$2 OR EXISTS(
 				SELECT 1 FROM user_account u
 				LEFT JOIN employee e ON e.tenant_id=u.tenant_id AND e.id=u.employee_id
 				WHERE u.tenant_id=$1 AND u.status='active' AND (e.phone=$2 OR u.login_name=$2))))`, c.id, phone).Scan(&hit)
@@ -372,7 +372,7 @@ func (a *API) RegisterTrialRoutes() {
 			return err
 		}
 		var tenantName string
-		_ = a.DB.QueryRow(r.Context(), `SELECT name FROM tenant WHERE code=$1`, tenantCode).Scan(&tenantName)
+		_ = a.DBW.QueryRow(r.Context(), `SELECT name FROM tenant WHERE code=$1`, tenantCode).Scan(&tenantName)
 		result["tenant"] = map[string]any{"code": tenantCode, "name": tenantName}
 		return JSON(w, http.StatusOK, result)
 	})
@@ -442,7 +442,7 @@ func (a *API) RegisterTrialRoutes() {
 			return err
 		}
 		var tenantName string
-		_ = a.DB.QueryRow(r.Context(), `SELECT name FROM tenant WHERE code=$1`, tenantCode).Scan(&tenantName)
+		_ = a.DBW.QueryRow(r.Context(), `SELECT name FROM tenant WHERE code=$1`, tenantCode).Scan(&tenantName)
 		result["tenant"] = map[string]any{"code": tenantCode, "name": tenantName, "customer_type": "trial"}
 		result["password_change_required"] = false
 		if entryToken, tokenErr := a.Auth.IssueTrialEntryToken(phone, tenantCode); tokenErr == nil {

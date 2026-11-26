@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"clothp/internal/auth"
+	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
 	"clothp/internal/platform"
 )
@@ -54,14 +55,14 @@ func registerPartners(api *httpapi.API) {
 
 	api.Handle("POST /api/v1/outsource/partners", "outsource:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var in struct {
-			Code              string  `json:"code"`
-			Name             string  `json:"name"`
+			Code              string `json:"code"`
+			Name              string `json:"name"`
 			PartnerTenantCode string `json:"partner_tenant_code"`
-			ContactName      string  `json:"contact_name"`
-			ContactPhone     string  `json:"contact_phone"`
-			Address          string  `json:"address"`
-			Qualification    string  `json:"qualification_note"`
-			Remark           string  `json:"remark"`
+			ContactName       string `json:"contact_name"`
+			ContactPhone      string `json:"contact_phone"`
+			Address           string `json:"address"`
+			Qualification     string `json:"qualification_note"`
+			Remark            string `json:"remark"`
 		}
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
@@ -71,7 +72,7 @@ func registerPartners(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "NAME_REQUIRED", "外协厂商名称不能为空")
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -80,7 +81,7 @@ func registerPartners(api *httpapi.API) {
 		var partnerTenantID *string
 		if code := strings.TrimSpace(in.PartnerTenantCode); code != "" {
 			var tid, tstatus string
-			err := tx.QueryRow(ctx, `SELECT id,status FROM tenant WHERE code=$1 OR short_code=$1`, code).Scan(&tid, &tstatus)
+			err := qtx(tx).QueryRow(ctx, `SELECT id,status FROM tenant WHERE code=$1 OR short_code=$1`, code).Scan(&tid, &tstatus)
 			if err != nil {
 				return httpapi.Error(http.StatusBadRequest, "TENANT_NOT_FOUND", "未找到该系统租户，请核对租户编码")
 			}
@@ -95,14 +96,14 @@ func registerPartners(api *httpapi.API) {
 		code := strings.TrimSpace(in.Code)
 		if code == "" {
 			var n int
-			if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM outsourcing_partner WHERE tenant_id=$1`, p.TenantID).Scan(&n); err != nil {
+			if err := qtx(tx).QueryRow(ctx, `SELECT COUNT(*) FROM outsourcing_partner WHERE tenant_id=$1`, p.TenantID).Scan(&n); err != nil {
 				return err
 			}
 			code = fmt.Sprintf("WF-%05d", n+1)
 		}
 		id := platform.ID()
 		now := platform.Now()
-		_, err = tx.Exec(ctx, `INSERT INTO outsourcing_partner(tenant_id,id,code,name,partner_tenant_id,contact_name,contact_phone,address,
+		_, err = dualwrite.ExecBothResult(ctx, tx, `INSERT INTO outsourcing_partner(tenant_id,id,code,name,partner_tenant_id,contact_name,contact_phone,address,
 			qualification_note,status,remark,created_at,created_by,created_node,updated_at,updated_by,updated_node,version)
 			VALUES($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),NULLIF($8,''),NULLIF($9,''),'active',NULLIF($10,''),$11,$12,$13,$11,$12,$13,1)`,
 			p.TenantID, id, code, in.Name, partnerTenantID, in.ContactName, in.ContactPhone, in.Address, in.Qualification, in.Remark,
@@ -113,7 +114,7 @@ func registerPartners(api *httpapi.API) {
 			}
 			return err
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "create_outsource_partner", "outsourcing_partner", id, nil,
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "create_outsource_partner", "outsourcing_partner", id, nil,
 			map[string]any{"code": code, "name": in.Name}, ""); err != nil {
 			return err
 		}
@@ -125,13 +126,13 @@ func registerPartners(api *httpapi.API) {
 
 	api.Handle("PATCH /api/v1/outsource/partners/{id}", "outsource:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var in struct {
-			Name           string  `json:"name"`
-			ContactName    string  `json:"contact_name"`
-			ContactPhone   string  `json:"contact_phone"`
-			Address        string  `json:"address"`
-			Qualification  string  `json:"qualification_note"`
-			Remark         string  `json:"remark"`
-			Version        int64   `json:"version"`
+			Name          string `json:"name"`
+			ContactName   string `json:"contact_name"`
+			ContactPhone  string `json:"contact_phone"`
+			Address       string `json:"address"`
+			Qualification string `json:"qualification_note"`
+			Remark        string `json:"remark"`
+			Version       int64  `json:"version"`
 		}
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
@@ -140,13 +141,13 @@ func registerPartners(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "VERSION_REQUIRED", "缺少版本号")
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
 		now := platform.Now()
-		result, err := tx.Exec(ctx, `UPDATE outsourcing_partner SET name=COALESCE(NULLIF($3,''),name), contact_name=NULLIF($4,''),
+		result, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE outsourcing_partner SET name=COALESCE(NULLIF($3,''),name), contact_name=NULLIF($4,''),
 			contact_phone=NULLIF($5,''), address=NULLIF($6,''), qualification_note=NULLIF($7,''),
 			remark=NULLIF($8,''), version=version+1, updated_at=$9, updated_by=$10, updated_node=$11
 			WHERE tenant_id=$1 AND id=$2 AND version=$12`,
@@ -155,10 +156,10 @@ func registerPartners(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		if result.RowsAffected() == 0 {
+		if result == 0 {
 			return httpapi.Error(http.StatusConflict, "VERSION_CONFLICT", "记录不存在或已变更，请刷新后重试")
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "update_outsource_partner", "outsourcing_partner", r.PathValue("id"), nil,
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "update_outsource_partner", "outsourcing_partner", r.PathValue("id"), nil,
 			map[string]any{"name": in.Name}, ""); err != nil {
 			return err
 		}
@@ -170,13 +171,13 @@ func registerPartners(api *httpapi.API) {
 
 	api.Handle("POST /api/v1/outsource/partners/{id}/disable", "outsource:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
 		var activeOrders int
-		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM outsourcing_order WHERE tenant_id=$1 AND partner_id=$2
+		if err := qtx(tx).QueryRow(ctx, `SELECT COUNT(*) FROM outsourcing_order WHERE tenant_id=$1 AND partner_id=$2
 			AND status NOT IN ('cancelled','settled','completed')`, p.TenantID, r.PathValue("id")).Scan(&activeOrders); err != nil {
 			return err
 		}
@@ -184,15 +185,15 @@ func registerPartners(api *httpapi.API) {
 			return httpapi.Error(http.StatusConflict, "PARTNER_HAS_ACTIVE_ORDERS", "该厂商存在进行中的委外单，不能停用")
 		}
 		now := platform.Now()
-		result, err := tx.Exec(ctx, `UPDATE outsourcing_partner SET status='disabled', version=version+1, updated_at=$3, updated_by=$4, updated_node=$5
+		result, err := dualwrite.ExecBothResult(ctx, tx, `UPDATE outsourcing_partner SET status='disabled', version=version+1, updated_at=$3, updated_by=$4, updated_node=$5
 			WHERE tenant_id=$1 AND id=$2 AND status='active'`, p.TenantID, r.PathValue("id"), now, p.UserID, api.Config.NodeID)
 		if err != nil {
 			return err
 		}
-		if result.RowsAffected() == 0 {
+		if result == 0 {
 			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "记录不存在或已停用")
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "disable_outsource_partner", "outsourcing_partner", r.PathValue("id"), nil, nil, ""); err != nil {
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "disable_outsource_partner", "outsourcing_partner", r.PathValue("id"), nil, nil, ""); err != nil {
 			return err
 		}
 		if err := tx.Commit(ctx); err != nil {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
+import { sha256Hex } from '../utils/crypto'
 import { usePermissions } from '../permissions'
 import { todayISO } from '../date'
 import ModalDialog from '../components/ModalDialog.vue'
@@ -109,8 +110,7 @@ async function uploadDrawing(event: Event) {
   uploading.value = true; error.value = ''
   try {
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const digest = await crypto.subtle.digest('SHA-256', bytes)
-    const sha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+    const sha256 = await sha256Hex(bytes)
     const init = await api<{ attachment_id: string; chunk_size: number }>('/attachments/init', { method: 'POST', body: JSON.stringify({ sha256, size_bytes: file.size, mime_type: file.type || 'application/pdf', owner_type: 'marker' }) })
     const chunkSize = init.chunk_size || 4 * 1024 * 1024
     let index = 0
@@ -131,7 +131,7 @@ onMounted(load)
   <div class="page-header"><div><h1>唛架管理</h1><p>唛架排料、配比、审核与裁床引用</p></div><div class="header-actions"><FilterSelect v-model="filterOrder" :options="[{value:'',label:'全部工单'}].concat(orderOptions)" @change="load"/><button v-if="canWrite" class="button" @click="openCreate">+ 唛架</button></div></div>
   <div v-if="error" class="notice error">{{ error }}</div><div v-if="notice" class="notice success">{{ notice }}</div>
   <section class="panel"><PageState :loading="loading"/>
-    <div v-if="!loading && markers.length" class="table-wrap"><table><thead><tr><th>唛架号</th><th>工单</th><th>产品/颜色</th><th>面料</th><th>件/唛</th><th>裁片数</th><th>用布(m)</th><th>审核</th><th>版本</th><th>操作</th></tr></thead><tbody><tr v-for="item in markers" :key="item.id"><td><strong>{{ item.marker_no }}</strong><small class="text-muted" style="display:block">{{ item.marker_date }}</small></td><td class="text-muted">{{ item.work_order_id }}</td><td>{{ item.product_code }} · {{ item.color }}</td><td>{{ item.material_code }}</td><td>{{ item.pieces_per_marker }}</td><td>{{ item.cut_qty }}</td><td>{{ item.estimated_fabric_m }}</td><td><span class="status" :class="item.review_status">{{ reviewText[item.review_status] || item.review_status }}</span></td><td>v{{ item.version }}</td><td><button class="button link" @click="openEdit(item)">查看/编辑</button><button v-if="canWrite && item.review_status === 'draft'" class="button link" @click="submitReview(item)">提交审核</button><button v-if="canReview && item.review_status === 'pending'" class="button link" @click="review(item, 'approve')">通过</button><button v-if="canReview && item.review_status === 'pending'" class="button link text-danger" @click="review(item, 'reject')">驳回</button><button class="button link" @click="showReferences(item)">引用</button><button v-if="canWrite && item.review_status === 'draft'" class="button link text-danger" @click="remove(item)">删除</button></td></tr></tbody></table></div>
+    <div v-if="!loading && markers.length" class="table-wrap"><table><thead><tr><th>唛架号</th><th>工单</th><th>款号/颜色</th><th>面料</th><th>件/唛</th><th>裁片数</th><th>用布(m)</th><th>审核</th><th>版本</th><th>操作</th></tr></thead><tbody><tr v-for="item in markers" :key="item.id"><td><strong>{{ item.marker_no }}</strong><small class="text-muted" style="display:block">{{ item.marker_date }}</small></td><td class="text-muted">{{ item.work_order_id }}</td><td>{{ item.style_no || '—' }} · {{ item.color }}</td><td>{{ item.material_code }}</td><td>{{ item.pieces_per_marker }}</td><td>{{ item.cut_qty }}</td><td>{{ item.estimated_fabric_m }}</td><td><span class="status" :class="item.review_status">{{ reviewText[item.review_status] || item.review_status }}</span></td><td>v{{ item.version }}</td><td><button class="button link" @click="openEdit(item)">查看/编辑</button><button v-if="canWrite && item.review_status === 'draft'" class="button link" @click="submitReview(item)">提交审核</button><button v-if="canReview && item.review_status === 'pending'" class="button link" @click="review(item, 'approve')">通过</button><button v-if="canReview && item.review_status === 'pending'" class="button link text-danger" @click="review(item, 'reject')">驳回</button><button class="button link" @click="showReferences(item)">引用</button><button v-if="canWrite && item.review_status === 'draft'" class="button link text-danger" @click="remove(item)">删除</button></td></tr></tbody></table></div>
     <PageState v-if="!loading" :empty="!markers.length"/>
   </section>
 

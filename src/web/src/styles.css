@@ -32,4 +32,12 @@
 /* 入库明细列：列宽与固定列由 MaterialReceiptsPage 内联 style 动态控制 */
 .receipt-lines td > input.cell-input{width:100%;min-width:0;box-sizing:border-box}
 .receipt-lines td > input.cell-input.half{width:calc(50% - 3px);margin-right:6px}
-html,body,#app{font-size:12px}
+/* 网页端最小字号 12pt = 16px */
+html,body,#app{font-size:16px}
+*,*::before,*::after{font-size:16px !important}
+h1,.page-header h1{font-size:24px !important}
+h2,.panel-header h2,.modal-header h2{font-size:18px !important}
+.metric-value{font-size:28px !important}
+.brand,.login-logo{font-size:20px !important}
+.login-hero h1{font-size:40px !important}
+@media(max-width:760px){.page-header h1{font-size:21px !important}.metric-value{font-size:24px !important}.login-hero h1{font-size:25px !important}}

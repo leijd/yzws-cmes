@@ -44,6 +44,7 @@
 import { ref, computed } from "vue";
 import { onLoad } from "@dcloudio/uni-app";
 import { request } from "../../utils/request";
+import { buildQueryString } from "../../utils/list";
 import { auth } from "../../store/auth";
 import CuttingSheetForm from "../../components/CuttingSheetForm/CuttingSheetForm.vue";
 
@@ -88,10 +89,8 @@ function switchStatus(value: string) {
 async function load() {
   loading.value = true;
   try {
-    const query = new URLSearchParams();
-    if (keyword.value) query.set("keyword", keyword.value);
-    if (status.value) query.set("status", status.value);
-    const res = await request<{ items: CuttingSheet[] }>(`/cutting-sheets?${query.toString()}`, { silent: true });
+    const query = buildQueryString({ keyword: keyword.value, status: status.value });
+    const res = await request<{ items: CuttingSheet[] }>(`/cutting-sheets${query ? `?${query}` : ""}`, { silent: true });
     items.value = res.items || [];
   } catch (e) {
     uni.showToast({ title: (e as Error).message || "加载失败", icon: "none" });

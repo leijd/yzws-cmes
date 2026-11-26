@@ -173,7 +173,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 	// 物料入库明细列设置：按人员持久化（顺序、显示、固定列）。
 	api.Handle("GET /api/v1/material-receipts/column-prefs", "inventory:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var raw []byte
-		err := api.DB.QueryRow(r.Context(), "SELECT pref_value::text FROM user_ui_preference WHERE tenant_id=$1 AND user_id=$2 AND pref_key='material_receipt_columns'", p.TenantID, p.UserID).Scan(&raw)
+		err := api.DBW.QueryRow(r.Context(), "SELECT pref_value::text FROM user_ui_preference WHERE tenant_id=$1 AND user_id=$2 AND pref_key='material_receipt_columns'", p.TenantID, p.UserID).Scan(&raw)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return httpapi.JSON(w, 200, map[string]any{"columns": nil, "fixed_count": 0})
@@ -201,7 +201,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		_, err = api.DB.Exec(r.Context(), `INSERT INTO user_ui_preference(tenant_id,user_id,pref_key,pref_value,updated_at) VALUES($1,$2,'material_receipt_columns',$3::jsonb,$4)
+		_, err = api.DBW.Exec(r.Context(), `INSERT INTO user_ui_preference(tenant_id,user_id,pref_key,pref_value,updated_at) VALUES($1,$2,'material_receipt_columns',$3::jsonb,$4)
 			ON CONFLICT (tenant_id,user_id,pref_key) DO UPDATE SET pref_value=EXCLUDED.pref_value,updated_at=EXCLUDED.updated_at`, p.TenantID, p.UserID, string(value), platform.Now())
 		if err != nil {
 			return err
@@ -255,12 +255,12 @@ func registerMaterialReceipts(api *httpapi.API) {
 			where += fmt.Sprintf(" AND (name ILIKE $%d OR code ILIKE $%d OR COALESCE(specification,'') ILIKE $%d)", len(args), len(args), len(args))
 		}
 		var total int64
-		if err := api.DB.QueryRow(r.Context(), "SELECT count(*) FROM material WHERE "+where, args...).Scan(&total); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT count(*) FROM material WHERE "+where, args...).Scan(&total); err != nil {
 			return err
 		}
 		limitArg, offsetArg := len(args)+1, len(args)+2
 		queryArgs := append(append([]any{}, args...), pageSize, (page-1)*pageSize)
-		rows, err := api.DB.Query(r.Context(), fmt.Sprintf(`SELECT id,code,name,COALESCE(category,''),COALESCE(material_type,''),COALESCE(specification,''),unit,status,version FROM material WHERE %s ORDER BY %s LIMIT $%d OFFSET $%d`, where, orderClause, limitArg, offsetArg), queryArgs...)
+		rows, err := api.DBW.Query(r.Context(), fmt.Sprintf(`SELECT id,code,name,COALESCE(category,''),COALESCE(material_type,''),COALESCE(specification,''),unit,status,version FROM material WHERE %s ORDER BY %s LIMIT $%d OFFSET $%d`, where, orderClause, limitArg, offsetArg), queryArgs...)
 		if err != nil {
 			return err
 		}
@@ -295,7 +295,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 		spec := strings.TrimSpace(stringValue(in["specification"]))
 		cat := strings.TrimSpace(stringValue(in["category"]))
 		matType := strings.TrimSpace(stringValue(in["material_type"]))
-		tag, err := api.DB.Exec(r.Context(), `UPDATE material SET name=$1,specification=$2,unit=$3,category=$4,material_type=$5,version=version+1,updated_at=$6,updated_by=$7,updated_node=$8 WHERE tenant_id=$9 AND id=$10 AND version=$11`,
+		tag, err := api.DBW.Exec(r.Context(), `UPDATE material SET name=$1,specification=$2,unit=$3,category=$4,material_type=$5,version=version+1,updated_at=$6,updated_by=$7,updated_node=$8 WHERE tenant_id=$9 AND id=$10 AND version=$11`,
 			name, spec, unit, cat, matType, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id"), int64(version))
 		if err != nil {
 			return err
@@ -310,14 +310,14 @@ func registerMaterialReceipts(api *httpapi.API) {
 	api.Handle("DELETE /api/v1/material-receipts/materials/{id}", "inventory:receipt", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		tenantID, id := p.TenantID, r.PathValue("id")
 		var code, name string
-		if err := api.DB.QueryRow(r.Context(), "SELECT code,name FROM material WHERE tenant_id=$1 AND id=$2", tenantID, id).Scan(&code, &name); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), "SELECT code,name FROM material WHERE tenant_id=$1 AND id=$2", tenantID, id).Scan(&code, &name); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return httpapi.Error(404, "NOT_FOUND", "物料不存在")
 			}
 			return err
 		}
 		var used int64
-		if err := api.DB.QueryRow(r.Context(), `SELECT
+		if err := api.DBW.QueryRow(r.Context(), `SELECT
 			(SELECT count(*) FROM material_receipt_line WHERE tenant_id=$1 AND material_id IN ($2,$3,$4)) +
 			(SELECT count(*) FROM inventory_ledger WHERE tenant_id=$1 AND material_id IN ($2,$3,$4)) +
 			(SELECT count(*) FROM material_issue WHERE tenant_id=$1 AND material_id IN ($2,$3,$4)) +
@@ -328,7 +328,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 		if used > 0 {
 			return httpapi.Error(409, "MATERIAL_IN_USE", "该物料已被业务单据使用，不允许删除")
 		}
-		if _, err := api.DB.Exec(r.Context(), "DELETE FROM material WHERE tenant_id=$1 AND id=$2", tenantID, id); err != nil {
+		if _, err := api.DBW.Exec(r.Context(), "DELETE FROM material WHERE tenant_id=$1 AND id=$2", tenantID, id); err != nil {
 			return err
 		}
 		return httpapi.JSON(w, 200, map[string]any{"id": id})
@@ -349,7 +349,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 		if pageSize < 1 || pageSize > 100 {
 			pageSize = 20
 		}
-		rows, err := api.DB.Query(r.Context(), `WITH supplied AS (
+		rows, err := api.DBW.Query(r.Context(), `WITH supplied AS (
 				SELECT l.material_id, MAX(r.receipt_date) AS supplied_at
 				FROM material_receipt r JOIN material_receipt_line l ON l.tenant_id=r.tenant_id AND l.receipt_id=r.id
 				WHERE r.tenant_id=$1 AND r.supplier_id=$2 GROUP BY l.material_id
@@ -387,9 +387,8 @@ func registerMaterialReceipts(api *httpapi.API) {
 		return httpapi.JSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": pageSize})
 	})
 
-
 	api.Handle("GET /api/v1/material-receipts", "inventory:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT r.id,r.receipt_no,r.receipt_date,r.status,r.version,
+		rows, err := api.DBW.Query(r.Context(), `SELECT r.id,r.receipt_no,r.receipt_date,r.status,r.version,
 			COALESCE(pj.project_code,''),COALESCE(pj.id,''),COALESCE(pr.product_code,''),COALESCE(NULLIF(COALESCE(r.product_name,''),''),pr.name,''),
 			COALESCE(c.name,''),COALESCE(r.style_no,''),COALESCE(r.style_name,''),
 			COALESCE(s.name,''),COALESCE(w.name,''),COALESCE(e.name,''),
@@ -447,7 +446,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 		if in.ReceiptDate == 0 {
 			in.ReceiptDate = platform.Now()
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -474,7 +473,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 
 	api.Handle("GET /api/v1/material-receipts/{id}", "inventory:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var header map[string]any
-		if err := api.DB.QueryRow(r.Context(), `SELECT row_to_json(t) FROM (SELECT r.id,r.receipt_no,r.receipt_date,r.project_id,COALESCE(pj.project_code,'') AS project_code,
+		if err := api.DBW.QueryRow(r.Context(), `SELECT row_to_json(t) FROM (SELECT r.id,r.receipt_no,r.receipt_date,r.project_id,COALESCE(pj.project_code,'') AS project_code,
 			COALESCE(pr.product_code,'') AS product_code,COALESCE(NULLIF(COALESCE(r.product_name,''),''),pr.name,'') AS product_name,
 			r.customer_id,COALESCE(c.name,'') AS customer_name,COALESCE(r.style_no,'') AS style_no,COALESCE(r.style_name,'') AS style_name,
 			r.warehouse_id,w.name AS warehouse_name,r.supplier_id,COALESCE(s.name,'') AS supplier_name,r.receiver_employee_id,
@@ -490,7 +489,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 			}
 			return err
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT DISTINCT ON (l.id) l.id,l.material_id,COALESCE(NULLIF(m.code,''),l.material_id),COALESCE(m.name,l.material_id),COALESCE(m.category,''),COALESCE(m.material_type,''),COALESCE(m.specification,''),COALESCE(m.unit,''),COALESCE(l.bed_no,''),COALESCE(l.color_no,''),COALESCE(l.batch_no,''),
+		rows, err := api.DBW.Query(r.Context(), `SELECT DISTINCT ON (l.id) l.id,l.material_id,COALESCE(NULLIF(m.code,''),l.material_id),COALESCE(m.name,l.material_id),COALESCE(m.category,''),COALESCE(m.material_type,''),COALESCE(m.specification,''),COALESCE(m.unit,''),COALESCE(l.bed_no,''),COALESCE(l.color_no,''),COALESCE(l.batch_no,''),
 			l.received_qty::text,l.pass_qty::text,l.reject_qty::text,l.concession_qty::text,l.pending_qty::text,l.accepted_qty::text,l.unit_price::text,l.amount::text,COALESCE(l.remark,''),
 			COALESCE((SELECT i.result FROM iqc_result i WHERE i.tenant_id=l.tenant_id AND i.receipt_line_id=l.id ORDER BY i.inspected_at DESC LIMIT 1),''),
 			COALESCE((SELECT e2.name FROM iqc_result i JOIN employee e2 ON e2.tenant_id=i.tenant_id AND e2.id=i.inspector_employee_id WHERE i.tenant_id=l.tenant_id AND i.receipt_line_id=l.id ORDER BY i.inspected_at DESC LIMIT 1),'')
@@ -526,7 +525,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -567,7 +566,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 	})
 
 	api.Handle("DELETE /api/v1/material-receipts/{id}", "inventory:receipt", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -601,7 +600,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -662,7 +661,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 		if strings.TrimSpace(in.Reason) == "" {
 			return httpapi.Error(400, "REASON_REQUIRED", "冲销必须填写原因")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -732,7 +731,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 		}
 		body, _ := json.Marshal(attachments)
 		id := platform.ID()
-		if _, err := api.DB.Exec(r.Context(), `INSERT INTO iqc_result(tenant_id,id,receipt_line_id,result,inspector_employee_id,inspected_at,defect_description,attachment_ids,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$6)`, p.TenantID, id, r.PathValue("id"), in.Result, in.InspectorEmployeeID, platform.Now(), optionalText(in.DefectDescription), string(body)); err != nil {
+		if _, err := api.DBW.Exec(r.Context(), `INSERT INTO iqc_result(tenant_id,id,receipt_line_id,result,inspector_employee_id,inspected_at,defect_description,attachment_ids,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$6)`, p.TenantID, id, r.PathValue("id"), in.Result, in.InspectorEmployeeID, platform.Now(), optionalText(in.DefectDescription), string(body)); err != nil {
 			return err
 		}
 		return httpapi.JSON(w, 201, map[string]any{"id": id, "result": in.Result})

@@ -27,7 +27,7 @@ const filteredProducts = computed(() => {
   const kw = productFilter.value.trim().toLowerCase()
   if (!kw) return products.value
   return products.value.filter((p: any) =>
-    [p.product_code, p.name, p.spec, p.configurer_name]
+    [p.product_code, p.name, p.spec, p.style_no, p.configurer_name]
       .some(v => String(v || '').toLowerCase().includes(kw)))
 })
 const productPage = ref(1)
@@ -43,10 +43,8 @@ const projects = ref<any[]>([])
 const loading = ref(false)
 const error = ref('')
 const notice = ref('')
-const showProduct = ref(false)
 const showRoute = ref(false)
 const saving = ref(false)
-const productForm = reactive({ product_code: '', name: '', spec: '', unit: '件', sale_price: '0' })
 const processForm = reactive({ process_code: '', name: '', default_unit_price: '0.00', default_report_ratio: '1', standard_work_seconds: 0 })
 const current = ref<any>(null)
 const editingProcessRow = ref<string | null>(null)
@@ -113,10 +111,6 @@ async function load() {
 }
 function changeProductPage(delta: number) { productPage.value = Math.min(productPageCount.value, Math.max(1, productPage.value + delta)) }
 function onProductPageSizeChange() { productPage.value = 1 }
-async function createProduct() {
-  saving.value = true; error.value = ''
-  try { await api('/products', { method: 'POST', body: JSON.stringify({ ...productForm, spec: productForm.spec || null, sale_price: productForm.sale_price || '0' }) }); showProduct.value = false; notice.value = '产品已保存为草稿，请继续配置工序。'; await load() } catch (e) { error.value = (e as Error).message } finally { saving.value = false }
-}
 function fmtPrice(v: any) { const n = Number(v); return Number.isFinite(n) ? n.toFixed(2) : '0.00' }
 function fmtRatio(v: any) { const n = Number(v); return Number.isFinite(n) ? String(Math.round(n)) : '0' }
 function resetProcessForm() {
@@ -480,12 +474,12 @@ onUnmounted(() => {
 })
 </script>
 <template>
-  <div class="page-header"><div><h1>产品与工序</h1><p>按产品订单添加工序，以图形配置串行 / 并行 / 汇合拓扑</p></div><div class="header-actions"><button v-if="canProcessWrite" class="button secondary" @click="startCreateProcess">+ 新建工序</button><button v-if="canProductWrite" class="button" @click="showProduct = true">+ 新建产品</button></div></div>
+  <div class="page-header"><div><h1>产品与工序</h1><p>按产品订单添加工序，以图形配置串行 / 并行 / 汇合拓扑</p></div><div class="header-actions"><button v-if="canProcessWrite && tab === 'processes'" class="button secondary" @click="startCreateProcess">+ 新建工序</button></div></div>
   <div v-if="error" class="notice error">{{ error }}</div><div v-if="notice" class="notice success">{{ notice }}</div>
 
-  <section class="panel"><div class="tabs"><button :class="{ active: tab === 'products' }" @click="tab = 'products'">产品资料</button><button :class="{ active: tab === 'processes' }" @click="tab = 'processes'">工序库</button></div><div class="toolbar"><input v-model="productKeyword" class="search-input" placeholder="搜索产品编号或名称" @keyup.enter="applyProductSearch"><button class="button secondary" @click="applyProductSearch">检索</button><span class="spacer"></span><button class="button secondary" @click="load">刷新</button></div><PageState :loading="loading" />
+  <section class="panel"><div class="tabs"><button :class="{ active: tab === 'products' }" @click="tab = 'products'">产品资料</button><button :class="{ active: tab === 'processes' }" @click="tab = 'processes'">工序库</button></div><div class="toolbar"><input v-model="productKeyword" class="search-input" placeholder="搜索款号或产品名称" @keyup.enter="applyProductSearch"><button class="button secondary" @click="applyProductSearch">检索</button><span class="spacer"></span><button class="button secondary" @click="load">刷新</button></div><PageState :loading="loading" />
     <div v-if="!loading && tab === 'products'">
-      <div class="table-wrap"><table><thead><tr><th>图片</th><th>产品编号</th><th>名称/规格</th><th>工序数</th><th>理论工价</th><th>版本</th><th>状态</th><th>配置人</th><th>操作</th></tr></thead><tbody><tr v-for="product in pagedProducts" :key="product.id"><td><ImageHoverPreview :attachment-id="product.image_attachment_id"><ProductImage :attachment-id="product.image_attachment_id" :width="52" :height="52" /></ImageHoverPreview></td><td><strong>{{ product.product_code }}</strong></td><td>{{ product.name }}<small class="text-muted" style="display:block">{{ product.spec || '—' }}</small></td><td>{{ product.process_count }}</td><td class="money">¥ {{ fmtPrice(product.theoretical_price) }}</td><td>v{{ product.version }}</td><td><span class="status" :class="product.status">{{ statusText[product.status] }}</span></td><td :title="product.configured_at ? new Date(product.configured_at/1000).toLocaleString('zh-CN') : ''">{{ product.configurer_name || '—' }}</td><td><RouterLink class="button link" :to="`/products/${product.id}`">资料/图片</RouterLink><button v-if="canProductWrite" class="button link" @click="editRoutes(product)">配置工序</button></td></tr></tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>图片</th><th>产品名称/款号</th><th>工序数</th><th>理论工价</th><th>版本</th><th>状态</th><th>配置人</th><th>操作</th></tr></thead><tbody><tr v-for="product in pagedProducts" :key="product.id"><td><ImageHoverPreview :attachment-id="product.image_attachment_id"><ProductImage :attachment-id="product.image_attachment_id" :width="52" :height="52" /></ImageHoverPreview></td><td><strong>{{ product.name }}</strong><small class="text-muted" style="display:block">{{ product.style_no || '—' }}</small></td><td>{{ product.process_count }}</td><td class="money">¥ {{ fmtPrice(product.theoretical_price) }}</td><td>v{{ product.version }}</td><td><span class="status" :class="product.status">{{ statusText[product.status] }}</span></td><td :title="product.configured_at ? new Date(product.configured_at/1000).toLocaleString('zh-CN') : ''">{{ product.configurer_name || '—' }}</td><td><RouterLink class="button link" :to="`/products/${product.id}`">资料/图片</RouterLink><button v-if="canProductWrite" class="button link" @click="editRoutes(product)">配置工序</button></td></tr></tbody></table></div>
       <PageState :empty="!filteredProducts.length" />
       <div v-if="filteredProducts.length" class="table-pager">
         <span class="pager-info">共 {{ filteredProducts.length }} 条 · 第 {{ productPage }} / {{ productPageCount }} 页</span>
@@ -521,8 +515,6 @@ onUnmounted(() => {
       </tr>
     </tbody></table><PageState :empty="!processes.length && editingProcessRow !== '__new__'" /></div>
   </section>
-
-  <ModalDialog v-if="showProduct" title="新建产品" @close="showProduct = false"><div class="form-grid"><div class="field"><label>产品编号</label><input v-model.trim="productForm.product_code" placeholder="留空自动生成（如 CP-00001）"></div><div class="field"><label class="required">产品名称</label><input v-model.trim="productForm.name"></div><div class="field"><label>规格</label><input v-model.trim="productForm.spec"></div><div class="field"><label class="required">单位</label><input v-model.trim="productForm.unit"></div><div class="field"><label>售价</label><input v-model="productForm.sale_price" inputmode="decimal"></div></div><template #footer><button class="button secondary" @click="showProduct = false">取消</button><button class="button" :disabled="saving" @click="createProduct">保存草稿</button></template></ModalDialog>
 
   <ModalDialog v-if="processPickerOpen" wide title="选择工序" @close="processPickerOpen = false">
     <div class="process-picker-toolbar"><input v-model.trim="processPickerKeyword" class="search-input" placeholder="检索工序编号或名称"><span class="text-muted">可多选，已添加到绘图区的工序不再显示</span></div>
@@ -581,7 +573,7 @@ onUnmounted(() => {
           <rect class="node-box" :width="NODE_W" :height="NODE_H" rx="8" />
           <text class="node-code" x="10" y="18">{{ n.code || '工序' }}</text>
           <text class="node-name" x="10" y="40">{{ n.name }}</text>
-          <text class="node-meta" x="10" y="60">件数比 {{ n.report_ratio }} · ¥{{ n.unit_price }}</text>
+          <text class="node-meta" x="10" y="60">¥{{ n.unit_price }}</text>
           <circle v-if="isParallel(n)" class="node-flag" :cx="NODE_W-12" cy="12" r="5" />
           <text v-if="n.is_critical" class="node-star" :x="NODE_W-26" y="17">★</text>
         </g>

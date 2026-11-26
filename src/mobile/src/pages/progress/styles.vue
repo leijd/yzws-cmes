@@ -26,7 +26,7 @@
         </text>
       </view>
       <view class="row">
-        <text class="pname">{{ item.product_name }}（{{ item.product_code }}）</text>
+        <text class="pname">{{ item.style_no || item.product_name }}</text>
       </view>
       <view class="row meta">
         <text>{{ item.customer_name || "—" }}</text>
@@ -57,7 +57,7 @@ import { request } from "../../utils/request";
 interface StyleProgress {
   project_id: string;
   project_code: string;
-  product_code: string;
+  style_no: string;
   product_name: string;
   customer_name: string;
   order_qty: number;

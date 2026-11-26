@@ -3,7 +3,7 @@
  * 流程待办配置：以拓扑图方式配置流程。环节 = 生产管理菜单项，节点之间的连线表达串行/并行；
  * 同一节点多条出边即并行分支，多条入边即汇合。数据落到 workflow_badge_flow/step/edge 三表。
  */
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { usePermissions } from '../permissions'
 import { productionMenuItems, type NavItem } from '../nav'
@@ -29,12 +29,22 @@ const steps = ref<Step[]>([])
 const edges = ref<Edge[]>([])
 const currentFlowID = ref('')
 
+/* 计数规则展示：默认按流程拓扑推导（上游提交且本环节未处理的记录数）；
+ * 仅旧配置显式设置了计数来源时才显示来源名称。 */
 const countKinds = [
-  ['none', '不计数（仅作为流程起点）'],
+  ['none', ''],
   ['material_issue_pending_confirm', '待确认领料（material_issue）'],
   ['project_confirmed_pending_receipt', '已确认订单待入库（project）'],
+  ['project_confirmed_pending_cutting', '已确认订单待裁床（cutting_sheet）'],
+  ['project_confirmed_pending_process', '已确认订单待配置工序（product_process）'],
   ['material_receipt_draft', '待提交入库单（material_receipt）'],
+  ['report_pending_review', '待审核报工（work_report）'],
 ]
+const countRuleDefault = '自动：上游环节提交且本环节未处理的记录数'
+function countRuleText(n: TopoNode): string {
+  if (!n.step.count_kind || n.step.count_kind === 'none') return countRuleDefault
+  return countKinds.find(k => k[0] === n.step.count_kind)?.[1] || n.step.count_kind
+}
 
 /* ---- 拓扑状态 ---- */
 type TopoNode = { key: string; step: Step }
@@ -111,30 +121,7 @@ function selectFlow(id: string) {
   currentFlowID.value = id
   syncTopo(); history.reset()
 }
-function setFlowName(value: string) { if (currentFlow.value) currentFlow.value.name = value }
-function setFlowStatus(value: string) { if (currentFlow.value) currentFlow.value.status = value }
-function addFlow() {
-  if (!canWrite.value) return
-  mutate(() => {
-    const f: Flow = { id: '', code: `flow_${flows.value.length + 1}`, name: `新流程 ${flows.value.length + 1}`, status: 'active', sort_no: flows.value.length + 1 }
-    flows.value.push(f)
-    currentFlowID.value = '' // 保存后由后端分配 id
-    clearSelection()
-    nodes.value = []; topoEdges.value = []
-  })
-}
-function removeFlow() {
-  if (!canWrite.value || !currentFlow.value) return
-  if (!window.confirm(`确定删除流程「${currentFlow.value.name}」及其所有环节与连线？`)) return
-  mutate(() => {
-    const id = currentFlowID.value
-    flows.value = flows.value.filter(f => f.id !== id)
-    steps.value = steps.value.filter(s => s.flow_id !== id)
-    edges.value = edges.value.filter(e => e.flow_id !== id)
-    currentFlowID.value = flows.value[0]?.id || ''
-    syncTopo()
-  })
-}
+/* 流程为固定的生产管理待办流：不允许新建/复制/删除，基本信息（编码/名称/状态）只读 */
 
 function nodeByStep(id: string) { return nodes.value.find(n => n.step.id === id) }
 function menuByPath(path: string): NavItem | undefined { return menuOptions.value.find(m => m.path === path) }
@@ -423,7 +410,7 @@ onUnmounted(() => {
 
 <template>
   <div class="page-header">
-    <div><h1>流程待办配置</h1><p>拓扑方式配置流程：环节为生产管理菜单项；左键选中环节，右键环节打开属性面板；Ctrl/Cmd 点击起点后可连续点击多个目标建立并行连线，也可在属性面板勾选多个后续环节。多线汇入即汇合，允许形成回路（如返工），保存与后端均不再做无环限制。上一步完成后相关角色在对应菜单看到待办气泡（超过 99 显示两个点）。</p></div>
+    <div><h1>生产管理待办配置</h1><p>拓扑方式配置流程：环节为生产管理菜单项；左键选中环节，右键环节打开属性面板；Ctrl/Cmd 点击起点后可连续点击多个目标建立并行连线，也可在属性面板勾选多个后续环节。多线汇入即汇合，允许形成回路（如返工），保存与后端均不再做无环限制。上一步完成后相关角色在对应菜单看到待办气泡（超过 99 显示两个点）。</p></div>
     <div class="header-actions">
       <button class="button secondary" @click="load">刷新</button>
       <button class="button" :disabled="saving || !canWrite" @click="save">{{ saving ? '保存中…' : '保存配置' }}</button>
@@ -436,10 +423,9 @@ onUnmounted(() => {
   <template v-if="!loading">
     <div class="panel flow-bar">
       <label>流程 <select v-model="currentFlowID" @change="selectFlow(currentFlowID)"><option v-for="f in flows" :key="f.id" :value="f.id">{{ f.name }}</option></select></label>
-      <label>名称 <input :value="currentFlow?.name || ''" :disabled="!canWrite || !currentFlow" placeholder="流程名称" style="width:180px" @input="setFlowName(($event.target as HTMLInputElement).value)"></label>
-      <label>状态 <select :value="currentFlow?.status || 'active'" :disabled="!canWrite || !currentFlow" @change="setFlowStatus(($event.target as HTMLSelectElement).value)"><option value="active">启用</option><option value="disabled">停用</option></select></label>
-      <button class="button secondary" :disabled="!canWrite" @click="addFlow">+ 新建流程</button>
-      <button class="button secondary" :disabled="!canWrite || !currentFlow" @click="removeFlow">删除流程</button>
+      <label>编码 <input :value="currentFlow?.code || ''" disabled style="width:120px"></label>
+      <label>名称 <input :value="currentFlow?.name || ''" disabled style="width:180px"></label>
+      <label>状态 <select :value="currentFlow?.status || 'active'" disabled><option value="active">启用</option><option value="disabled">停用</option></select></label>
     </div>
 
     <div class="panel topo-panel">
@@ -473,11 +459,11 @@ onUnmounted(() => {
             <rect class="node-box" :width="NODE_W" :height="NODE_H" rx="8" />
             <text class="node-code" x="10" y="18">{{ n.step.menu_path || '未关联菜单' }}</text>
             <text class="node-name" x="10" y="40">{{ nodeLabel(n) }}</text>
-            <text class="node-meta" x="10" y="60">{{ n.step.permission_code || '—' }} · {{ countKinds.find(k => k[0] === n.step.count_kind)?.[1] || '不计数' }}</text>
+            <text class="node-meta" x="10" y="60">{{ n.step.permission_code || '—' }} · {{ countRuleText(n) === countRuleDefault ? '自动计数' : countRuleText(n) }}</text>
             <circle v-if="isParallel(n)" class="node-flag" :cx="NODE_W-12" cy="12" r="5" />
           </g>
         </svg>
-        <div v-if="!nodes.length" class="topo-empty">暂无环节。先新建流程并保存，再点击「+ 添加环节」从生产管理菜单中选择；右键环节可打开属性并配置多个后续环节。</div>
+        <div v-if="!nodes.length" class="topo-empty">暂无环节。点击「+ 添加环节」从生产管理菜单中选择；右键环节可打开属性并配置多个后续环节。</div>
       </div>
       <div class="topo-footer"><span class="text-muted">共 {{ nodes.length }} 个环节 · {{ topoEdges.length }} 条连线</span></div>
     </div>
@@ -492,7 +478,7 @@ onUnmounted(() => {
           <label>名称<input :value="nodeLabel(n)" disabled></label>
           <label>菜单路径<input v-model.trim="n.step.menu_path" disabled></label>
           <label>权限码<input v-model.trim="n.step.permission_code" :disabled="!canWrite" placeholder="inventory:receipt"></label>
-          <label>计数来源<select v-model="n.step.count_kind" :disabled="!canWrite"><option v-for="k in countKinds" :key="k[0]" :value="k[0]">{{ k[1] }}</option></select></label>
+          <label>计数规则<input :value="countRuleText(n)" disabled></label>
           <label>相关角色编码<input :value="rolesText(n)" :disabled="!canWrite" placeholder="warehouse,group_leader" @input="setRoles(n, ($event.target as HTMLInputElement).value)"></label>
           <label>触发事件<input v-model.trim="n.step.trigger_event" :disabled="!canWrite" placeholder="project.confirmed"></label>
           <label class="chk"><input v-model="n.step.enabled" type="checkbox" :disabled="!canWrite"> 启用</label>

@@ -125,9 +125,9 @@ func registerProfileTemplate(api *httpapi.API) {
 		}
 		now := platform.Now()
 		existingID := ""
-		_ = api.DB.QueryRow(ctx, `SELECT id FROM user_profile_template WHERE tenant_id=$1 AND template_type=$2`, p.TenantID, templateType).Scan(&existingID)
+		_ = api.DBW.QueryRow(ctx, `SELECT id FROM user_profile_template WHERE tenant_id=$1 AND template_type=$2`, p.TenantID, templateType).Scan(&existingID)
 		if existingID == "" {
-			_, err := api.DB.Exec(ctx, `INSERT INTO user_profile_template(tenant_id,id,template_type,name,fields,is_active,applied_count,remark,
+			_, err := api.DBW.Exec(ctx, `INSERT INTO user_profile_template(tenant_id,id,template_type,name,fields,is_active,applied_count,remark,
 				created_at,created_by,created_node,updated_at,updated_by,updated_node,version)
 				VALUES($1,$2,$3,$4,$5,TRUE,0,$6,$7,$8,$9,$7,$8,$9,1)`,
 				p.TenantID, platform.ID(), templateType, name, fieldsJSON, in.Remark, now, p.UserID, api.Config.NodeID)
@@ -135,7 +135,7 @@ func registerProfileTemplate(api *httpapi.API) {
 				return err
 			}
 		} else {
-			if _, err := api.DB.Exec(ctx, `UPDATE user_profile_template SET name=$3,fields=$4,remark=$5,version=version+1,
+			if _, err := api.DBW.Exec(ctx, `UPDATE user_profile_template SET name=$3,fields=$4,remark=$5,version=version+1,
 				updated_at=$6,updated_by=$7,updated_node=$8 WHERE tenant_id=$1 AND id=$2`,
 				p.TenantID, existingID, name, fieldsJSON, in.Remark, now, p.UserID, api.Config.NodeID); err != nil {
 				return err
@@ -147,14 +147,14 @@ func registerProfileTemplate(api *httpapi.API) {
 
 /* loadProfileTemplates 读取模板；标准板缺失时用内置字段兜底，applied_count 取当前在职人数。 */
 func loadProfileTemplates(ctx context.Context, api *httpapi.API, p auth.Principal) ([]map[string]any, error) {
-	rows, err := api.DB.Query(ctx, `SELECT id,template_type,name,fields,is_active,remark,version,updated_at
+	rows, err := api.DBW.Query(ctx, `SELECT id,template_type,name,fields,is_active,remark,version,updated_at
 		FROM user_profile_template WHERE tenant_id=$1 ORDER BY template_type`, p.TenantID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var applied int
-	if err := api.DB.QueryRow(ctx, `SELECT COUNT(*) FROM employee WHERE tenant_id=$1 AND status='active'`, p.TenantID).Scan(&applied); err != nil {
+	if err := api.DBW.QueryRow(ctx, `SELECT COUNT(*) FROM employee WHERE tenant_id=$1 AND status='active'`, p.TenantID).Scan(&applied); err != nil {
 		return nil, err
 	}
 	items := []map[string]any{}

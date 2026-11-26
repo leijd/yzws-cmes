@@ -20,7 +20,7 @@
             <text class="title" style="font-size: 28rpx">{{ p.name }}</text>
             <text class="tag" :class="p.status === 'active' ? 'tag-green' : 'tag-gray'">{{ p.status === "active" ? "上架" : "草稿/隐藏" }}</text>
           </view>
-          <text class="muted">{{ p.product_code }} · {{ p.spec || "无规格" }} · {{ p.unit }}</text>
+          <text class="muted">{{ p.style_no || "—" }} · {{ p.spec || "无规格" }} · {{ p.unit }}</text>
         </view>
         <text class="arrow">›</text>
       </view>
@@ -72,7 +72,7 @@ import { onLoad } from "@dcloudio/uni-app";
 import { request } from "../../utils/request";
 
 interface Product {
-  id: string; product_code: string; name: string; spec?: string; unit: string;
+  id: string; style_no?: string; name: string; spec?: string; unit: string;
   status: string; version: number; process_count: number; theoretical_price: string;
 }
 

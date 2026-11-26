@@ -57,21 +57,21 @@ func registerProgress(api *httpapi.API) {
 		scopeCond, scopeArgs := access.OrgColumnsScopeSQL("s.workshop_org_unit_id", "s.line_org_unit_id", len(args)+1)
 		args = append(args, scopeArgs...)
 		where += scopeCond
-		rows, err := api.DB.Query(r.Context(), fmt.Sprintf(`SELECT pj.id,pj.project_code,pr.product_code,pr.name,COALESCE(c.name,''),s.order_qty,s.cut_qty,s.wip_qty,s.received_qty,s.shipped_qty,s.progress_ratio::text,COALESCE(s.current_node_text,''),COALESCE(ws.name,''),COALESCE(ls.name,''),COALESCE(s.planned_delivery_date,''),s.remaining_days,s.avg_receipt_qty_4d::text,s.estimated_days::text,COALESCE(s.warning_level,''),COALESCE(s.business_status,''),s.data_version FROM style_progress_projection s JOIN project pj ON pj.tenant_id=s.tenant_id AND pj.id=s.project_id JOIN product pr ON pr.tenant_id=pj.tenant_id AND pr.id=pj.product_id LEFT JOIN customer c ON c.tenant_id=pj.tenant_id AND c.id=pj.customer_id LEFT JOIN org_unit ws ON ws.tenant_id=s.tenant_id AND ws.id=s.workshop_org_unit_id LEFT JOIN org_unit ls ON ls.tenant_id=s.tenant_id AND ls.id=s.line_org_unit_id WHERE %s ORDER BY pj.project_code`, where), args...)
+		rows, err := api.DBW.Query(r.Context(), fmt.Sprintf(`SELECT pj.id,pj.project_code,COALESCE(pj.style_no,''),pr.product_code,pr.name,COALESCE(c.name,''),s.order_qty,s.cut_qty,s.wip_qty,s.received_qty,s.shipped_qty,s.progress_ratio::text,COALESCE(s.current_node_text,''),COALESCE(ws.name,''),COALESCE(ls.name,''),COALESCE(s.planned_delivery_date,''),s.remaining_days,s.avg_receipt_qty_4d::text,s.estimated_days::text,COALESCE(s.warning_level,''),COALESCE(s.business_status,''),s.data_version FROM style_progress_projection s JOIN project pj ON pj.tenant_id=s.tenant_id AND pj.id=s.project_id JOIN product pr ON pr.tenant_id=pj.tenant_id AND pr.id=pj.product_id LEFT JOIN customer c ON c.tenant_id=pj.tenant_id AND c.id=pj.customer_id LEFT JOIN org_unit ws ON ws.tenant_id=s.tenant_id AND ws.id=s.workshop_org_unit_id LEFT JOIN org_unit ls ON ls.tenant_id=s.tenant_id AND ls.id=s.line_org_unit_id WHERE %s ORDER BY pj.project_code`, where), args...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		items := []map[string]any{}
 		for rows.Next() {
-			var id, projectCode, productCode, productName, customer, currentNode, workshop, line, delivery, warning, status string
+			var id, projectCode, styleNo, productCode, productName, customer, currentNode, workshop, line, delivery, warning, status string
 			var orderQty, cutQty, wip, received, shipped, dataVersion int64
 			var ratio, avg, estimated *string
 			var remaining *int64
-			if err := rows.Scan(&id, &projectCode, &productCode, &productName, &customer, &orderQty, &cutQty, &wip, &received, &shipped, &ratio, &currentNode, &workshop, &line, &delivery, &remaining, &avg, &estimated, &warning, &status, &dataVersion); err != nil {
+			if err := rows.Scan(&id, &projectCode, &styleNo, &productCode, &productName, &customer, &orderQty, &cutQty, &wip, &received, &shipped, &ratio, &currentNode, &workshop, &line, &delivery, &remaining, &avg, &estimated, &warning, &status, &dataVersion); err != nil {
 				return err
 			}
-			items = append(items, map[string]any{"project_id": id, "project_code": projectCode, "product_code": productCode, "product_name": productName, "customer_name": customer, "order_qty": orderQty, "cut_qty": cutQty, "wip_qty": wip, "received_qty": received, "shipped_qty": shipped, "progress_ratio": ratio, "current_node": currentNode, "workshop_name": workshop, "line_name": line, "planned_delivery_date": delivery, "remaining_days": remaining, "avg_receipt_qty_4d": avg, "estimated_days": estimated, "warning_level": warning, "business_status": status, "data_version": dataVersion})
+			items = append(items, map[string]any{"project_id": id, "project_code": projectCode, "style_no": styleNo, "product_code": productCode, "product_name": productName, "customer_name": customer, "order_qty": orderQty, "cut_qty": cutQty, "wip_qty": wip, "received_qty": received, "shipped_qty": shipped, "progress_ratio": ratio, "current_node": currentNode, "workshop_name": workshop, "line_name": line, "planned_delivery_date": delivery, "remaining_days": remaining, "avg_receipt_qty_4d": avg, "estimated_days": estimated, "warning_level": warning, "business_status": status, "data_version": dataVersion})
 		}
 		if err := rows.Err(); err != nil {
 			return err
@@ -84,14 +84,14 @@ func registerProgress(api *httpapi.API) {
 		var ratio, avg, estimated *string
 		var remaining *int64
 		var warning, status, currentNode, delivery string
-		err := api.DB.QueryRow(r.Context(), `SELECT s.order_qty,s.cut_qty,s.wip_qty,s.received_qty,s.shipped_qty,s.progress_ratio::text,COALESCE(s.current_node_text,''),COALESCE(s.planned_delivery_date,''),s.remaining_days,s.avg_receipt_qty_4d::text,s.estimated_days::text,COALESCE(s.warning_level,''),COALESCE(s.business_status,''),s.data_version FROM style_progress_projection s WHERE s.tenant_id=$1 AND s.project_id=$2`, p.TenantID, r.PathValue("projectId")).Scan(&orderQty, &cutQty, &wip, &received, &shipped, &ratio, &currentNode, &delivery, &remaining, &avg, &estimated, &warning, &status, &dataVersion)
+		err := api.DBW.QueryRow(r.Context(), `SELECT s.order_qty,s.cut_qty,s.wip_qty,s.received_qty,s.shipped_qty,s.progress_ratio::text,COALESCE(s.current_node_text,''),COALESCE(s.planned_delivery_date,''),s.remaining_days,s.avg_receipt_qty_4d::text,s.estimated_days::text,COALESCE(s.warning_level,''),COALESCE(s.business_status,''),s.data_version FROM style_progress_projection s WHERE s.tenant_id=$1 AND s.project_id=$2`, p.TenantID, r.PathValue("projectId")).Scan(&orderQty, &cutQty, &wip, &received, &shipped, &ratio, &currentNode, &delivery, &remaining, &avg, &estimated, &warning, &status, &dataVersion)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpapi.Error(404, "NOT_FOUND", "项目进度不存在，请先刷新进度投影")
 		}
 		if err != nil {
 			return err
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT w.id,w.work_order_code,w.status,w.planned_product_qty,w.review_status,
+		rows, err := api.DBW.Query(r.Context(), `SELECT w.id,w.work_order_code,w.status,w.planned_product_qty,w.review_status,
 		/* 工单进度与产品进度统一使用「已审核成品入库数」口径（与 style_progress_projection 一致）。
 		 * 旧实现按生产报工(production_task.approved_good_qty)统计，若工单未派工/报工但有成品入库，就会显示 0%。 */
 		COALESCE((SELECT SUM(rl.qty) FROM finished_receipt rc JOIN finished_receipt_line rl ON rl.tenant_id=rc.tenant_id AND rl.receipt_id=rc.id WHERE rc.tenant_id=w.tenant_id AND rc.work_order_id=w.id AND rc.status='approved'),0)
@@ -117,13 +117,13 @@ func registerProgress(api *httpapi.API) {
 			return err
 		}
 		/* 补充项目维度标识（产品号/产品名/客户名），供树形表格展开行与移动端详情展示 */
-		var productCode, productName, customerName string
-		_ = api.DB.QueryRow(r.Context(), `SELECT pr.product_code,pr.name,COALESCE(c.name,'') FROM project pj JOIN product pr ON pr.tenant_id=pj.tenant_id AND pr.id=pj.product_id LEFT JOIN customer c ON c.tenant_id=pj.tenant_id AND c.id=pj.customer_id WHERE pj.tenant_id=$1 AND pj.id=$2`, p.TenantID, r.PathValue("projectId")).Scan(&productCode, &productName, &customerName)
-		return httpapi.JSON(w, 200, map[string]any{"project_id": r.PathValue("projectId"), "product_code": productCode, "product_name": productName, "customer_name": customerName, "order_qty": orderQty, "cut_qty": cutQty, "wip_qty": wip, "received_qty": received, "shipped_qty": shipped, "progress_ratio": ratio, "current_node": currentNode, "planned_delivery_date": delivery, "remaining_days": remaining, "avg_receipt_qty_4d": avg, "estimated_days": estimated, "warning_level": warning, "business_status": status, "data_version": dataVersion, "work_orders": orders})
+		var styleNo, productCode, productName, customerName string
+		_ = api.DBW.QueryRow(r.Context(), `SELECT COALESCE(pj.style_no,''),pr.product_code,pr.name,COALESCE(c.name,'') FROM project pj JOIN product pr ON pr.tenant_id=pj.tenant_id AND pr.id=pj.product_id LEFT JOIN customer c ON c.tenant_id=pj.tenant_id AND c.id=pj.customer_id WHERE pj.tenant_id=$1 AND pj.id=$2`, p.TenantID, r.PathValue("projectId")).Scan(&styleNo, &productCode, &productName, &customerName)
+		return httpapi.JSON(w, 200, map[string]any{"project_id": r.PathValue("projectId"), "style_no": styleNo, "product_code": productCode, "product_name": productName, "customer_name": customerName, "order_qty": orderQty, "cut_qty": cutQty, "wip_qty": wip, "received_qty": received, "shipped_qty": shipped, "progress_ratio": ratio, "current_node": currentNode, "planned_delivery_date": delivery, "remaining_days": remaining, "avg_receipt_qty_4d": avg, "estimated_days": estimated, "warning_level": warning, "business_status": status, "data_version": dataVersion, "work_orders": orders})
 	})
 
 	api.Handle("GET /api/v1/progress/work-orders/{id}/processes", "progress:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT sequence_no,process_code,process_name,COALESCE(process_category,''),COALESCE(equipment_name,''),planned_qty,approved_good_qty,progress_ratio::text,in_progress_bundle_count,pending_bundle_count,current_employee_ids::text,business_status,over_qty_flag,previous_incomplete_flag,COALESCE(remark,''),data_version FROM process_progress_projection WHERE tenant_id=$1 AND work_order_id=$2 ORDER BY sequence_no`, p.TenantID, r.PathValue("id"))
+		rows, err := api.DBW.Query(r.Context(), `SELECT sequence_no,process_code,process_name,COALESCE(process_category,''),COALESCE(equipment_name,''),planned_qty,approved_good_qty,progress_ratio::text,in_progress_bundle_count,pending_bundle_count,current_employee_ids::text,business_status,over_qty_flag,previous_incomplete_flag,COALESCE(remark,''),data_version FROM process_progress_projection WHERE tenant_id=$1 AND work_order_id=$2 ORDER BY sequence_no`, p.TenantID, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
@@ -180,7 +180,7 @@ func registerProgress(api *httpapi.API) {
 			}
 		}
 		where, args = appendEmployeeScope(p, args, where, "rp.employee_id")
-		rows, err := api.DB.Query(r.Context(), fmt.Sprintf(`SELECT b.id,b.work_order_id,b.bundle_no,b.color,b.size,b.current_qty,s.sequence_no,s.process_code,s.process_name,COALESCE(rp.employee_id,''),COALESCE(e.employee_no,''),COALESCE(e.name,''),COALESCE(rp.good_qty,0),COALESCE(rp.defect_qty,0),COALESCE(rp.review_status,''),COALESCE(rp.occurred_at,0) FROM bundle b JOIN work_order_process_snapshot s ON s.tenant_id=b.tenant_id AND s.work_order_id=b.work_order_id LEFT JOIN LATERAL (SELECT wr.employee_id,wr.good_qty,wr.defect_qty,wr.review_status,wr.occurred_at FROM work_report wr WHERE wr.tenant_id=b.tenant_id AND wr.bundle_id=b.id AND wr.process_snapshot_id=s.id AND wr.report_kind<>'reversal' ORDER BY wr.occurred_at DESC LIMIT 1) rp ON TRUE LEFT JOIN employee e ON e.tenant_id=b.tenant_id AND e.id=rp.employee_id WHERE %s ORDER BY b.work_order_id,b.bundle_no::integer,s.sequence_no`, where), args...)
+		rows, err := api.DBW.Query(r.Context(), fmt.Sprintf(`SELECT b.id,b.work_order_id,b.bundle_no,b.color,b.size,b.current_qty,s.sequence_no,s.process_code,s.process_name,COALESCE(rp.employee_id,''),COALESCE(e.employee_no,''),COALESCE(e.name,''),COALESCE(rp.good_qty,0),COALESCE(rp.defect_qty,0),COALESCE(rp.review_status,''),COALESCE(rp.occurred_at,0) FROM bundle b JOIN work_order_process_snapshot s ON s.tenant_id=b.tenant_id AND s.work_order_id=b.work_order_id AND s.snapshot_version=COALESCE(b.process_snapshot_version,1) LEFT JOIN LATERAL (SELECT wr.employee_id,wr.good_qty,wr.defect_qty,wr.review_status,wr.occurred_at FROM work_report wr WHERE wr.tenant_id=b.tenant_id AND wr.bundle_id=b.id AND wr.process_snapshot_id=s.id AND wr.report_kind<>'reversal' ORDER BY wr.occurred_at DESC LIMIT 1) rp ON TRUE LEFT JOIN employee e ON e.tenant_id=b.tenant_id AND e.id=rp.employee_id WHERE %s ORDER BY b.work_order_id,b.bundle_no::integer,s.sequence_no`, where), args...)
 		if err != nil {
 			return err
 		}
@@ -214,7 +214,7 @@ func registerProgress(api *httpapi.API) {
 	})
 
 	api.Handle("POST /api/v1/progress/rebuild", "work_order:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}

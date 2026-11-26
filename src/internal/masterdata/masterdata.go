@@ -125,12 +125,12 @@ func registerEntity(api *httpapi.API, path string, definition entity) {
 		if err := httpapi.Decode(r, &input); err != nil {
 			return err
 		}
-		result, err := api.DB.Exec(r.Context(), `UPDATE `+definition.table+` SET status='disabled',version=version+1,updated_at=$1,updated_by=$2,updated_node=$3
+		n, err := execWrite(r, api, p, `UPDATE `+definition.table+` SET status='disabled',version=version+1,updated_at=$1,updated_by=$2,updated_node=$3
 			WHERE tenant_id=$4 AND id=$5 AND version=$6`, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id"), input.Version)
 		if err != nil {
 			return err
 		}
-		if result.RowsAffected() == 0 {
+		if n == 0 {
 			return httpapi.Error(http.StatusConflict, "VERSION_CONFLICT", "记录已变更，请刷新后重试")
 		}
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "status": "disabled", "version": input.Version + 1})
@@ -155,7 +155,7 @@ func list(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Princ
 	}
 	args = append(args, limit+1)
 	query := fmt.Sprintf(`SELECT row_to_json(t) FROM (SELECT * FROM %s WHERE %s ORDER BY id LIMIT $%d) t`, definition.table, where, len(args))
-	rows, err := api.DB.Query(r.Context(), query, args...)
+	rows, err := api.DBW.Query(r.Context(), query, args...)
 	if err != nil {
 		return err
 	}
@@ -217,7 +217,7 @@ func uniquePrefix(base string, used map[string]bool) string {
 // tenantPrefix 按租户创建顺序稳定地为每个租户分配唯一标识。
 func tenantPrefix(ctx context.Context, api *httpapi.API, tenantID string) (string, error) {
 	var shortCode string
-	if err := api.DB.QueryRow(ctx, `SELECT COALESCE(short_code,'') FROM tenant WHERE id=$1`, tenantID).Scan(&shortCode); err != nil {
+	if err := api.DBW.QueryRow(ctx, `SELECT COALESCE(short_code,'') FROM tenant WHERE id=$1`, tenantID).Scan(&shortCode); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", httpapi.Error(http.StatusNotFound, "TENANT_NOT_FOUND", "租户不存在")
 		}
@@ -231,7 +231,7 @@ func tenantPrefix(ctx context.Context, api *httpapi.API, tenantID string) (strin
 
 // derivedTenantPrefix 在租户标识缺失时按名称首字母/编码推导，作为兜底。
 func derivedTenantPrefix(ctx context.Context, api *httpapi.API, tenantID string) (string, error) {
-	rows, err := api.DB.Query(ctx, `SELECT id,code,COALESCE(name,'') FROM tenant ORDER BY created_at,id`)
+	rows, err := api.DBW.Query(ctx, `SELECT id,code,COALESCE(name,'') FROM tenant ORDER BY created_at,id`)
 	if err != nil {
 		return "", err
 	}
@@ -266,7 +266,7 @@ func NextEmployeeNo(ctx context.Context, api *httpapi.API, tenantID string) (str
 		return "", err
 	}
 	var seq int64
-	if err := api.DB.QueryRow(ctx, `SELECT COALESCE(MAX((regexp_match(employee_no, '-([0-9]{1,6})$'))[1]::bigint),0)+1 FROM employee WHERE upper(employee_no) LIKE $1 || '-%'`, prefix).Scan(&seq); err != nil {
+	if err := api.DBW.QueryRow(ctx, `SELECT COALESCE(MAX((regexp_match(employee_no, '-([0-9]{1,6})$'))[1]::bigint),0)+1 FROM employee WHERE upper(employee_no) LIKE $1 || '-%'`, prefix).Scan(&seq); err != nil {
 		return "", err
 	}
 	if seq > 99999 {
@@ -277,7 +277,7 @@ func NextEmployeeNo(ctx context.Context, api *httpapi.API, tenantID string) (str
 
 func employeeNoTaken(ctx context.Context, api *httpapi.API, employeeNo, exceptID string) (bool, error) {
 	var exists bool
-	err := api.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM employee WHERE upper(employee_no)=upper($1) AND ($2='' OR id<>$2))`, employeeNo, exceptID).Scan(&exists)
+	err := api.DBW.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM employee WHERE upper(employee_no)=upper($1) AND ($2='' OR id<>$2))`, employeeNo, exceptID).Scan(&exists)
 	return exists, err
 }
 
@@ -348,7 +348,7 @@ func createWithInput(api *httpapi.API, w http.ResponseWriter, r *http.Request, p
 	if definition.codeField != "" {
 		if owner := codeOwnerFor(definition, input); owner != "" {
 			if v, _ := input[definition.codeField].(string); strings.TrimSpace(v) == "" {
-				code, err := codegen.Generate(r.Context(), api.DB, api.Writer, definition.table, definition.fields[definition.codeField], p.TenantID, owner)
+				code, err := codegen.Generate(r.Context(), api.DBW, api.Writer, definition.table, definition.fields[definition.codeField], p.TenantID, owner)
 				if err != nil {
 					return err
 				}
@@ -387,7 +387,34 @@ func createWithInput(api *httpapi.API, w http.ResponseWriter, r *http.Request, p
 	for i := range values {
 		placeholders[i] = fmt.Sprintf("$%d", i+1)
 	}
-	tx, err := api.DB.Begin(r.Context())
+	if api.Writer != nil && api.Store != nil && api.Store.Plain != nil && api.Store.Secure != nil {
+		tx, err := api.Writer.Begin(r.Context(), p.TenantID)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(r.Context())
+		tx.MarkAggregate(definition.table, id)
+		if err := dualwrite.ExecBoth(r.Context(), tx, fmt.Sprintf("INSERT INTO %s(%s) VALUES(%s)", definition.table, strings.Join(columns, ","), strings.Join(placeholders, ",")), values...); err != nil {
+			if definition.table == "customer" && isUniqueViolation(err) {
+				return httpapi.Error(http.StatusConflict, "DUPLICATE_CUSTOMER_NAME", "客户名称已存在")
+			}
+			return httpapi.Error(http.StatusConflict, "DUPLICATE_OR_INVALID_REFERENCE", "编码重复或引用数据无效")
+		}
+		auditTx := dualwrite.NewPgxTx(tx)
+		if err := httpapi.Audit(r.Context(), auditTx, p, api.Config.NodeID, "create", definition.table, id, nil, input, ""); err != nil {
+			return err
+		}
+		if definition.table == "employee" {
+			if err := syncEmployeeSkills(r.Context(), auditTx, p.TenantID, id, input["skill_process_ids"]); err != nil {
+				return err
+			}
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return err
+		}
+		return httpapi.JSON(w, http.StatusCreated, map[string]any{"id": id, "version": 1, "status": "active", "sync_status": "pending"})
+	}
+	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}
@@ -415,7 +442,7 @@ func createWithInput(api *httpapi.API, w http.ResponseWriter, r *http.Request, p
 
 func get(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal, definition entity) error {
 	var item map[string]any
-	err := api.DB.QueryRow(r.Context(), fmt.Sprintf("SELECT row_to_json(t) FROM (SELECT * FROM %s WHERE tenant_id=$1 AND id=$2) t", definition.table), p.TenantID, r.PathValue("id")).Scan(&item)
+	err := api.DBW.QueryRow(r.Context(), fmt.Sprintf("SELECT row_to_json(t) FROM (SELECT * FROM %s WHERE tenant_id=$1 AND id=$2) t", definition.table), p.TenantID, r.PathValue("id")).Scan(&item)
 	if err == pgx.ErrNoRows {
 		return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "记录不存在")
 	}
@@ -466,7 +493,38 @@ func patch(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Prin
 	args = append(args, platform.Now(), p.UserID, api.Config.NodeID)
 	sets = append(sets, fmt.Sprintf("updated_at=$%d", len(args)-2), fmt.Sprintf("updated_by=$%d", len(args)-1), fmt.Sprintf("updated_node=$%d", len(args)), "version=version+1")
 	args = append(args, p.TenantID, r.PathValue("id"), int64(version))
-	tx, err := api.DB.Begin(r.Context())
+	if api.Writer != nil && api.Store != nil && api.Store.Plain != nil && api.Store.Secure != nil {
+		tx, err := api.Writer.Begin(r.Context(), p.TenantID)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(r.Context())
+		tx.MarkAggregate(definition.table, r.PathValue("id"))
+		n, err := dualwrite.ExecBothResult(r.Context(), tx, fmt.Sprintf("UPDATE %s SET %s WHERE tenant_id=$%d AND id=$%d AND version=$%d", definition.table, strings.Join(sets, ","), len(args)-2, len(args)-1, len(args)), args...)
+		if err != nil {
+			if definition.table == "customer" && isUniqueViolation(err) {
+				return httpapi.Error(http.StatusConflict, "DUPLICATE_CUSTOMER_NAME", "客户名称已存在")
+			}
+			return err
+		}
+		if n == 0 {
+			return httpapi.Error(http.StatusConflict, "VERSION_CONFLICT", "记录不存在或已变更")
+		}
+		auditTx := dualwrite.NewPgxTx(tx)
+		if err := httpapi.Audit(r.Context(), auditTx, p, api.Config.NodeID, "update", definition.table, r.PathValue("id"), nil, input, ""); err != nil {
+			return err
+		}
+		if definition.table == "employee" {
+			if err := syncEmployeeSkills(r.Context(), auditTx, p.TenantID, r.PathValue("id"), input["skill_process_ids"]); err != nil {
+				return err
+			}
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return err
+		}
+		return httpapi.JSON(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "version": int64(version) + 1, "status": "active"})
+	}
+	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}
@@ -567,7 +625,7 @@ func patchEmployee(api *httpapi.API, w http.ResponseWriter, r *http.Request, p a
 			}
 			phoneHash = h
 			var dup bool
-			if err := api.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND phone_hash=$2 AND id<>$3)`, p.TenantID, phoneHash, employeeID).Scan(&dup); err != nil {
+			if err := api.DBW.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM employee WHERE tenant_id=$1 AND phone_hash=$2 AND id<>$3)`, p.TenantID, phoneHash, employeeID).Scan(&dup); err != nil {
 				return err
 			}
 			if dup {
@@ -617,7 +675,36 @@ func patchEmployee(api *httpapi.API, w http.ResponseWriter, r *http.Request, p a
 	argsSecure = append(argsSecure, p.TenantID, employeeID, int64(version))
 	argsPlain = append(argsPlain, p.TenantID, employeeID, int64(version))
 	updateSQL := fmt.Sprintf("UPDATE employee SET %s WHERE tenant_id=$%d AND id=$%d AND version=$%d", strings.Join(sets, ","), len(argsSecure)-2, len(argsSecure)-1, len(argsSecure))
-	tx, err := api.DB.Begin(r.Context())
+	if api.Writer != nil && api.Store != nil && api.Store.Plain != nil && api.Store.Secure != nil {
+		/* 员工敏感列：secure 写加密值，plain 写明文镜像，同一 2PC 事务（D-05 统一双写） */
+		tx, err := api.Writer.Begin(r.Context(), p.TenantID)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(r.Context())
+		tx.MarkAggregate("employee", employeeID)
+		affected, err := dualwrite.ExecBothPairResult(r.Context(), tx, updateSQL, updateSQL, argsPlain, argsSecure)
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return httpapi.Error(http.StatusConflict, "VERSION_CONFLICT", "记录不存在或已变更")
+		}
+		auditTx := dualwrite.NewPgxTx(tx)
+		if canAdmin || canManage {
+			if err := syncEmployeeSkills(r.Context(), auditTx, p.TenantID, employeeID, input["skill_process_ids"]); err != nil {
+				return err
+			}
+		}
+		if err := httpapi.Audit(r.Context(), auditTx, p, api.Config.NodeID, "update", "employee", employeeID, nil, input, ""); err != nil {
+			return err
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return err
+		}
+		return httpapi.JSON(w, http.StatusOK, map[string]any{"id": employeeID, "version": int64(version) + 1})
+	}
+	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}
@@ -642,7 +729,7 @@ func patchEmployee(api *httpapi.API, w http.ResponseWriter, r *http.Request, p a
 	}
 	/* 明文库镜像（读主库为密文库；行缺失/落后由对账补偿兜底，这里尽力同步） */
 	if api.Store != nil && api.Store.Plain != nil {
-		if _, err := api.Store.Plain.Exec(r.Context(), updateSQL, argsPlain...); err != nil {
+		if _, err := api.DBW.Exec(r.Context(), updateSQL, argsPlain...); err != nil {
 			log.Printf("masterdata: mirror employee update to plain db: %v", err)
 		}
 	}
@@ -695,7 +782,7 @@ func registerDictionaries(api *httpapi.API) {
 		if hit && time.Since(entry.at) < dictOptionsTTL {
 			return httpapi.JSON(w, http.StatusOK, map[string]any{"items": entry.items})
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT json_build_object('code',code,'name',name) FROM dictionary_item
+		rows, err := api.DBW.Query(r.Context(), `SELECT json_build_object('code',code,'name',name) FROM dictionary_item
 			WHERE tenant_id=$1 AND dictionary_type=$2 AND status='active' ORDER BY sort_no,code`, p.TenantID, r.PathValue("type"))
 		if err != nil {
 			return err
@@ -719,7 +806,7 @@ func registerDictionaries(api *httpapi.API) {
 	})
 	/* 字典类型清单（维护页侧边栏）：本厂已有字典类型与项数 */
 	api.Handle("GET /api/v1/dictionaries/types", "masterdata:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT dictionary_type,COUNT(*),COUNT(*) FILTER (WHERE status='active') FROM dictionary_item
+		rows, err := api.DBW.Query(r.Context(), `SELECT dictionary_type,COUNT(*),COUNT(*) FILTER (WHERE status='active') FROM dictionary_item
 			WHERE tenant_id=$1 GROUP BY dictionary_type ORDER BY dictionary_type`, p.TenantID)
 		if err != nil {
 			return err
@@ -737,7 +824,7 @@ func registerDictionaries(api *httpapi.API) {
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"items": items})
 	})
 	api.Handle("GET /api/v1/dictionaries/{type}/items", "masterdata:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT json_build_object('id',id,'code',code,'name',name,'parent_id',parent_id,'sort_no',sort_no,'status',status,'version',version)
+		rows, err := api.DBW.Query(r.Context(), `SELECT json_build_object('id',id,'code',code,'name',name,'parent_id',parent_id,'sort_no',sort_no,'status',status,'version',version)
 			FROM dictionary_item WHERE tenant_id=$1 AND dictionary_type=$2 ORDER BY sort_no,id`, p.TenantID, r.PathValue("type"))
 		if err != nil {
 			return err
@@ -768,7 +855,7 @@ func registerDictionaries(api *httpapi.API) {
 		}
 		if input.Code == "" {
 			/* 编码留空自动生成：{类型名拼音首字母}-{5位流水}（字典项→ZD-00001） */
-			code, err := codegen.Generate(r.Context(), api.DB, api.Writer, "dictionary_item", "code", p.TenantID, "masterdata.dictionary")
+			code, err := codegen.Generate(r.Context(), api.DBW, api.Writer, "dictionary_item", "code", p.TenantID, "masterdata.dictionary")
 			if err != nil {
 				return err
 			}
@@ -804,7 +891,7 @@ func registerDictionaries(api *httpapi.API) {
 				return err
 			}
 		} else {
-			if _, err := api.DB.Exec(r.Context(), insertSQL, args...); err != nil {
+			if _, err := api.DBW.Exec(r.Context(), insertSQL, args...); err != nil {
 				return httpapi.Error(http.StatusConflict, "DUPLICATE_CODE", "字典编码已存在")
 			}
 		}
@@ -832,27 +919,14 @@ func registerDictionaries(api *httpapi.API) {
 			}
 			defer tx.Rollback(r.Context())
 			tx.MarkAggregate("dictionary_item", r.PathValue("id"))
-			primary := tx.Secure()
-			mirror := tx.Plain()
-			if primary == nil {
-				primary, mirror = tx.Plain(), nil
-			}
-			result, err := primary.Exec(r.Context(), updateSQL, args...)
+			rowsAffected, err := dualwrite.ExecBothResult(r.Context(), tx, updateSQL, args...)
 			if err != nil {
 				return err
 			}
-			if result.RowsAffected() == 0 {
+			if rowsAffected == 0 {
 				return httpapi.Error(http.StatusConflict, "VERSION_CONFLICT", "记录已变更")
 			}
-			if mirror != nil {
-				if _, err := mirror.Exec(r.Context(), updateSQL, args...); err != nil {
-					return err
-				}
-			}
-			auditTx := tx.Secure()
-			if auditTx == nil {
-				auditTx = tx.Plain()
-			}
+			auditTx := dualwrite.NewPgxTx(tx)
 			if err := httpapi.Audit(r.Context(), auditTx, p, api.Config.NodeID, "update", "dictionary_item", r.PathValue("id"), nil,
 				map[string]any{"name": input.Name, "sort_no": input.SortNo, "status": input.Status}, ""); err != nil {
 				return err
@@ -861,7 +935,7 @@ func registerDictionaries(api *httpapi.API) {
 				return err
 			}
 		} else {
-			result, err := api.DB.Exec(r.Context(), updateSQL, args...)
+			result, err := api.DBW.Exec(r.Context(), updateSQL, args...)
 			if err != nil {
 				return err
 			}
@@ -871,10 +945,10 @@ func registerDictionaries(api *httpapi.API) {
 		}
 		dictOptionsInvalidateTenant(p.TenantID)
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "version": input.Version + 1})
-		})
-		api.Handle("DELETE /api/v1/dictionaries/items/{id}", "masterdata:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	})
+	api.Handle("DELETE /api/v1/dictionaries/items/{id}", "masterdata:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var code string
-		err := api.DB.QueryRow(r.Context(), `SELECT code FROM dictionary_item WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&code)
+		err := api.DBW.QueryRow(r.Context(), `SELECT code FROM dictionary_item WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&code)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "字典项不存在")
@@ -882,7 +956,7 @@ func registerDictionaries(api *httpapi.API) {
 			return err
 		}
 		var used int64
-		if err := api.DB.QueryRow(r.Context(), `SELECT count(*) FROM material WHERE tenant_id=$1 AND material_type=$2`, p.TenantID, code).Scan(&used); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT count(*) FROM material WHERE tenant_id=$1 AND material_type=$2`, p.TenantID, code).Scan(&used); err != nil {
 			return err
 		}
 		if used > 0 {
@@ -911,16 +985,42 @@ func registerDictionaries(api *httpapi.API) {
 				return err
 			}
 		} else {
-			if _, err := api.DB.Exec(r.Context(), deleteSQL, p.TenantID, r.PathValue("id")); err != nil {
+			if _, err := api.DBW.Exec(r.Context(), deleteSQL, p.TenantID, r.PathValue("id")); err != nil {
 				return err
 			}
 		}
 		dictOptionsInvalidateTenant(p.TenantID)
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"ok": true})
-		})
+	})
 }
 
 var _ = json.Marshal
+
+/* execWrite 统一主数据单语句写入口（D-05 统一双写改造）：
+ * 双写环境走 2PC 事务两库各执行一次；单库/无 Writer 环境退化为 api.DB 单库写入。
+ * 返回主写库 RowsAffected 供乐观锁判断。 */
+func execWrite(r *http.Request, api *httpapi.API, p auth.Principal, sql string, args ...any) (int64, error) {
+	if api.Writer != nil && api.Store != nil && api.Store.Plain != nil && api.Store.Secure != nil {
+		tx, err := api.Writer.Begin(r.Context(), p.TenantID)
+		if err != nil {
+			return 0, err
+		}
+		defer tx.Rollback(r.Context())
+		n, err := dualwrite.ExecBothResult(r.Context(), tx, sql, args...)
+		if err != nil {
+			return 0, err
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return 0, err
+		}
+		return n, nil
+	}
+	res, err := api.DBW.Exec(r.Context(), sql, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected(), nil
+}
 
 func maskPhone(value string) string {
 	if len(value) == 11 {
@@ -964,7 +1064,7 @@ func listEmployees(api *httpapi.API, w http.ResponseWriter, r *http.Request, p a
 		query += fmt.Sprintf(" AND e.id=$%d", len(args))
 	}
 	query += " ORDER BY e.id"
-	rows, err := api.DB.Query(r.Context(), query, args...)
+	rows, err := api.DBW.Query(r.Context(), query, args...)
 	if err != nil {
 		return err
 	}
@@ -1019,7 +1119,7 @@ func getEmployee(api *httpapi.API, w http.ResponseWriter, r *http.Request, p aut
 		return httpapi.Error(http.StatusForbidden, "FORBIDDEN", "没有执行此操作的权限")
 	}
 	var item map[string]any
-	err := api.DB.QueryRow(r.Context(), "SELECT row_to_json(t) FROM (SELECT * FROM employee WHERE tenant_id=$1 AND id=$2) t", p.TenantID, r.PathValue("id")).Scan(&item)
+	err := api.DBW.QueryRow(r.Context(), "SELECT row_to_json(t) FROM (SELECT * FROM employee WHERE tenant_id=$1 AND id=$2) t", p.TenantID, r.PathValue("id")).Scan(&item)
 	if err == pgx.ErrNoRows {
 		return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "记录不存在")
 	}
@@ -1031,16 +1131,16 @@ func getEmployee(api *httpapi.API, w http.ResponseWriter, r *http.Request, p aut
 		return err
 	}
 	var skills []string
-	if err := api.DB.QueryRow(r.Context(), "SELECT COALESCE(array_agg(process_id), '{}') FROM employee_skill WHERE tenant_id=$1 AND employee_id=$2", p.TenantID, r.PathValue("id")).Scan(&skills); err == nil {
+	if err := api.DBW.QueryRow(r.Context(), "SELECT COALESCE(array_agg(process_id), '{}') FROM employee_skill WHERE tenant_id=$1 AND employee_id=$2", p.TenantID, r.PathValue("id")).Scan(&skills); err == nil {
 		item["skill_process_ids"] = skills
 	}
 	var accountID, loginName, accountStatus *string
-	_ = api.DB.QueryRow(r.Context(), "SELECT id,login_name,status FROM user_account WHERE tenant_id=$1 AND employee_id=$2", p.TenantID, r.PathValue("id")).Scan(&accountID, &loginName, &accountStatus)
+	_ = api.DBW.QueryRow(r.Context(), "SELECT id,login_name,status FROM user_account WHERE tenant_id=$1 AND employee_id=$2", p.TenantID, r.PathValue("id")).Scan(&accountID, &loginName, &accountStatus)
 	if accountID != nil {
 		account := map[string]any{"id": *accountID, "login_name": *loginName, "status": *accountStatus}
 		if p.Permissions["identity:read"] {
 			roles := []string{}
-			rows, err := api.DB.Query(r.Context(), `SELECT r.code FROM user_role ur JOIN role r ON r.tenant_id=ur.tenant_id AND r.id=ur.role_id WHERE ur.tenant_id=$1 AND ur.user_id=$2 ORDER BY r.code`, p.TenantID, *accountID)
+			rows, err := api.DBW.Query(r.Context(), `SELECT r.code FROM user_role ur JOIN role r ON r.tenant_id=ur.tenant_id AND r.id=ur.role_id WHERE ur.tenant_id=$1 AND ur.user_id=$2 ORDER BY r.code`, p.TenantID, *accountID)
 			if err == nil {
 				for rows.Next() {
 					var code string
@@ -1115,7 +1215,7 @@ func registerMyProfile(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "NO_EMPLOYEE_PROFILE", "当前账号未关联员工档案")
 		}
 		var item map[string]any
-		err := api.DB.QueryRow(r.Context(), "SELECT row_to_json(t) FROM (SELECT * FROM employee WHERE tenant_id=$1 AND id=$2) t", p.TenantID, p.EmployeeID).Scan(&item)
+		err := api.DBW.QueryRow(r.Context(), "SELECT row_to_json(t) FROM (SELECT * FROM employee WHERE tenant_id=$1 AND id=$2) t", p.TenantID, p.EmployeeID).Scan(&item)
 		if err == pgx.ErrNoRows {
 			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "员工档案不存在")
 		}
@@ -1154,11 +1254,11 @@ func registerMyProfile(api *httpapi.API) {
 		args = append(args, platform.Now(), p.UserID, api.Config.NodeID)
 		sets = append(sets, fmt.Sprintf("updated_at=$%d", len(args)-2), fmt.Sprintf("updated_by=$%d", len(args)-1), fmt.Sprintf("updated_node=$%d", len(args)), "version=version+1")
 		args = append(args, p.TenantID, p.EmployeeID)
-		result, err := api.DB.Exec(r.Context(), fmt.Sprintf("UPDATE employee SET %s WHERE tenant_id=$%d AND id=$%d", strings.Join(sets, ","), len(args)-1, len(args)), args...)
+		n, err := execWrite(r, api, p, fmt.Sprintf("UPDATE employee SET %s WHERE tenant_id=$%d AND id=$%d", strings.Join(sets, ","), len(args)-1, len(args)), args...)
 		if err != nil {
 			return err
 		}
-		if result.RowsAffected() == 0 {
+		if n == 0 {
 			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "员工档案不存在")
 		}
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"id": p.EmployeeID})
@@ -1223,7 +1323,7 @@ func registerSensitiveView(api *httpapi.API) {
 		}
 		id := platform.ID()
 		expiresAt := now + int64(ttl)*int64(time.Minute/time.Microsecond)
-		_, err = api.DB.Exec(r.Context(), `INSERT INTO sensitive_view_grant(id,tenant_id,table_name,row_id,code_hash,status,expires_at,created_by,created_at)
+		_, err = execWrite(r, api, p, `INSERT INTO sensitive_view_grant(id,tenant_id,table_name,row_id,code_hash,status,expires_at,created_by,created_at)
 			VALUES($1,$2,$3,$4,$5,'active',$6,$7,$8)`,
 			id, p.TenantID, table, strings.TrimSpace(in.RowID), sha256Hex(code), expiresAt, p.UserID, now)
 		if err != nil {
@@ -1331,7 +1431,7 @@ func validRevealToken(secret, token, tenantID string) bool {
 
 /* matchGrant 在租户有效授权码中匹配明文码（SHA-256 哈希比对）；未命中或过期报 403。 */
 func matchGrant(ctx context.Context, api *httpapi.API, tenantID, table, rowID, code string) (string, error) {
-	rows, err := api.DB.Query(ctx, `SELECT id,code_hash FROM sensitive_view_grant
+	rows, err := api.DBW.Query(ctx, `SELECT id,code_hash FROM sensitive_view_grant
 		WHERE tenant_id=$1 AND table_name=$2 AND status='active' AND expires_at>$3 AND (row_id='' OR row_id=$4)`,
 		tenantID, table, platform.Now(), rowID)
 	if err != nil {
@@ -1359,9 +1459,20 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-/* auditOnce 非事务型 handler 里记一条审计日志（独立短事务）。 */
+/* auditOnce 非事务型 handler 里记一条审计日志（独立短事务，两库各一份）。 */
 func auditOnce(ctx context.Context, api *httpapi.API, p auth.Principal, action, ownerType, ownerID string, before, after any, reason string) error {
-	tx, err := api.DB.Begin(ctx)
+	if api.Writer != nil && api.Store != nil && api.Store.Plain != nil && api.Store.Secure != nil {
+		tx, err := api.Writer.Begin(ctx, p.TenantID)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		if err := httpapi.Audit(ctx, dualwrite.NewPgxTx(tx), p, api.Config.NodeID, action, ownerType, ownerID, before, after, reason); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	tx, err := api.DBW.Begin(ctx)
 	if err != nil {
 		return err
 	}

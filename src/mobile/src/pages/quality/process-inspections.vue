@@ -17,7 +17,7 @@
             <text class="tag" :class="pi.status === 'confirmed' ? 'tag-green' : 'tag-orange'">{{ pi.status === "confirmed" ? "已确认" : "待确认" }}</text>
           </view>
           <text class="muted">{{ pi.work_order_code }} · {{ pi.process_name }} · {{ pi.bundle_no }} 扎 · {{ pi.color }} {{ pi.size }}</text>
-          <text class="muted" style="margin-top: 4rpx">{{ pi.cutting_no || "—" }} · {{ pi.product_code || "—" }} · 部位 {{ pi.inspection_part || pi.part_text || "—" }}</text>
+          <text class="muted" style="margin-top: 4rpx">{{ pi.cutting_no || "—" }} · {{ pi.style_no || "—" }} · 部位 {{ pi.inspection_part || pi.part_text || "—" }}</text>
         </view>
       </view>
       <view class="row between" style="margin-top: 14rpx">
@@ -26,7 +26,6 @@
       </view>
       <view class="actions">
         <button v-if="pi.status === 'pending'" class="btn btn-solid btn-sm" @click="confirm(pi)">确认</button>
-        <button v-if="pi.status === 'confirmed' && pi.rework_qty > 0" class="btn btn-outline btn-sm" @click="openRework(pi)">创建返工单</button>
       </view>
     </view>
 
@@ -63,31 +62,25 @@
             <view class="picker-box">{{ bundleLabels[bundleIndex] || "选择扎" }}</view>
           </picker>
         </view>
-        <view class="field">
-          <text class="field-label required">部位</text>
-          <picker :range="partLabels" :value="partIndex" @change="partIndex = $event.detail.value">
-            <view class="picker-box">{{ selectedPart || "选择部位" }}</view>
-          </picker>
-        </view>
         <view class="summary-card" v-if="selectedBundle">
           <view class="summary-row"><text>裁床单号</text><text>{{ selectedBundle.cutting_no || "—" }}</text></view>
-          <view class="summary-row"><text>款号/产品</text><text>{{ selectedBundle.product_code || "—" }} · {{ selectedBundle.product_name || "—" }}</text></view>
+          <view class="summary-row"><text>款号/产品</text><text>{{ selectedBundle.style_no || "—" }} · {{ selectedBundle.product_name || "—" }}</text></view>
           <view class="summary-row"><text>规格/颜色</text><text>{{ selectedBundle.spec || "—" }} / {{ selectedBundle.color || "—" }} / {{ selectedBundle.size || "—" }}</text></view>
           <view class="summary-row"><text>部位</text><text>{{ selectedBundle.part_text || "—" }}</text></view>
         </view>
         <view class="row gap8">
           <view class="field grow">
-            <text class="field-label required">巡检数</text>
-            <input class="input" v-model="form.inspected_qty" type="number" />
+            <text class="field-label required">实际件数（审核后）</text>
+            <input class="input" :value="actualQty" disabled />
           </view>
           <view class="field grow">
-            <text class="field-label required">合格数</text>
-            <input class="input" v-model="form.passed_qty" type="number" />
+            <text class="field-label required">合格数（自动计算）</text>
+            <input class="input" :value="passedQty" disabled />
           </view>
         </view>
         <view class="row gap8">
           <view class="field grow">
-            <text class="field-label">返工数</text>
+            <text class="field-label">不合格数</text>
             <input class="input" v-model="form.rework_qty" type="number" />
           </view>
           <view class="field grow">
@@ -96,10 +89,8 @@
           </view>
         </view>
         <view class="field">
-          <text class="field-label">巡检人（默认当前用户）</text>
-          <picker :range="employeeLabels" :value="employeeIndex" @change="employeeIndex = $event.detail.value">
-            <view class="picker-box">{{ selectedEmployee?.name || currentUser.employee_name || "选择巡检人" }}</view>
-          </picker>
+          <text class="field-label">巡检人</text>
+          <input class="input" :value="currentUser.employee_name || '当前登录用户'" disabled />
         </view>
         <view class="field">
           <text class="field-label">备注</text>
@@ -142,7 +133,7 @@ interface ProcessInspection {
   id: string; inspection_no: string; work_order_id: string; work_order_code: string;
   process_snapshot_id: string; process_code: string; process_name: string;
   bundle_id: string; bundle_no: string; color: string; size: string;
-  cutting_no?: string; product_code?: string; product_name?: string; spec?: string; part_text?: string;
+  cutting_no?: string; style_no?: string; product_name?: string; spec?: string; part_text?: string;
   inspected_qty: number; passed_qty: number; rework_qty: number; scrapped_qty: number;
   inspector_name?: string; status: string; remark?: string; version: number;
   inspection_part?: string;
@@ -151,7 +142,7 @@ interface WorkOrderOption { id: string; work_order_code: string }
 interface ProcessOption { process_snapshot_id: string; process_name: string; process_code: string }
 interface BundleOption {
   id: string; work_order_id: string; bundle_no: string; color: string; size: string; current_qty: number;
-  cutting_no?: string; product_code?: string; product_name?: string; spec?: string; part_text?: string;
+  cutting_no?: string; style_no?: string; product_name?: string; spec?: string; part_text?: string;
 }
 interface EmployeeOption { id: string; code?: string; name: string; employee_id?: string; employee_name?: string }
 interface MeUser { employee_id?: string; employee_name?: string }
@@ -201,6 +192,8 @@ watch(selectedBundle, (bundle) => {
 });
 
 const form = ref({ inspection_no: "", inspected_qty: "", passed_qty: "", rework_qty: "0", scrapped_qty: "0", remark: "" });
+const actualQty = ref(0);
+const passedQty = computed(() => Math.max(0, Number(actualQty.value || 0) - Number(form.value.rework_qty || 0) - Number(form.value.scrapped_qty || 0)));
 
 const reworkSheet = ref(false);
 const reworkTarget = ref<ProcessInspection | null>(null);
@@ -232,14 +225,31 @@ function onBundleChange(e: { detail: { value: number } }) {
   syncBundleQty(selectedBundle.value);
 }
 
+async function loadInspectionActualQty() {
+  actualQty.value = 0;
+  form.value.inspected_qty = "";
+  const bundle = selectedBundle.value;
+  if (!bundle) return;
+  const proc = processes.value[processIndex.value];
+  const query = `?include_pending=1${proc?.process_snapshot_id ? `&process_snapshot_id=${encodeURIComponent(proc.process_snapshot_id)}` : ""}`;
+  try {
+    const res = await request<{ actual_qty: number }>(`/bundles/${bundle.id}/inspection-actual-qty${query}`, { silent: true });
+    actualQty.value = Number(res.actual_qty || 0);
+    form.value.inspected_qty = String(actualQty.value);
+  } catch {
+    actualQty.value = 0;
+    form.value.inspected_qty = "";
+  }
+}
 function syncBundleQty(bundle: BundleOption | null) {
-  if (!bundle) { form.value.inspected_qty = ""; form.value.passed_qty = ""; return; }
-  const qty = Number(bundle.current_qty || 1);
-  form.value.inspected_qty = String(qty);
-  form.value.passed_qty = String(qty);
+  if (!bundle) { actualQty.value = 0; form.value.inspected_qty = ""; form.value.passed_qty = ""; return; }
+  form.value.inspected_qty = "";
+  form.value.passed_qty = "";
   form.value.rework_qty = "0";
   form.value.scrapped_qty = "0";
+  void loadInspectionActualQty();
 }
+watch(processIndex, () => void loadInspectionActualQty());
 
 function setCurrentEmployeeIndex() {
   const index = employees.value.findIndex((item) => item.id === currentUser.value.employee_id);
@@ -311,6 +321,7 @@ async function loadProcesses() {
 
 function openCreate() {
   form.value = { inspection_no: "", inspected_qty: "", passed_qty: "", rework_qty: "0", scrapped_qty: "0", remark: "" };
+  actualQty.value = 0;
   scanCodeText.value = "";
   woIndex.value = 0;
   processIndex.value = 0;
@@ -327,15 +338,10 @@ async function save() {
   const proc = processes.value[processIndex.value];
   const bundle = selectedBundle.value;
   if (!wo || !proc || !bundle) { error.value = "请选择工单、工序与扎"; return; }
-  if (!selectedPart.value) { error.value = "请选择部位"; return; }
-  const inspected = Number(form.value.inspected_qty);
-  const passed = Number(form.value.passed_qty);
   const rework = Number(form.value.rework_qty || 0);
   const scrapped = Number(form.value.scrapped_qty || 0);
-  if (!inspected || inspected !== passed + rework + scrapped) {
-    error.value = "巡检数必须等于合格 + 返工 + 报废";
-    return;
-  }
+  if (actualQty.value <= 0) { error.value = "该扎该工序没有审核后实际件数"; return; }
+  if (rework + scrapped > actualQty.value) { error.value = "不合格数+报废数不能大于实际件数"; return; }
   saving.value = true;
   try {
     await request("/process-inspections", {
@@ -345,10 +351,8 @@ async function save() {
         work_order_id: wo.id,
         process_snapshot_id: proc.process_snapshot_id,
         bundle_id: bundle.id,
-        part_text: selectedPart.value,
-        inspector_employee_id: selectedEmployee.value?.id || undefined,
-        inspected_qty: inspected,
-        passed_qty: passed,
+        inspected_qty: actualQty.value,
+        passed_qty: passedQty.value,
         rework_qty: rework,
         scrapped_qty: scrapped,
         remark: form.value.remark || undefined,

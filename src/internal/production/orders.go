@@ -103,14 +103,14 @@ func registerOrders(api *httpapi.API) {
 			return httpapi.Error(400, "VALIDATION_ERROR", "客户名称不能为空")
 		}
 		var id string
-		if err := api.DB.QueryRow(r.Context(), `SELECT id FROM customer WHERE tenant_id=$1 AND name=$2 LIMIT 1`, p.TenantID, name).Scan(&id); err == nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT id FROM customer WHERE tenant_id=$1 AND name=$2 LIMIT 1`, p.TenantID, name).Scan(&id); err == nil {
 			return httpapi.JSON(w, 200, map[string]any{"id": id, "created": false})
 		} else if err != pgx.ErrNoRows {
 			return err
 		}
 		id, now := platform.ID(), platform.Now()
 		code := "CUS" + fmt.Sprintf("%d", now)
-		_, err := api.DB.Exec(r.Context(), `INSERT INTO customer(tenant_id,id,code,name,status,created_at,created_by,created_node,updated_at,updated_by,updated_node)
+		_, err := api.DBW.Exec(r.Context(), `INSERT INTO customer(tenant_id,id,code,name,status,created_at,created_by,created_node,updated_at,updated_by,updated_node)
 			VALUES($1,$2,$3,$4,'active',$5,$6,$7,$5,$6,$7)`, p.TenantID, id, code, name, now, p.UserID, api.Config.NodeID)
 		if err != nil {
 			return err
@@ -131,14 +131,14 @@ func registerOrders(api *httpapi.API) {
 			return httpapi.Error(400, "VALIDATION_ERROR", "产品名称不能为空")
 		}
 		var id string
-		if err := api.DB.QueryRow(r.Context(), `SELECT id FROM product WHERE tenant_id=$1 AND name=$2 LIMIT 1`, p.TenantID, name).Scan(&id); err == nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT id FROM product WHERE tenant_id=$1 AND name=$2 LIMIT 1`, p.TenantID, name).Scan(&id); err == nil {
 			return httpapi.JSON(w, 200, map[string]any{"id": id, "created": false})
 		} else if err != pgx.ErrNoRows {
 			return err
 		}
 		id, now := platform.ID(), platform.Now()
 		code := "PRD" + fmt.Sprintf("%d", now)
-		_, err := api.DB.Exec(r.Context(), `INSERT INTO product(tenant_id,id,product_code,name,unit,status,created_at,created_by,created_node,updated_at,updated_by,updated_node)
+		_, err := api.DBW.Exec(r.Context(), `INSERT INTO product(tenant_id,id,product_code,name,unit,status,created_at,created_by,created_node,updated_at,updated_by,updated_node)
 			VALUES($1,$2,$3,$4,'件','draft',$5,$6,$7,$5,$6,$7)`, p.TenantID, id, code, name, now, p.UserID, api.Config.NodeID)
 		if err != nil {
 			return err
@@ -183,6 +183,16 @@ func registerOrders(api *httpapi.API) {
 		if in.ExternalUnitPrice == "" {
 			in.ExternalUnitPrice = "0"
 		}
+		// 前端按名称保存客户/产品：产品找不到时自动建档（草稿），保证图片等功能可按名称关联到产品。
+		// 注意：customer/product 表只在主库单写，project 双库双写且有外键，因此不能把字典 ID 写入 project.customer_id/product_id。
+		if strings.TrimSpace(in.ProductID) == "" && strings.TrimSpace(in.ProductName) != "" {
+			var exist string
+			if err := api.DBW.QueryRow(r.Context(), `SELECT id FROM product WHERE tenant_id=$1 AND name=$2 ORDER BY id LIMIT 1`, p.TenantID, in.ProductName).Scan(&exist); err == pgx.ErrNoRows {
+				pid, pnow := platform.ID(), platform.Now()
+				_, _ = api.DBW.Exec(r.Context(), `INSERT INTO product(tenant_id,id,product_code,name,unit,status,created_at,created_by,created_node,updated_at,updated_by,updated_node)
+					VALUES($1,$2,$3,$4,'件','draft',$5,$6,$7,$5,$6,$7)`, p.TenantID, pid, "PRD"+fmt.Sprintf("%d", pnow), strings.TrimSpace(in.ProductName), pnow, p.UserID, api.Config.NodeID)
+			}
+		}
 		// 新增项目前锁住取号 + 写入，串行化避免并发取到相同流水号。
 		projectCreateMu.Lock()
 		defer projectCreateMu.Unlock()
@@ -204,7 +214,7 @@ func registerOrders(api *httpapi.API) {
 
 		/* 单库降级：Writer/双库未配置时保持旧的单库直写行为 */
 		if api.Writer == nil || api.Store == nil || api.Store.Plain == nil || api.Store.Secure == nil {
-			if _, err := api.DB.Exec(r.Context(), insertSQL, args...); err != nil {
+			if _, err := api.DBW.Exec(r.Context(), insertSQL, args...); err != nil {
 				log.Printf("create project insert failed: code=%s customer=%s product=%s err=%v", in.ProjectCode, in.CustomerName, in.ProductName, err)
 				return httpapi.Error(409, "INVALID_PROJECT", "项目编号重复或数据校验失败: "+err.Error())
 			}
@@ -233,15 +243,15 @@ func registerOrders(api *httpapi.API) {
 		return httpapi.JSON(w, 201, response)
 	})
 	api.Handle("GET /api/v1/projects", "project:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT p.id,p.project_code,
+		rows, err := api.DBW.Query(r.Context(), `SELECT p.id,p.project_code,
 			COALESCE(NULLIF(p.customer_name,''),NULLIF(c.name,''),''),
 			COALESCE(NULLIF(p.product_name,''),NULLIF(p2.name,''),''),
 			COALESCE(p.style_no,''),COALESCE(p.style_name,''),p.order_qty,p.customer_unit_price::text,p.external_unit_price::text,p.required_delivery_date,p.status,p.version,COALESCE((SELECT SUM(sl.qty) FROM shipment_line sl JOIN shipment s ON s.tenant_id=sl.tenant_id AND s.id=sl.shipment_id WHERE sl.tenant_id=p.tenant_id AND s.project_id=p.id AND s.status='confirmed'),0)
 			- COALESCE((SELECT SUM(sr.qty) FROM shipment_return sr WHERE sr.tenant_id=p.tenant_id AND sr.project_id=p.id AND sr.status='posted'),0),
 			COALESCE(p2.image_attachment_id,(SELECT l.attachment_id FROM attachment_link l WHERE l.tenant_id=p2.tenant_id AND l.owner_type='product' AND l.owner_id=p2.id AND l.is_deleted=FALSE ORDER BY CASE WHEN l.usage_type='standard' THEN 0 ELSE 1 END,l.sort_no,l.id LIMIT 1)) AS image_attachment_id,
-			p.product_id
+			COALESCE(p.product_id,(SELECT p3.id FROM product p3 WHERE p3.tenant_id=p.tenant_id AND p3.name=p.product_name ORDER BY p3.id LIMIT 1))
 			FROM project p LEFT JOIN customer c ON c.tenant_id=p.tenant_id AND c.id=p.customer_id
-			LEFT JOIN product p2 ON p2.tenant_id=p.tenant_id AND p2.id=p.product_id WHERE p.tenant_id=$1 ORDER BY p.id DESC`, p.TenantID)
+			LEFT JOIN product p2 ON p2.tenant_id=p.tenant_id AND (p2.id=p.product_id OR (p.product_id IS NULL AND p2.name=p.product_name)) WHERE p.tenant_id=$1 ORDER BY p.id DESC`, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -266,7 +276,7 @@ func registerOrders(api *httpapi.API) {
 	api.Handle("GET /api/v1/projects/{id}/summary", "project:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var qty, shipped int64
 		var price, external string
-		err := api.DB.QueryRow(r.Context(), `SELECT p.order_qty,p.customer_unit_price::text,p.external_unit_price::text,COALESCE((SELECT SUM(sl.qty) FROM shipment_line sl JOIN shipment s ON s.tenant_id=sl.tenant_id AND s.id=sl.shipment_id WHERE sl.tenant_id=p.tenant_id AND s.project_id=p.id AND s.status='confirmed'),0)
+		err := api.DBW.QueryRow(r.Context(), `SELECT p.order_qty,p.customer_unit_price::text,p.external_unit_price::text,COALESCE((SELECT SUM(sl.qty) FROM shipment_line sl JOIN shipment s ON s.tenant_id=sl.tenant_id AND s.id=sl.shipment_id WHERE sl.tenant_id=p.tenant_id AND s.project_id=p.id AND s.status='confirmed'),0)
 			- COALESCE((SELECT SUM(sr.qty) FROM shipment_return sr WHERE sr.tenant_id=p.tenant_id AND sr.project_id=p.id AND sr.status='posted'),0) FROM project p WHERE p.tenant_id=$1 AND p.id=$2`, p.TenantID, r.PathValue("id")).Scan(&qty, &price, &external, &shipped)
 		if err == pgx.ErrNoRows {
 			return httpapi.Error(404, "NOT_FOUND", "项目不存在")
@@ -318,9 +328,21 @@ func registerOrders(api *httpapi.API) {
 		now := platform.Now()
 		dual := api.Writer != nil && api.Store != nil && api.Store.Plain != nil && api.Store.Secure != nil
 
+		/* 产品名称变更时若字典中不存在则自动建档（草稿，主库单写）。
+		 * 注意：project 双库双写且 customer_id/product_id 有外键，而 customer/product 表只在主库单写，
+		 * 因此这里绝不回写 project.customer_id/product_id，图片等关联由读取侧按名称兜底解析。 */
+		if in.ProductName != nil && strings.TrimSpace(*in.ProductName) != "" {
+			var exist string
+			if err := api.DBW.QueryRow(r.Context(), `SELECT id FROM product WHERE tenant_id=$1 AND name=$2 ORDER BY id LIMIT 1`, p.TenantID, *in.ProductName).Scan(&exist); err == pgx.ErrNoRows {
+				pid, pnow := platform.ID(), platform.Now()
+				_, _ = api.DBW.Exec(r.Context(), `INSERT INTO product(tenant_id,id,product_code,name,unit,status,created_at,created_by,created_node,updated_at,updated_by,updated_node)
+					VALUES($1,$2,$3,$4,'件','draft',$5,$6,$7,$5,$6,$7)`, p.TenantID, pid, "PRD"+fmt.Sprintf("%d", pnow), strings.TrimSpace(*in.ProductName), pnow, p.UserID, api.Config.NodeID)
+			}
+		}
+
 		// 读取校验行（version/订单数/已出货/已排产）统一从读池获取，双写时加行锁由 writeMode 单侧事务负责
 		var currentQty, shipped, planned, version int64
-		if err := api.DB.QueryRow(r.Context(), checkSQL, p.TenantID, projectID).Scan(&currentQty, &shipped, &planned, &version); err != nil {
+		if err := api.DBW.QueryRow(r.Context(), checkSQL, p.TenantID, projectID).Scan(&currentQty, &shipped, &planned, &version); err != nil {
 			if err == pgx.ErrNoRows {
 				return httpapi.Error(404, "NOT_FOUND", "项目不存在")
 			}
@@ -344,7 +366,7 @@ func registerOrders(api *httpapi.API) {
 
 		if !dual {
 			/* 单库降级 */
-			tx, err := api.DB.Begin(r.Context())
+			tx, err := api.DBW.Begin(r.Context())
 			if err != nil {
 				return err
 			}
@@ -376,10 +398,7 @@ func registerOrders(api *httpapi.API) {
 			return err
 		}
 		// 审计只写审计侧一次（audit_log 不参与双库补偿）
-		auditTx := tx.Secure()
-		if auditTx == nil {
-			auditTx = tx.Plain()
-		}
+		auditTx := dualwrite.NewPgxTx(tx)
 		if err := httpapi.Audit(r.Context(), auditTx, p, api.Config.NodeID, "update", "project", projectID, map[string]any{"order_qty": currentQty}, response, in.Reason); err != nil {
 			return err
 		}
@@ -407,7 +426,7 @@ func registerOrders(api *httpapi.API) {
 		response := map[string]any{"id": projectID, "status": "confirmed", "version": in.Version + 1}
 
 		if !dual {
-			tx, err := api.DB.Begin(r.Context())
+			tx, err := api.DBW.Begin(r.Context())
 			if err != nil {
 				return err
 			}
@@ -436,10 +455,7 @@ func registerOrders(api *httpapi.API) {
 		if err := dualwrite.ExecBoth(r.Context(), tx, updateSQL, args...); err != nil {
 			return err
 		}
-		auditTx := tx.Secure()
-		if auditTx == nil {
-			auditTx = tx.Plain()
-		}
+		auditTx := dualwrite.NewPgxTx(tx)
 		if err := httpapi.Audit(r.Context(), auditTx, p, api.Config.NodeID, "confirm_project", "project", projectID, map[string]any{"status": "draft"}, response, in.Reason); err != nil {
 			return err
 		}
@@ -474,7 +490,7 @@ func registerOrders(api *httpapi.API) {
 		if in.Priority == "" {
 			in.Priority = "normal"
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -545,7 +561,7 @@ func registerOrders(api *httpapi.API) {
 	})
 	api.Handle("GET /api/v1/work-orders/{id}", "work_order:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var item map[string]any
-		err := api.DB.QueryRow(r.Context(), "SELECT row_to_json(t) FROM (SELECT * FROM work_order WHERE tenant_id=$1 AND id=$2) t", p.TenantID, r.PathValue("id")).Scan(&item)
+		err := api.DBW.QueryRow(r.Context(), "SELECT row_to_json(t) FROM (SELECT * FROM work_order WHERE tenant_id=$1 AND id=$2) t", p.TenantID, r.PathValue("id")).Scan(&item)
 		if err == pgx.ErrNoRows {
 			return httpapi.Error(404, "NOT_FOUND", "工单不存在")
 		}
@@ -558,7 +574,7 @@ func registerOrders(api *httpapi.API) {
 		return createCutting(api, w, r, p)
 	})
 	api.Handle("GET /api/v1/cutting-orders", "cutting:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,cutting_no,work_order_id,cut_qty,status,version FROM cutting_order WHERE tenant_id=$1 ORDER BY id DESC`, p.TenantID)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,cutting_no,work_order_id,cut_qty,status,version FROM cutting_order WHERE tenant_id=$1 ORDER BY id DESC`, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -590,7 +606,7 @@ func registerOrders(api *httpapi.API) {
 			if err := httpapi.Decode(r, &in); err != nil {
 				return err
 			}
-			result, err := api.DB.Exec(r.Context(), fmt.Sprintf(`UPDATE work_order SET status=$1,version=version+1,updated_at=$2,updated_by=$3,updated_node=$4 WHERE tenant_id=$5 AND id=$6 AND version=$7 AND status NOT IN ('completed','cancelled')`), status, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id"), in.Version)
+			result, err := api.DBW.Exec(r.Context(), fmt.Sprintf(`UPDATE work_order SET status=$1,version=version+1,updated_at=$2,updated_by=$3,updated_node=$4 WHERE tenant_id=$5 AND id=$6 AND version=$7 AND status NOT IN ('completed','cancelled')`), status, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id"), in.Version)
 			if err != nil {
 				return err
 			}
@@ -620,14 +636,14 @@ func registerOrders(api *httpapi.API) {
 		blockers := []string{}
 		for _, d := range downstream {
 			var exists bool
-			if err := api.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name=$1)`, d.table).Scan(&exists); err != nil {
+			if err := api.DBW.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name=$1)`, d.table).Scan(&exists); err != nil {
 				return err
 			}
 			if !exists {
 				continue
 			}
 			var n int
-			if err := api.DB.QueryRow(r.Context(), fmt.Sprintf(`SELECT COUNT(*) FROM "%s" WHERE tenant_id=$1 AND project_id=$2`, d.table), p.TenantID, projectID).Scan(&n); err != nil {
+			if err := api.DBW.QueryRow(r.Context(), fmt.Sprintf(`SELECT COUNT(*) FROM "%s" WHERE tenant_id=$1 AND project_id=$2`, d.table), p.TenantID, projectID).Scan(&n); err != nil {
 				return err
 			}
 			if n > 0 {
@@ -645,7 +661,7 @@ func registerOrders(api *httpapi.API) {
 		dual := api.Writer != nil && api.Store != nil && api.Store.Plain != nil && api.Store.Secure != nil
 
 		if !dual {
-			tx, err := api.DB.Begin(r.Context())
+			tx, err := api.DBW.Begin(r.Context())
 			if err != nil {
 				return err
 			}
@@ -675,10 +691,7 @@ func registerOrders(api *httpapi.API) {
 		if err := dualwrite.ExecBoth(r.Context(), tx, deleteSQL, args...); err != nil {
 			return err
 		}
-		auditTx := tx.Secure()
-		if auditTx == nil {
-			auditTx = tx.Plain()
-		}
+		auditTx := dualwrite.NewPgxTx(tx)
 		if err := httpapi.Audit(r.Context(), auditTx, p, api.Config.NodeID, "delete", "project", projectID, map[string]any{"id": projectID}, nil, "删除项目"); err != nil {
 			return err
 		}
@@ -708,7 +721,7 @@ func registerOrders(api *httpapi.API) {
 		if in.Priority != "normal" && in.Priority != "urgent" {
 			return httpapi.Error(400, "VALIDATION_ERROR", "紧急程度只能是 normal 或 urgent")
 		}
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -752,7 +765,7 @@ func registerOrders(api *httpapi.API) {
 		return httpapi.JSON(w, 200, response)
 	})
 	api.Handle("DELETE /api/v1/work-orders/{id}", "work_order:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -789,7 +802,7 @@ func registerOrders(api *httpapi.API) {
 		return httpapi.JSON(w, 200, map[string]any{"deleted": true})
 	})
 	api.Handle("DELETE /api/v1/cutting-orders/{id}", "cutting:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		tx, err := api.DB.Begin(r.Context())
+		tx, err := api.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}
@@ -833,8 +846,8 @@ func listWorkOrders(api *httpapi.API, w http.ResponseWriter, r *http.Request, p 
 		where += fmt.Sprintf(" AND w.status=$%d", len(args))
 	}
 	args = append(args, limit+1)
-	rows, err := api.DB.Query(r.Context(), fmt.Sprintf(`SELECT w.id,w.work_order_code,COALESCE(p.name,'—'),w.planned_product_qty,w.status,w.priority,w.product_version,w.version,COALESCE(w.review_status,''),
-		w.scene_type,w.scene_sub,w.order_source,COALESCE(w.source_order_ref,''),COALESCE(pj.project_code,''),COALESCE(pj.id,''),
+	rows, err := api.DBW.Query(r.Context(), fmt.Sprintf(`SELECT w.id,w.work_order_code,COALESCE(p.name,'—'),w.planned_product_qty,w.status,w.priority,w.product_version,w.version,COALESCE(w.review_status,''),
+		w.scene_type,w.scene_sub,w.order_source,COALESCE(w.source_order_ref,''),COALESCE(pj.project_code,''),COALESCE(pj.id,''),COALESCE(pj.style_no,''),
 		COALESCE((SELECT SUM(t.planned_qty) FROM production_task t WHERE t.tenant_id=w.tenant_id AND t.work_order_id=w.id AND t.parent_task_id IS NULL),0),
 		/* 工单完成件数统一使用「已审核成品入库数」口径，与项目/产品进度一致。
 		 * 旧实现按生产报工统计，未派工/报工但已入库的工单会被算成零。 */
@@ -851,12 +864,12 @@ func listWorkOrders(api *httpapi.API, w http.ResponseWriter, r *http.Request, p 
 	defer rows.Close()
 	items := []map[string]any{}
 	for rows.Next() {
-		var id, code, product, status, priority, reviewStatus, sceneType, sceneSub, orderSource, sourceRef, projectCode, projectID string
+		var id, code, product, status, priority, reviewStatus, sceneType, sceneSub, orderSource, sourceRef, projectCode, projectID, styleNo string
 		var qty, productVersion, version, planned, finished, groupCount, sheetCount int64
 		var imageID *string
 		var lineName string
 		if err := rows.Scan(&id, &code, &product, &qty, &status, &priority, &productVersion, &version, &reviewStatus,
-			&sceneType, &sceneSub, &orderSource, &sourceRef, &projectCode, &projectID, &planned, &finished, &imageID, &lineName, &groupCount, &sheetCount); err != nil {
+			&sceneType, &sceneSub, &orderSource, &sourceRef, &projectCode, &projectID, &styleNo, &planned, &finished, &imageID, &lineName, &groupCount, &sheetCount); err != nil {
 			return err
 		}
 		ratio := 0.0
@@ -865,7 +878,7 @@ func listWorkOrders(api *httpapi.API, w http.ResponseWriter, r *http.Request, p 
 		}
 		items = append(items, map[string]any{"id": id, "work_order_code": code, "product_name": product, "planned_product_qty": qty, "status": status, "priority": priority, "product_version": productVersion, "version": version, "review_status": reviewStatus, "planned_qty": planned, "approved_good_qty": finished, "progress_ratio": ratio, "image_attachment_id": imageID,
 			"scene_type": sceneType, "scene_sub": sceneSub, "order_source": orderSource, "source_order_ref": sourceRef,
-			"project_code": projectCode, "project_id": projectID, "group_count": groupCount,
+			"project_code": projectCode, "project_id": projectID, "style_no": styleNo, "group_count": groupCount,
 			"line_name": lineName, "sheet_count": sheetCount})
 	}
 	hasMore := len(items) > limit
@@ -917,7 +930,7 @@ func createCutting(api *httpapi.API, w http.ResponseWriter, r *http.Request, p a
 	if sum != in.CutQty {
 		return httpapi.Error(400, "CUTTING_QUANTITY_MISMATCH", "裁片数与配码明细合计不一致")
 	}
-	tx, err := api.DB.Begin(r.Context())
+	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}
@@ -964,7 +977,7 @@ func confirmCutting(api *httpapi.API, w http.ResponseWriter, r *http.Request, p 
 	if err := httpapi.Decode(r, &in); err != nil {
 		return err
 	}
-	tx, err := api.DB.Begin(r.Context())
+	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}
@@ -1063,7 +1076,7 @@ func releaseWorkOrder(api *httpapi.API, w http.ResponseWriter, r *http.Request, 
 	if err := httpapi.Decode(r, &in); err != nil {
 		return err
 	}
-	tx, err := api.DB.Begin(r.Context())
+	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}
@@ -1147,11 +1160,11 @@ func releaseWorkOrder(api *httpapi.API, w http.ResponseWriter, r *http.Request, 
 		snapshotID, taskID := platform.ID(), platform.ID()
 		flags := fmt.Sprintf(`{"parallel":%t,"critical":%t,"required":%t}`, v.parallel, v.critical, v.required)
 		prevJSON, _ := json.Marshal(v.prevIDs)
-		if _, err = tx.Exec(r.Context(), `INSERT INTO work_order_process_snapshot(tenant_id,id,work_order_id,product_process_id,sequence_no,process_code,process_name,planned_qty,unit_price,report_ratio,department_id,standard_work_seconds,route_flags,defect_config,prev_ids,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`, p.TenantID, snapshotID, r.PathValue("id"), v.id, v.sequence, v.code, v.name, qty, v.price, v.ratio, v.department, v.seconds, flags, v.defects, string(prevJSON), platform.Now()); err != nil {
+		if _, err = tx.Exec(r.Context(), `INSERT INTO work_order_process_snapshot(tenant_id,id,work_order_id,product_process_id,snapshot_version,sequence_no,process_code,process_name,planned_qty,unit_price,report_ratio,department_id,standard_work_seconds,route_flags,defect_config,prev_ids,created_at) VALUES($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`, p.TenantID, snapshotID, r.PathValue("id"), v.id, v.sequence, v.code, v.name, qty, v.price, v.ratio, v.department, v.seconds, flags, v.defects, string(prevJSON), platform.Now()); err != nil {
 			return err
 		}
 		now := platform.Now()
-		if _, err = tx.Exec(r.Context(), `INSERT INTO production_task(tenant_id,id,work_order_id,product_process_id,department_id,planned_qty,unit_price,report_ratio,standard_work_seconds,status,created_at,created_by,created_node,updated_at,updated_by,updated_node) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'unassigned',$10,$11,$12,$10,$11,$12)`, p.TenantID, taskID, r.PathValue("id"), v.id, v.department, qty, v.price, v.ratio, v.seconds, now, p.UserID, api.Config.NodeID); err != nil {
+		if _, err = tx.Exec(r.Context(), `INSERT INTO production_task(tenant_id,id,work_order_id,product_process_id,snapshot_version,department_id,planned_qty,unit_price,report_ratio,standard_work_seconds,status,created_at,created_by,created_node,updated_at,updated_by,updated_node) VALUES($1,$2,$3,$4,1,$5,$6,$7,$8,$9,'unassigned',$10,$11,$12,$10,$11,$12)`, p.TenantID, taskID, r.PathValue("id"), v.id, v.department, qty, v.price, v.ratio, v.seconds, now, p.UserID, api.Config.NodeID); err != nil {
 			return err
 		}
 		tasks = append(tasks, map[string]any{"task_id": taskID, "process_id": v.id, "planned_qty": qty, "unit_price": v.price, "report_ratio": v.ratio})

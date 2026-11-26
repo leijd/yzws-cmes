@@ -47,7 +47,7 @@ func (a *API) RegisterAuthRoutes() {
 		if accountType == "platform" {
 			admin := result["admin"].(map[string]any)
 			adminID := admin["id"].(string)
-			_, _ = a.DB.Exec(r.Context(), `INSERT INTO platform_audit_log(id,request_id,actor_id,action,owner_type,owner_id,created_at) VALUES($1,$2,$3,'platform_login','platform_admin',$3,$4)`, "audit-"+adminID+"-"+RequestID(r.Context()), RequestID(r.Context()), adminID, platform.Now())
+			_, _ = a.DBW.Exec(r.Context(), `INSERT INTO platform_audit_log(id,request_id,actor_id,action,owner_type,owner_id,created_at) VALUES($1,$2,$3,'platform_login','platform_admin',$3,$4)`, "audit-"+adminID+"-"+RequestID(r.Context()), RequestID(r.Context()), adminID, platform.Now())
 		}
 		return JSON(w, http.StatusOK, result)
 	})
@@ -79,12 +79,12 @@ func (a *API) RegisterAuthRoutes() {
 		var employeeName, personType *string
 		if p.EmployeeID != "" {
 			/* person_type 一并返回：手机岗位首页据此选择固定入口模板，避免再拉全厂人员列表 */
-			_ = a.DB.QueryRow(r.Context(), "SELECT name,person_type FROM employee WHERE tenant_id=$1 AND id=$2", p.TenantID, p.EmployeeID).Scan(&employeeName, &personType)
+			_ = a.DBW.QueryRow(r.Context(), "SELECT name,person_type FROM employee WHERE tenant_id=$1 AND id=$2", p.TenantID, p.EmployeeID).Scan(&employeeName, &personType)
 		}
 		/* 岗位模板按角色编码选择（设计 6.6）：person_type 只有 manager/worker，
 		 * 组长/仓管/总检等岗位需用有效角色区分，故一并返回。 */
 		roleCodes := []string{}
-		rows, err := a.DB.Query(r.Context(), `SELECT DISTINCT r.code FROM user_role ur JOIN role r ON r.tenant_id=ur.tenant_id AND r.id=ur.role_id
+		rows, err := a.DBW.Query(r.Context(), `SELECT DISTINCT r.code FROM user_role ur JOIN role r ON r.tenant_id=ur.tenant_id AND r.id=ur.role_id
 			WHERE ur.tenant_id=$1 AND ur.user_id=$2 AND ur.valid_from<=$3 AND (ur.valid_to IS NULL OR ur.valid_to>$3)
 			ORDER BY r.code`, p.TenantID, p.UserID, platform.Now())
 		if err == nil {
@@ -129,7 +129,7 @@ func (a *API) RegisterAuthRoutes() {
 			return err
 		}
 		var currentCode string
-		_ = a.DB.QueryRow(r.Context(), `SELECT code FROM tenant WHERE id=$1`, p.TenantID).Scan(&currentCode)
+		_ = a.DBW.QueryRow(r.Context(), `SELECT code FROM tenant WHERE id=$1`, p.TenantID).Scan(&currentCode)
 		if len(phones) > 0 {
 			factories, err := a.Auth.PhoneTenants(r.Context(), phones, a.phoneCrypto())
 			if err != nil {
@@ -180,7 +180,7 @@ func (a *API) RegisterAuthRoutes() {
 			return err
 		}
 		var tenantName string
-		_ = a.DB.QueryRow(r.Context(), `SELECT name FROM tenant WHERE code=$1`, tenantCode).Scan(&tenantName)
+		_ = a.DBW.QueryRow(r.Context(), `SELECT name FROM tenant WHERE code=$1`, tenantCode).Scan(&tenantName)
 		result["tenant_name"] = tenantName
 		return JSON(w, http.StatusOK, result)
 	})
@@ -197,7 +197,7 @@ func (a *API) RegisterAuthRoutes() {
 		if !contactPhonePattern.MatchString(phone) {
 			return Error(http.StatusBadRequest, "INVALID_PHONE", "联系电话须为 11 位手机号")
 		}
-		tx, err := a.DB.Begin(r.Context())
+		tx, err := a.DBW.Begin(r.Context())
 		if err != nil {
 			return err
 		}

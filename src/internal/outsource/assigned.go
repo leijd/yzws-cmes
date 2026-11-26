@@ -53,7 +53,7 @@ func registerAssigned(api *httpapi.API) {
 			return err
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
@@ -61,7 +61,7 @@ func registerAssigned(api *httpapi.API) {
 		/* 校验：委外单存在且经 active 协作指向本厂 */
 		var orderNo, consignorTenantID, collabID string
 		var totalQty float64
-		err = tx.QueryRow(ctx, `SELECT o.order_no,o.tenant_id,o.collaboration_id,o.total_qty
+		err = qtx(tx).QueryRow(ctx, `SELECT o.order_no,o.tenant_id,o.collaboration_id,o.total_qty
 			FROM outsourcing_order o JOIN tenant_collaboration c ON c.id=o.collaboration_id
 			WHERE o.id=$1 AND c.contractor_tenant_id=$2 AND c.status='active' AND o.status='issued'`,
 			r.PathValue("id"), p.TenantID).Scan(&orderNo, &consignorTenantID, &collabID, &totalQty)
@@ -75,11 +75,32 @@ func registerAssigned(api *httpapi.API) {
 		if qty <= 0 {
 			qty = totalQty
 		}
-		workOrderID, err := createContractedWorkOrder(ctx, tx, api, p, consignorTenantID, orderNo, collabID, in.ProductID, qty, in.ScopeNote)
+		productID := in.ProductID
+		if productID == "" {
+			/* 调用方未显式映射本厂产品时，按委托方项目的产品编码/款号在本厂产品档案回退匹配；
+			 * 匹配不到仍返回 PRODUCT_NOT_FOUND，由调用方先建档再接受。 */
+			var prodCode, styleNo string
+			_ = qtx(tx).QueryRow(ctx, `SELECT COALESCE(p2.product_code,''),COALESCE(pr.style_no,'') FROM outsourcing_order o
+				JOIN project pr ON pr.tenant_id=o.tenant_id AND pr.id=o.project_id
+				LEFT JOIN product p2 ON p2.tenant_id=pr.tenant_id AND p2.id=pr.product_id
+				WHERE o.id=$1`, r.PathValue("id")).Scan(&prodCode, &styleNo)
+			for _, candidate := range []string{prodCode, styleNo} {
+				if candidate == "" {
+					continue
+				}
+				var localID string
+				if err := qtx(tx).QueryRow(ctx, `SELECT id FROM product WHERE tenant_id=$1 AND product_code=$2 ORDER BY created_at LIMIT 1`,
+					p.TenantID, candidate).Scan(&localID); err == nil {
+					productID = localID
+					break
+				}
+			}
+		}
+		workOrderID, err := createContractedWorkOrder(ctx, qtx(tx), api, p, consignorTenantID, orderNo, collabID, productID, qty, in.ScopeNote)
 		if err != nil {
 			return err
 		}
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "accept_outsource_assigned", "work_order", workOrderID, nil,
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "accept_outsource_assigned", "work_order", workOrderID, nil,
 			map[string]any{"source_order_ref": orderNo, "consignor": consignorTenantID}, ""); err != nil {
 			return err
 		}
@@ -97,12 +118,12 @@ func registerAssigned(api *httpapi.API) {
 			return err
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
-		if err := httpapi.Audit(ctx, tx, p, api.Config.NodeID, "decline_outsource_assigned", "outsourcing_order", r.PathValue("id"), nil,
+		if err := httpapi.Audit(ctx, qtx(tx), p, api.Config.NodeID, "decline_outsource_assigned", "outsourcing_order", r.PathValue("id"), nil,
 			map[string]any{"reason": in.Reason}, in.Reason); err != nil {
 			return err
 		}
@@ -156,12 +177,12 @@ func registerAssigned(api *httpapi.API) {
 			return httpapi.Error(http.StatusBadRequest, "INPUT_INVALID", "客户、产品与数量为必填项")
 		}
 		ctx := r.Context()
-		tx, err := api.DB.Begin(ctx)
+		tx, err := beginTx(ctx, api, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
-		workOrderID, err := createContractedWorkOrderForCustomer(ctx, tx, api, p, in.CustomerID, in.ProductID, in.Qty,
+		workOrderID, err := createContractedWorkOrderForCustomer(ctx, qtx(tx), api, p, in.CustomerID, in.ProductID, in.Qty,
 			strings.TrimSpace(in.SourceOrderRef), in.ScopeNote)
 		if err != nil {
 			return err

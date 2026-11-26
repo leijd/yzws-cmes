@@ -3,7 +3,6 @@ package production
 import (
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"clothp/internal/auth"
@@ -15,33 +14,33 @@ import (
 选项数据全部来自与本厂生产中的工单关联的实际数据（同 6.4 口径）。 */
 
 func registerReportOptions(api *httpapi.API) {
-	/* 款号列表：按款号或产品名称匹配本厂全部产品；in_production 标记是否有生产中的
-	工单与扎号，前端据此置灰不可报工的款号（设计 6.4：选项取数据库实际数据） */
-	api.Handle("GET /api/v1/report-options/styles", "report:create", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	/* 款号列表：以项目款号为准；产品编码不作为报工款号。in_production 标记是否有生产中工单 */
+	api.Handle("GET /api/v1/report-options/styles", "report:create,work_order:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		keyword := strings.TrimSpace(r.URL.Query().Get("keyword"))
-		args := []any{p.TenantID}
-		where := "pr.tenant_id=$1"
-		if keyword != "" {
-			args = append(args, "%"+keyword+"%")
-			where += " AND (pr.product_code ILIKE $" + strconv.Itoa(len(args)) + " OR pr.name ILIKE $" + strconv.Itoa(len(args)) + ")"
-		}
-		rows, err := api.DB.Query(r.Context(), `SELECT pr.id,pr.product_code,pr.name,
-			EXISTS(SELECT 1 FROM bundle b JOIN work_order wo ON wo.tenant_id=b.tenant_id AND wo.id=b.work_order_id
-				WHERE wo.tenant_id=pr.tenant_id AND wo.product_id=pr.id AND wo.status='in_production') AS in_production
-			FROM product pr
-			WHERE `+where+` ORDER BY in_production DESC,pr.product_code LIMIT 50`, args...)
+		pattern := "%" + keyword + "%"
+		rows, err := api.DB.Query(r.Context(), `SELECT pj.style_no,
+			MAX(COALESCE(NULLIF(pj.style_name,''),'')) AS style_name,
+			BOOL_OR(EXISTS(SELECT 1 FROM work_order wo WHERE wo.tenant_id=pj.tenant_id AND wo.project_id=pj.id AND wo.status='in_production')) AS in_production
+			FROM project pj
+			WHERE pj.tenant_id=$1 AND NULLIF(pj.style_no,'') IS NOT NULL
+				AND ($2='' OR pj.style_no ILIKE $3 OR pj.style_name ILIKE $3)
+			GROUP BY pj.style_no
+			ORDER BY in_production DESC,pj.style_no LIMIT 50`, p.TenantID, keyword, pattern)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		items := []map[string]any{}
 		for rows.Next() {
-			var id, code, name string
+			var styleNo, styleName string
 			var inProduction bool
-			if err := rows.Scan(&id, &code, &name, &inProduction); err != nil {
+			if err := rows.Scan(&styleNo, &styleName, &inProduction); err != nil {
 				return err
 			}
-			items = append(items, map[string]any{"product_id": id, "product_code": code, "product_name": name, "in_production": inProduction})
+			items = append(items, map[string]any{
+				"style_no": styleNo, "style_name": styleName, "product_name": styleName,
+				"in_production": inProduction,
+			})
 		}
 		if err := rows.Err(); err != nil {
 			return err
@@ -49,18 +48,29 @@ func registerReportOptions(api *httpapi.API) {
 		return httpapi.JSON(w, 200, map[string]any{"items": items})
 	})
 
-	/* 订单列表：指定款号下生产中的工单（展示为 {订单号}.{产品名称}） */
-	api.Handle("GET /api/v1/report-options/orders", "report:create", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	/* 订单列表：指定项目款号下生产中的工单（展示为 {订单号}.{款号名称}） */
+	api.Handle("GET /api/v1/report-options/orders", "report:create,work_order:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		styleNo := strings.TrimSpace(r.URL.Query().Get("style_no"))
 		productID := strings.TrimSpace(r.URL.Query().Get("product_id"))
-		if productID == "" {
-			return httpapi.Error(400, "VALIDATION_ERROR", "product_id 必填")
+		if styleNo == "" && productID == "" {
+			return httpapi.Error(400, "VALIDATION_ERROR", "style_no 或 product_id 必填")
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT wo.id,wo.work_order_code,wo.project_id,pj.project_code,pr.name AS product_name
+		query := `SELECT wo.id,wo.work_order_code,wo.project_id,pj.project_code,
+			COALESCE(NULLIF(pj.style_name,''),pr.name) AS product_name
 			FROM work_order wo
 			JOIN project pj ON pj.tenant_id=wo.tenant_id AND pj.id=wo.project_id
 			JOIN product pr ON pr.tenant_id=wo.tenant_id AND pr.id=wo.product_id
-			WHERE wo.tenant_id=$1 AND wo.product_id=$2 AND wo.status='in_production'
-			ORDER BY pj.project_code,wo.work_order_code`, p.TenantID, productID)
+			WHERE wo.tenant_id=$1 AND wo.status='in_production'`
+		args := []any{p.TenantID}
+		if styleNo != "" {
+			query += ` AND pj.style_no=$2`
+			args = append(args, styleNo)
+		} else {
+			query += ` AND wo.product_id=$2`
+			args = append(args, productID)
+		}
+		query += ` ORDER BY pj.project_code,wo.work_order_code`
+		rows, err := api.DB.Query(r.Context(), query, args...)
 		if err != nil {
 			return err
 		}
@@ -84,7 +94,7 @@ func registerReportOptions(api *httpapi.API) {
 	})
 
 	/* 扎号列表：指定工单下的全部扎 */
-	api.Handle("GET /api/v1/report-options/bundles", "report:create", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	api.Handle("GET /api/v1/report-options/bundles", "report:create,work_order:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		workOrderID := strings.TrimSpace(r.URL.Query().Get("work_order_id"))
 		if workOrderID == "" {
 			return httpapi.Error(400, "VALIDATION_ERROR", "work_order_id 必填")
