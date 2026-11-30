@@ -114,6 +114,12 @@ func Reconcile(ctx context.Context, db *pgxpool.Pool) error {
 var droppedConstraints = map[string]map[string]bool{
 	"org_unit":                    {"uniquetenant_id,code": true},
 	"work_order_process_snapshot": {"uniquetenant_id,work_order_id,product_process_id": true},
+	/* 产品工序导入允许同款号内重复工序/重复工序号，111 迁移已删除这两个唯一约束，
+	 * 这里排除以免 reconcile 按 001 基线重新补回（否则导入会因重复键失败）。 */
+	"product_process": {
+		"uniquetenant_id,product_id,product_version,process_id":  true,
+		"uniquetenant_id,product_id,product_version,sequence_no": true,
+	},
 }
 
 func reconcileTable(ctx context.Context, tx pgx.Tx, statement string) error {

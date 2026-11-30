@@ -140,7 +140,7 @@ func collectSnapshotRoutes(ctx context.Context, tx *dualwrite.Tx, tenantID, prod
 		if byID[from] == nil || byID[to] == nil {
 			continue
 		}
-		adj[from] = append(adj[to], to)
+		adj[from] = append(adj[from], to)
 		indeg[to]++
 		byID[to].prevIDs = append(byID[to].prevIDs, from)
 	}
@@ -171,7 +171,7 @@ func collectSnapshotRoutes(ctx context.Context, tx *dualwrite.Tx, tenantID, prod
 		}
 	}
 	if visited != len(ids) {
-		return nil, fmt.Errorf("工序拓扑存在循环依赖")
+		return nil, httpapi.Error(http.StatusBadRequest, "CYCLE_IN_ROUTE", "工序拓扑存在循环依赖，请检查连线")
 	}
 	return result, nil
 }

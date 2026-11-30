@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,7 +27,20 @@ type importRow struct {
 	EmployeeNo, Name, Position, Workshop, Line, Status string
 }
 
+func loadImportJob(ctx context.Context, api *httpapi.API, tenantID, id string) (string, string, json.RawMessage, string, error) {
+	var jobType, source, options, status string
+	err := api.DBW.QueryRow(ctx, `SELECT job_type,source_attachment_id,options::text,status FROM import_job WHERE tenant_id=$1 AND id=$2`, tenantID, id).Scan(&jobType, &source, &options, &status)
+	if err != nil {
+		return "", "", nil, "", err
+	}
+	return jobType, source, json.RawMessage(options), status, nil
+}
+
 func registerImportExport(api *httpapi.API) {
+	registerImportTemplates(api)
+	registerImportPatterns(api)
+	registerImportRevert(api)
+	registerImportDelete(api)
 	api.Handle("GET /api/v1/export-jobs", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		rows, err := api.DBW.Query(r.Context(), `SELECT id,job_type,filter_snapshot::text,status,progress,COALESCE(error,''),created_at FROM export_job WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, p.TenantID)
 		if err != nil {
@@ -137,20 +151,20 @@ func registerImportExport(api *httpapi.API) {
 	})
 
 	api.Handle("GET /api/v1/import-jobs", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DBW.Query(r.Context(), `SELECT id,job_type,status,total_rows,success_rows,error_rows,COALESCE(result_attachment_id,''),created_at FROM import_job WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, p.TenantID)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,job_type,status,total_rows,success_rows,error_rows,COALESCE(result_attachment_id,''),COALESCE(evidence_attachment_id,''),COALESCE(reverted_at,0),created_at FROM import_job WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, p.TenantID)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		items := []map[string]any{}
 		for rows.Next() {
-			var id, jobType, status, result string
+			var id, jobType, status, result, evidence string
 			var total, success, failed int
-			var createdAt int64
-			if err := rows.Scan(&id, &jobType, &status, &total, &success, &failed, &result, &createdAt); err != nil {
+			var revertedAt, createdAt int64
+			if err := rows.Scan(&id, &jobType, &status, &total, &success, &failed, &result, &evidence, &revertedAt, &createdAt); err != nil {
 				return err
 			}
-			items = append(items, map[string]any{"id": id, "job_type": jobType, "status": status, "total_rows": total, "success_rows": success, "error_rows": failed, "result_attachment_id": result, "created_at": createdAt})
+			items = append(items, map[string]any{"id": id, "job_type": jobType, "status": status, "total_rows": total, "success_rows": success, "error_rows": failed, "result_attachment_id": result, "evidence_attachment_id": evidence, "reverted_at": revertedAt, "created_at": createdAt})
 		}
 		return httpapi.JSON(w, 200, map[string]any{"items": items})
 	})
@@ -164,39 +178,58 @@ func registerImportExport(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		if in.JobType != "employees" {
-			return httpapi.Error(400, "VALIDATION_ERROR", "导入类型目前只支持 employees")
+		if in.JobType != "employees" && in.JobType != productProcessSheetJobType {
+			return httpapi.Error(400, "VALIDATION_ERROR", "导入类型只支持 employees 或 product_process_sheet")
 		}
 		if in.SourceAttachmentID == "" {
 			return httpapi.Error(400, "VALIDATION_ERROR", "请先上传导入文件")
 		}
-		id, now := platform.ID(), platform.Now()
-		total, success, failed, err := validateEmployeeImport(r.Context(), api, p.TenantID, in.SourceAttachmentID, id)
-		status := "validated"
+		options, err := decodeProductImportOptions(in.Options)
 		if err != nil {
-			status = "failed"
-		}
-		if failed > 0 {
-			status = "validated"
-		}
-		if _, err := api.DBW.Exec(r.Context(), `INSERT INTO import_job(tenant_id,id,job_type,source_attachment_id,requested_by,status,total_rows,success_rows,error_rows,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)`, p.TenantID, id, in.JobType, in.SourceAttachmentID, p.UserID, status, total, success, failed, now); err != nil {
 			return err
 		}
-		result := map[string]any{"id": id, "status": status, "total_rows": total, "success_rows": success, "error_rows": failed}
+		optionsJSON, err := json.Marshal(options)
 		if err != nil {
-			result["error"] = err.Error()
+			return err
+		}
+		id, now := platform.ID(), platform.Now()
+		var total, success, failed int
+		var validationErr error
+		if in.JobType == productProcessSheetJobType {
+			total, success, failed, validationErr = validateProductProcessImport(r.Context(), api, p.TenantID, in.SourceAttachmentID, id, options)
+		} else {
+			total, success, failed, validationErr = validateEmployeeImport(r.Context(), api, p.TenantID, in.SourceAttachmentID, id)
+		}
+		status := "validated"
+		if validationErr != nil {
+			status = "failed"
+		}
+		if _, err := api.DBW.Exec(r.Context(), `INSERT INTO import_job(tenant_id,id,job_type,source_attachment_id,requested_by,status,total_rows,success_rows,error_rows,options,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)`, p.TenantID, id, in.JobType, in.SourceAttachmentID, p.UserID, status, total, success, failed, string(optionsJSON), now); err != nil {
+			return err
+		}
+		evidenceID := ""
+		if in.JobType == productProcessSheetJobType {
+			evidenceID, err = buildImportEvidence(r.Context(), api, p, id, in.SourceAttachmentID, options.TemplateID)
+			if err != nil {
+				_, _ = api.DBW.Exec(r.Context(), "UPDATE import_job SET status='failed',error=$1,updated_at=$2 WHERE tenant_id=$3 AND id=$4", truncateImportValue(err.Error()), platform.Now(), p.TenantID, id)
+				return err
+			}
+		}
+		result := map[string]any{"id": id, "status": status, "total_rows": total, "success_rows": success, "error_rows": failed, "evidence_attachment_id": evidenceID}
+		if validationErr != nil {
+			result["error"] = validationErr.Error()
 		}
 		return httpapi.JSON(w, 201, result)
 	})
 
 	api.Handle("GET /api/v1/import-jobs/{id}", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		var id, jobType, status, source, result string
+		var id, jobType, status, source, result, evidence string
 		var total, success, failed int
-		var createdAt int64
-		if err := api.DBW.QueryRow(r.Context(), `SELECT id,job_type,status,total_rows,success_rows,error_rows,source_attachment_id,COALESCE(result_attachment_id,''),created_at FROM import_job WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&id, &jobType, &status, &total, &success, &failed, &source, &result, &createdAt); err != nil {
+		var revertedAt, createdAt int64
+		if err := api.DBW.QueryRow(r.Context(), `SELECT id,job_type,status,total_rows,success_rows,error_rows,source_attachment_id,COALESCE(result_attachment_id,''),COALESCE(evidence_attachment_id,''),COALESCE(reverted_at,0),created_at FROM import_job WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&id, &jobType, &status, &total, &success, &failed, &source, &result, &evidence, &revertedAt, &createdAt); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "导入任务不存在")
 		}
-		return httpapi.JSON(w, 200, map[string]any{"id": id, "job_type": jobType, "status": status, "total_rows": total, "success_rows": success, "error_rows": failed, "source_attachment_id": source, "result_attachment_id": result, "created_at": createdAt})
+		return httpapi.JSON(w, 200, map[string]any{"id": id, "job_type": jobType, "status": status, "total_rows": total, "success_rows": success, "error_rows": failed, "source_attachment_id": source, "result_attachment_id": result, "evidence_attachment_id": evidence, "reverted_at": revertedAt, "created_at": createdAt})
 	})
 
 	api.Handle("GET /api/v1/import-jobs/{id}/errors", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -217,29 +250,160 @@ func registerImportExport(api *httpapi.API) {
 		return httpapi.JSON(w, 200, map[string]any{"items": items})
 	})
 
-	api.Handle("POST /api/v1/import-jobs/{id}/validate", "settings:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		var source string
-		if err := api.DBW.QueryRow(r.Context(), "SELECT source_attachment_id FROM import_job WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&source); err != nil {
+	api.Handle("GET /api/v1/import-jobs/{id}/details", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		jobType, source, optionsRaw, _, err := loadImportJob(r.Context(), api, p.TenantID, r.PathValue("id"))
+		if err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "导入任务不存在")
 		}
-		total, success, failed, err := validateEmployeeImport(r.Context(), api, p.TenantID, source, r.PathValue("id"))
+		details, err := loadImportJobDetails(r.Context(), api, p.TenantID, r.PathValue("id"), jobType, source, optionsRaw)
 		if err != nil {
 			return err
 		}
-		status := "validated"
-		if _, err := api.DBW.Exec(r.Context(), "UPDATE import_job SET status=$1,total_rows=$2,success_rows=$3,error_rows=$4,updated_at=$5 WHERE tenant_id=$6 AND id=$7", status, total, success, failed, platform.Now(), p.TenantID, r.PathValue("id")); err != nil {
+		return httpapi.JSON(w, 200, details)
+	})
+
+	api.Handle("GET /api/v1/import-jobs/{id}/evidence", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		var attachmentID string
+		if err := api.DBW.QueryRow(r.Context(), "SELECT COALESCE(evidence_attachment_id,'') FROM import_job WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&attachmentID); err != nil || attachmentID == "" {
+			return httpapi.Error(404, "NOT_FOUND", "导入报告不存在")
+		}
+		var key, mime string
+		if err := api.DBW.QueryRow(r.Context(), "SELECT storage_key,COALESCE(mime_type,'') FROM attachment WHERE tenant_id=$1 AND id=$2", p.TenantID, attachmentID).Scan(&key, &mime); err != nil {
+			return httpapi.Error(404, "NOT_FOUND", "导入报告不存在")
+		}
+		if mime == "" {
+			mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+		}
+		ext := ".xlsx"
+		if strings.Contains(mime, "ms-excel") {
+			ext = ".xls"
+		}
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="import-evidence-%s%s"`, r.PathValue("id"), ext))
+		http.ServeFile(w, r, filepath.Join(api.Config.AttachmentDir, key, "content"))
+		return nil
+	})
+
+	api.Handle("GET /api/v1/import-jobs/{id}/result", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		var jobType, status string
+		var total, successRows, failed int
+		var revertedAt int64
+		if err := api.DBW.QueryRow(r.Context(), `SELECT job_type,status,total_rows,success_rows,error_rows,COALESCE(reverted_at,0) FROM import_job WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&jobType, &status, &total, &successRows, &failed, &revertedAt); err != nil {
+			return httpapi.Error(404, "NOT_FOUND", "导入任务不存在")
+		}
+		rows, err := api.DBW.Query(r.Context(), `SELECT
+			COUNT(*) FILTER (WHERE action IN ('product_created')),
+			COUNT(*) FILTER (WHERE action = 'process_created'),
+			COUNT(*) FILTER (WHERE action = 'process_reused'),
+			COUNT(*) FILTER (WHERE action = 'route_created')
+			FROM import_job_log WHERE tenant_id=$1 AND import_job_id=$2`, p.TenantID, r.PathValue("id"))
+		if err != nil {
 			return err
 		}
-		return httpapi.JSON(w, 200, map[string]any{"id": r.PathValue("id"), "status": status, "total_rows": total, "success_rows": success, "error_rows": failed})
+		var products, processCreated, processReused, routes int
+		if err := rows.Scan(&products, &processCreated, &processReused, &routes); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		return httpapi.JSON(w, 200, map[string]any{
+			"id": r.PathValue("id"), "job_type": jobType, "status": status,
+			"total_rows": total, "success_rows": successRows, "error_rows": failed,
+			"reverted_at": revertedAt, "products": products, "process_created": processCreated,
+			"process_reused": processReused, "routes": routes,
+		})
+	})
+
+	api.Handle("GET /api/v1/import-jobs/{id}/logs", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		rows, err := api.DBW.Query(r.Context(), `SELECT row_no,entity_type,COALESCE(entity_id,''),action,COALESCE(source_value,''),COALESCE(final_value,''),COALESCE(message,''),created_at FROM import_job_log WHERE tenant_id=$1 AND import_job_id=$2 ORDER BY row_no,id LIMIT 2000`, p.TenantID, r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		items := []map[string]any{}
+		for rows.Next() {
+			var rowNo int
+			var entityType, entityID, action, sourceValue, finalValue, message string
+			var createdAt int64
+			if err := rows.Scan(&rowNo, &entityType, &entityID, &action, &sourceValue, &finalValue, &message, &createdAt); err != nil {
+				return err
+			}
+			items = append(items, map[string]any{"row_no": rowNo, "entity_type": entityType, "entity_id": entityID, "action": action, "source_value": sourceValue, "final_value": finalValue, "message": message, "created_at": createdAt})
+		}
+		return httpapi.JSON(w, 200, map[string]any{"items": items})
+	})
+
+	api.Handle("GET /api/v1/import-templates/product-process", "settings:read,product:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		item, err := defaultImportTemplate(r.Context(), api, p.TenantID, productProcessSheetJobType)
+		if err != nil {
+			return writeProductProcessTemplate(w)
+		}
+		return writeImportTemplateFile(w, item, r.URL.Query().Get("format"))
+	})
+
+	api.Handle("POST /api/v1/import-jobs/{id}/validate", "settings:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		jobType, source, optionsRaw, status, err := loadImportJob(r.Context(), api, p.TenantID, r.PathValue("id"))
+		if err != nil {
+			return httpapi.Error(404, "NOT_FOUND", "导入任务不存在")
+		}
+		if status == "reverted" {
+			return httpapi.Error(409, "ALREADY_REVERTED", "该导入任务已撤销，无法重新校验")
+		}
+		var total, success, failed int
+		options, err := decodeProductImportOptions(optionsRaw)
+		if err != nil {
+			return err
+		}
+		if jobType == productProcessSheetJobType {
+			total, success, failed, err = validateProductProcessImport(r.Context(), api, p.TenantID, source, r.PathValue("id"), options)
+		} else {
+			total, success, failed, err = validateEmployeeImport(r.Context(), api, p.TenantID, source, r.PathValue("id"))
+		}
+		if err != nil {
+			return err
+		}
+		evidenceID := ""
+		if jobType == productProcessSheetJobType {
+			evidenceID, err = buildImportEvidence(r.Context(), api, p, r.PathValue("id"), source, options.TemplateID)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := api.DBW.Exec(r.Context(), "UPDATE import_job SET status='validated',total_rows=$1,success_rows=$2,error_rows=$3,evidence_attachment_id=COALESCE(NULLIF($4,''),evidence_attachment_id),updated_at=$5 WHERE tenant_id=$6 AND id=$7", total, success, failed, evidenceID, platform.Now(), p.TenantID, r.PathValue("id")); err != nil {
+			return err
+		}
+		return httpapi.JSON(w, 200, map[string]any{"id": r.PathValue("id"), "status": "validated", "total_rows": total, "success_rows": success, "error_rows": failed, "evidence_attachment_id": evidenceID})
 	})
 
 	api.Handle("POST /api/v1/import-jobs/{id}/commit", "settings:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		var source, status string
-		if err := api.DBW.QueryRow(r.Context(), "SELECT source_attachment_id,status FROM import_job WHERE tenant_id=$1 AND id=$2", p.TenantID, r.PathValue("id")).Scan(&source, &status); err != nil {
+		jobType, source, optionsRaw, status, err := loadImportJob(r.Context(), api, p.TenantID, r.PathValue("id"))
+		if err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "导入任务不存在")
 		}
-		if status == "committed" {
-			return httpapi.Error(409, "ALREADY_COMMITTED", "该导入任务已提交")
+		updated := status == "committed" || status == "reverted"
+		if jobType == productProcessSheetJobType {
+			options, err := decodeProductImportOptions(optionsRaw)
+			if err != nil {
+				return err
+			}
+			if updated {
+				cleared, err := clearCommittedImportData(r.Context(), api, p, r.PathValue("id"))
+				if err != nil {
+					log.Printf("[import-commit] job=%s clear old data failed: %v", r.PathValue("id"), err)
+					return err
+				}
+				log.Printf("[import-commit] job=%s cleared products=%d for update", r.PathValue("id"), cleared)
+			}
+			inserted, err := commitProductProcessImport(r.Context(), api, p, r.PathValue("id"), source, options)
+			if err != nil {
+				log.Printf("[import-commit] job=%s failed: %v", r.PathValue("id"), err)
+				return err
+			}
+			log.Printf("[import-commit] job=%s success updated=%t inserted=%d", r.PathValue("id"), updated, inserted)
+			return httpapi.JSON(w, 200, map[string]any{"id": r.PathValue("id"), "status": "committed", "updated": updated, "inserted": inserted})
+		}
+		if updated {
+			return httpapi.Error(409, "ALREADY_COMMITTED", "该导入任务已提交或已撤销，无法再次提交")
 		}
 		rows, err := readEmployeeImport(r.Context(), api, p.TenantID, source)
 		if err != nil {

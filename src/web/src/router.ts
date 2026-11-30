@@ -43,6 +43,7 @@ export const router = createRouter({
     { path: '/rework/E03', component: () => import('./pages/ReworkPage.vue') },
     { path: '/notifications/A04', component: () => import('./pages/NotificationsPage.vue') },
     { path: '/import-export/G09', component: () => import('./pages/ImportExportPage.vue') },
+    { path: '/settings/import-templates', component: () => import('./pages/ImportTemplatePage.vue') },
     { path: '/backup/G10', component: () => import('./pages/BackupPage.vue') },
     /* 明文离线备份（设计 3.9；backup:export 权限） */
     { path: '/tenant/backups', component: () => import('./pages/TenantBackupPage.vue') },

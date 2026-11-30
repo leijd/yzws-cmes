@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { api, statusText } from '../api'
+import { sha256Hex } from '../utils/crypto'
+import { groupImportRows } from '../utils/importRows'
 import { usePermissions } from '../permissions'
 import { boxFromRect, placeFloatingPanel, type Box, type Point } from '../floatingPanel'
-import { isBidirectionalSecondary, topoEdgeGeometry, type TopoBox } from '../topoEdge'
+import { isBidirectionalSecondary, topoAllEdgeGeometries, type TopoBox } from '../topoEdge'
 import { createHistory } from '../history'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageState from '../components/PageState.vue'
@@ -14,8 +17,7 @@ import FilterSelect from '../components/FilterSelect.vue'
 const processOptions = computed(() => processes.value.map(p => ({ value: p.id, label: `${p.process_code} · ${p.name}` })))
 const availableProcessOptions = computed(() => {
   const kw = processPickerKeyword.value.trim().toLowerCase()
-  return processOptions.value.filter(o => !nodes.value.some(n => n.process_id === o.value)
-    && (!kw || o.label.toLowerCase().includes(kw)))
+  return processOptions.value.filter(o => !kw || o.label.toLowerCase().includes(kw))
 })
 const orderOptions = computed(() => projects.value.map(p => ({ value: p.id, label: `${p.project_code} · ${p.product_name || p.style_no || '未命名订单'}` })))
 
@@ -27,7 +29,7 @@ const filteredProducts = computed(() => {
   const kw = productFilter.value.trim().toLowerCase()
   if (!kw) return products.value
   return products.value.filter((p: any) =>
-    [p.product_code, p.name, p.spec, p.style_no, p.configurer_name]
+    [p.product_code, p.short_code, p.name, p.spec, p.style_no, p.configurer_name]
       .some(v => String(v || '').toLowerCase().includes(kw)))
 })
 const productPage = ref(1)
@@ -50,7 +52,7 @@ const current = ref<any>(null)
 const editingProcessRow = ref<string | null>(null)
 
 /* ---- 拓扑编辑状态 ---- */
-type TopoNode = { key: string; id: string; process_id: string; _lastPid: string; name: string; code: string; sequence_no: number; unit_price: string; report_ratio: string; department_id: string | null; standard_work_seconds: number; is_critical: boolean; is_required: boolean; remark: string | null; node_x: number; node_y: number }
+type TopoNode = { key: string; node_key: string; id: string; process_id: string; _lastPid: string; name: string; code: string; sequence_no: number; unit_price: string; report_ratio: string; department_id: string | null; standard_work_seconds: number; is_critical: boolean; is_required: boolean; remark: string | null; node_x: number; node_y: number }
 type TopoEdge = { from: string; to: string }
 const nodes = ref<TopoNode[]>([])
 const edges = ref<TopoEdge[]>([])
@@ -66,6 +68,8 @@ const inspectorAvoid = ref<Box | null>(null)
 const processPickerOpen = ref(false)
 const processPickerKeyword = ref('')
 const processPickerSelected = ref<string[]>([])
+const pickerNewOpen = ref(false)
+const pickerNewForm = reactive({ name: '', process_code: '', default_unit_price: '0.00', default_report_ratio: '1' })
 type CtxMenu = { show: boolean; x: number; y: number; type: 'node' | 'edge'; nodeKey: string; edgeIndex: number }
 const ctxMenu = ref<CtxMenu>({ show: false, x: 0, y: 0, type: 'node', nodeKey: '', edgeIndex: -1 })
 const svgRef = ref<SVGSVGElement | null>(null)
@@ -91,8 +95,121 @@ function undo() { const s = history.undo(snapshot()); if (s) applySnapshot(s) }
 function redo() { const s = history.redo(snapshot()); if (s) applySnapshot(s) }
 
 const { has } = usePermissions()
+const router = useRouter()
 const canProductWrite = computed(() => has('product:write'))
 const canProcessWrite = computed(() => has('process:write'))
+const canImport = computed(() => has('product:write') || has('settings:write'))
+const canDeleteImport = computed(() => has('settings:write'))
+const importOpen = ref(false)
+const importUploading = ref(false)
+const importError = ref('')
+const importTemplates = ref<any[]>([])
+const importForm = reactive({ template_id: '', format: 'xlsx' })
+const historyOpen = ref(false)
+const historyLoading = ref(false)
+const historyJobs = ref<any[]>([])
+const historyDetailOpen = ref(false)
+const historyDetailJob = ref<any>(null)
+const historyDetailSuccess = ref<any[]>([])
+const historyDetailFailed = ref<any[]>([])
+const historyDetailGrouped = ref(true)
+const groupedHistoryDetailSuccess = computed(() => groupImportRows(historyDetailSuccess.value))
+
+async function openImport() {
+  importOpen.value = true; importError.value = ''
+  try { importTemplates.value = (await api<{ items: any[] }>('/import-templates')).items } catch { importTemplates.value = [] }
+}
+function openTemplateManager() {
+  importOpen.value = false
+  void router.push({ path: '/settings/import-templates', query: { back: 'products' } })
+}
+async function openHistoryRecords() {
+  importOpen.value = false
+  historyOpen.value = true
+  historyLoading.value = true
+  try {
+    const result = await api<{ items: any[] }>('/import-jobs')
+    historyJobs.value = result.items.filter(item => item.job_type === 'product_process_sheet')
+  } catch (e) { importError.value = (e as Error).message; historyJobs.value = [] } finally { historyLoading.value = false }
+}
+async function showHistoryDetail(job: any) {
+  importError.value = ''
+  try {
+    const result = await api<{ success: any[]; failed: any[] }>(`/import-jobs/${job.id}/details`)
+    historyDetailJob.value = job
+    historyDetailSuccess.value = result.success || []
+    historyDetailFailed.value = result.failed || []
+    historyDetailOpen.value = true
+  } catch (e) { importError.value = (e as Error).message }
+}
+async function commitHistoryImport(job: any) {
+  const isUpdate = job.status === 'committed' || job.status === 'reverted'
+  const message = isUpdate
+    ? `该导入已提交过，点击后先清除本次导入创建的产品与产品工序，再按当前文件重新写入。确认更新？`
+    : `确认导入？校验通过的产品、工序和产品工序将写入系统。`
+  if (!window.confirm(message)) return
+  importError.value = ''
+  try {
+    const result = await api<{ inserted: number; updated: boolean }>(`/import-jobs/${job.id}/commit`, { method: 'POST', body: '{}' })
+    notice.value = `${result.updated ? '导入已更新' : '导入完成'}：写入 ${result.inserted} 条产品工序`
+    await openHistoryRecords()
+    const fresh = historyJobs.value.find(item => item.id === job.id)
+    if (fresh) {
+      historyDetailJob.value = fresh
+      const result2 = await api<{ success: any[]; failed: any[] }>(`/import-jobs/${job.id}/details`)
+      historyDetailSuccess.value = result2.success || []
+      historyDetailFailed.value = result2.failed || []
+    } else {
+      historyDetailOpen.value = false
+    }
+  } catch (e) { importError.value = (e as Error).message }
+}
+async function deleteHistoryImport(job: any) {
+  if (!window.confirm(`确认删除导入 ${job.id}？将同时删除本次导入创建的产品、产品工序记录、拓扑图、工序定义及相关文件，且不可恢复。`)) return
+  importError.value = ''
+  try {
+    const result = await api<{ deleted_products: number; deleted_product_processes: number; deleted_process_definitions: number }>(`/import-jobs/${job.id}`, { method: 'DELETE' })
+    notice.value = `已删除导入：产品 ${result.deleted_products} 个、产品工序 ${result.deleted_product_processes} 条、工序定义 ${result.deleted_process_definitions} 个`
+    historyJobs.value = historyJobs.value.filter(item => item.id !== job.id)
+    if (historyDetailJob.value?.id === job.id) historyDetailOpen.value = false
+  } catch (e) { importError.value = (e as Error).message }
+}
+async function downloadHistoryEvidence(job: any) {
+  if (!job.evidence_attachment_id) { importError.value = '该导入任务暂无报告文件'; return }
+  try {
+    const response = await fetch(`/api/v1/import-jobs/${job.id}/evidence`, { headers: { Authorization: `Bearer ${localStorage.getItem('clothp_access_token')}` } })
+    if (!response.ok) throw new Error('下载导入报告失败')
+    const blob = await response.blob()
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    const ext = (response.headers.get('content-type') || '').includes('ms-excel') ? 'xls' : 'xlsx'
+    link.download = `导入报告-${job.id}.${ext}`
+    link.click()
+    URL.revokeObjectURL(url)
+  } catch (e) { importError.value = (e as Error).message }
+}
+async function uploadProductProcess(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  importUploading.value = true; importError.value = ''
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const sha256 = await sha256Hex(bytes)
+    const init = await api<{ attachment_id: string; chunk_size: number }>('/attachments/init', { method: 'POST', body: JSON.stringify({ sha256, size_bytes: file.size, mime_type: file.type || 'application/octet-stream', owner_type: 'import' }) })
+    const chunkSize = init.chunk_size || 4 * 1024 * 1024
+    let chunkIndex = 0
+    for (let offset = 0; offset < file.size; offset += chunkSize) {
+      const response = await fetch(`/api/v1/attachments/${init.attachment_id}/chunks/${chunkIndex++}`, { method: 'PUT', headers: { Authorization: `Bearer ${localStorage.getItem('clothp_access_token')}`, 'Content-Type': 'application/octet-stream' }, body: file.slice(offset, offset + chunkSize) })
+      if (!response.ok) throw new Error('分片上传失败')
+    }
+    await api(`/attachments/${init.attachment_id}/complete`, { method: 'POST', body: JSON.stringify({ total_chunks: chunkIndex }) })
+    const job = await api<{ id: string }>('/import-jobs', { method: 'POST', body: JSON.stringify({ job_type: 'product_process_sheet', source_attachment_id: init.attachment_id, options: { template_id: importForm.template_id } }) })
+    importOpen.value = false
+    await router.push({ path: '/import-export/G09', query: { tab: 'import', job_id: job.id, check: '1' } })
+  } catch (e) { importError.value = (e as Error).message } finally { importUploading.value = false; if (input) input.value = '' }
+}
 
 async function load() {
   loading.value = true; error.value = ''; productPage.value = 1
@@ -179,7 +296,7 @@ async function editRoutes(product: any) {
     ])
     current.value = detail
     nodes.value = routeData.items.map((it: any) => ({
-      key: newKey(), id: it.id || '', process_id: it.process_id, _lastPid: it.process_id, name: it.name, code: it.process_code,
+      key: it.node_key || newKey(), node_key: it.node_key || '', id: it.id || '', process_id: it.process_id, _lastPid: it.process_id, name: it.name, code: it.process_code,
       sequence_no: it.sequence_no, unit_price: it.unit_price, report_ratio: it.report_ratio,
       department_id: it.department_id, standard_work_seconds: it.standard_work_seconds,
       is_critical: !!it.is_critical, is_required: it.is_required !== false, remark: it.remark,
@@ -203,19 +320,41 @@ function openProcessPicker() {
   error.value = ''
   processPickerOpen.value = true
 }
+async function createProcessFromPicker() {
+  if (!canProcessWrite.value) { error.value = '当前账号没有工序写入权限，无法新建工序'; return }
+  if (!pickerNewForm.name.trim()) { error.value = '请填写工序名称'; return }
+  saving.value = true; error.value = ''
+  try {
+    const created = await api<{ id: string }>('/process-definitions', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: pickerNewForm.name.trim(),
+        process_code: pickerNewForm.process_code.trim(),
+        default_unit_price: pickerNewForm.default_unit_price || '0.00',
+        default_report_ratio: pickerNewForm.default_report_ratio || '1',
+      }),
+    })
+    await load()
+    if (!processPickerSelected.value.includes(created.id)) processPickerSelected.value.push(created.id)
+    pickerNewForm.name = ''; pickerNewForm.process_code = ''
+    processPickerKeyword.value = ''
+    pickerNewOpen.value = false
+    notice.value = '工序已新建并选中，点击“确定添加”即可加入拓扑图'
+  } catch (e) { error.value = (e as Error).message } finally { saving.value = false }
+}
 function toggleProcessPick(id: string, checked: boolean) {
   if (checked && !processPickerSelected.value.includes(id)) processPickerSelected.value.push(id)
   if (!checked) processPickerSelected.value = processPickerSelected.value.filter(v => v !== id)
 }
 function confirmProcessPicker() {
-  const chosen = processes.value.filter(p => processPickerSelected.value.includes(p.id)
-    && !nodes.value.some(n => n.process_id === p.id))
+  const chosen = processes.value.filter(p => processPickerSelected.value.includes(p.id))
   if (!chosen.length) { error.value = '请至少选择一个工序'; return }
   mutate(() => {
     const layer = nodes.value.length ? Math.max(...nodes.value.map(n => n.node_y)) + NODE_H + 40 : 40
     chosen.forEach((process, i) => {
+      const nodeKey = newKey()
       nodes.value.push({
-        key: newKey(), id: '', process_id: process.id, _lastPid: process.id, name: process.name, code: process.process_code,
+        key: nodeKey, node_key: nodeKey, id: '', process_id: process.id, _lastPid: process.id, name: process.name, code: process.process_code,
         sequence_no: nodes.value.length + 1, unit_price: process.default_unit_price, report_ratio: process.default_report_ratio,
         department_id: process.default_department_id || null, standard_work_seconds: process.standard_work_seconds,
         is_critical: false, is_required: true, remark: null,
@@ -231,23 +370,15 @@ function removeNode(key: string) {
   mutate(() => {
     const node = nodes.value.find(n => n.key === key)
     nodes.value = nodes.value.filter(n => n.key !== key)
-    if (node) edges.value = edges.value.filter(e => e.from !== node.process_id && e.to !== node.process_id)
+    if (node) edges.value = edges.value.filter(e => e.from !== node.key && e.to !== node.key)
     if (selectedNodeKey.value === key) selectedNodeKey.value = ''
     refreshBounds()
   })
 }
-function nodeByProcess(pid: string) { return nodes.value.find(n => n.process_id === pid) }
+function nodeByProcess(pid: string) { return nodes.value.find(n => n.key === pid) }
 function fillDefaults(node: TopoNode, oldProcessID?: string) {
   mutate(() => {
-    /* 更换节点工序时，把边里对旧 process_id 的引用迁移到新 id，避免产生"幽灵边" */
-    const old = oldProcessID || node._lastPid
-    if (old && old !== node.process_id) {
-      edges.value.forEach(e => {
-        if (e.from === old) e.from = node.process_id
-        if (e.to === old) e.to = node.process_id
-      })
-    }
-    node._lastPid = node.process_id
+    node._lastPid = oldProcessID || node.process_id
     const process = processes.value.find(p => p.id === node.process_id)
     if (process) { node.name = process.name; node.code = process.process_code; node.unit_price = process.default_unit_price; node.report_ratio = process.default_report_ratio; node.standard_work_seconds = process.standard_work_seconds }
   })
@@ -275,10 +406,9 @@ function onNodeClick(key: string, e: MouseEvent) {
     if (linkSourceKey.value === key) { linkSourceKey.value = ''; return }
     const fromNode = nodes.value.find(n => n.key === linkSourceKey.value)
     if (!fromNode) { linkSourceKey.value = key; return }
-    if (fromNode.process_id === toNode.process_id) { linkSourceKey.value = ''; error.value = '同一个工序不能连接到自身'; return }
-    const exists = edges.value.some(edge => edge.from === fromNode.process_id && edge.to === toNode.process_id)
+    const exists = edges.value.some(edge => edge.from === fromNode.key && edge.to === toNode.key)
     if (exists) notice.value = '该连线已存在'
-    else mutate(() => { edges.value.push({ from: fromNode.process_id, to: toNode.process_id }) })
+    else mutate(() => { edges.value.push({ from: fromNode.key, to: toNode.key }) })
     linkSourceKey.value = ''; selectedNodeKey.value = ''
     return
   }
@@ -333,8 +463,8 @@ function ctxEdgeDelete() {
   closeCtxMenu()
 }
 function isParallel(node: TopoNode) {
-  const out = edges.value.filter(e => e.from === node.process_id).length
-  const inc = edges.value.filter(e => e.to === node.process_id).length
+  const out = edges.value.filter(e => e.from === node.key).length
+  const inc = edges.value.filter(e => e.to === node.key).length
   return out > 1 || inc > 1
 }
 
@@ -342,11 +472,11 @@ function isParallel(node: TopoNode) {
 function autoLayout(record = true) {
   const apply = () => {
     const indeg: Record<string, number> = {}
-    nodes.value.forEach(n => indeg[n.process_id] = 0)
+    nodes.value.forEach(n => indeg[n.key] = 0)
     edges.value.forEach(e => { if (indeg[e.to] !== undefined) indeg[e.to]++ })
     const layer: Record<string, number> = {}
-    nodes.value.forEach(n => layer[n.process_id] = 0)
-    let queue = nodes.value.filter(n => indeg[n.process_id] === 0).map(n => n.process_id)
+    nodes.value.forEach(n => layer[n.key] = 0)
+    let queue = nodes.value.filter(n => indeg[n.key] === 0).map(n => n.key)
     let guard = 0
     const order = [...queue]
     while (queue.length && guard++ < 1000) {
@@ -358,11 +488,11 @@ function autoLayout(record = true) {
       })
     }
     nodes.value.forEach(n => {
-      const l = layer[n.process_id] || 0
+      const l = layer[n.key] || 0
       n.node_x = 40 + l * (NODE_W + 90)
     })
     const byLayer: Record<number, TopoNode[]> = {}
-    nodes.value.forEach(n => { const l = layer[n.process_id] || 0; (byLayer[l] ||= []).push(n) })
+    nodes.value.forEach(n => { const l = layer[n.key] || 0; (byLayer[l] ||= []).push(n) })
     Object.values(byLayer).forEach(group => group.forEach((n, i) => { n.node_y = 40 + i * (NODE_H + 30) }))
     refreshBounds()
   }
@@ -411,14 +541,20 @@ function onPointerMove(e: PointerEvent) {
 }
 function onPointerUp() { if (drag) history.commit(snapshot()); drag = null }
 
-/* 连线几何：侧边中点锚点，绕开其它节点，箭头按终点切线 */
-function edgeGeometry(e: TopoEdge) {
+/* 连线几何：批量计算，baseRoutes 只算一次，避免大图逐边 O(E²) 卡死 */
+const edgeGeoms = computed(() => {
   const boxes: TopoBox[] = nodes.value.map(n => ({
-    id: n.process_id, x: n.node_x, y: n.node_y, width: NODE_W, height: NODE_H,
+    id: n.key, x: n.node_x, y: n.node_y, width: NODE_W, height: NODE_H,
   }))
-  return topoEdgeGeometry(e, boxes, edges.value)
-}
-const edgeGeoms = computed(() => edges.value.map(e => edgeGeometry(e)))
+  const computed = topoAllEdgeGeometries(edges.value, boxes)
+  // 批量函数会过滤端点不存在的边，这里按原 edges 顺序回填，保持索引一一对应
+  const validIds = edges.value
+    .map((e, i) => ({ e, i }))
+    .filter(({ e }) => boxes.some(b => b.id === e.from) && boxes.some(b => b.id === e.to))
+  const byIndex = new Map<number, (typeof computed)[number]>()
+  validIds.forEach(({ i }, k) => byIndex.set(i, computed[k]))
+  return edges.value.map((_, i) => byIndex.get(i) || { d: '', angle: '0deg', minX: 0, minY: 0, maxX: 0, maxY: 0 })
+})
 function edgePathAt(i: number) { return edgeGeoms.value[i]?.d || '' }
 function edgeAngleAt(i: number) { return edgeGeoms.value[i]?.angle || '0deg' }
 function edgeColor(e: TopoEdge) { return isBidirectionalSecondary(e, edges.value) ? '#f59e0b' : '#2563eb' }
@@ -426,15 +562,15 @@ function edgeColor(e: TopoEdge) { return isBidirectionalSecondary(e, edges.value
 async function saveRoutes() {
   if (!current.value) return
   /* 清理端点已不存在的"幽灵边"（历史数据或多次改工序遗留） */
-  const validPIDs = new Set(nodes.value.map(n => n.process_id))
+  const validKeys = new Set(nodes.value.map(n => n.key))
   const before = edges.value.length
-  edges.value = edges.value.filter(e => validPIDs.has(e.from) && validPIDs.has(e.to))
+  edges.value = edges.value.filter(e => validKeys.has(e.from) && validKeys.has(e.to))
   if (before !== edges.value.length) notice.value = `已自动清理 ${before - edges.value.length} 条无效连线`
   /* DAG 环检测 */
   const indeg: Record<string, number> = {}
-  nodes.value.forEach(n => indeg[n.process_id] = 0)
+  nodes.value.forEach(n => indeg[n.key] = 0)
   edges.value.forEach(e => { if (indeg[e.to] !== undefined) indeg[e.to]++ })
-  const q = nodes.value.filter(n => indeg[n.process_id] === 0).map(n => n.process_id)
+  const q = nodes.value.filter(n => indeg[n.key] === 0).map(n => n.key)
   let seen = 0, guard = 0
   while (q.length && guard++ < 1000) {
     const cur = q.shift()!; seen++
@@ -443,7 +579,7 @@ async function saveRoutes() {
   if (seen !== nodes.value.length) { error.value = '工序拓扑存在循环依赖，请检查连线'; return }
   saving.value = true; error.value = ''
   const items = nodes.value.map((n, i) => ({
-    id: n.id, process_id: n.process_id, sequence_no: i + 1, unit_price: String(n.unit_price),
+    id: n.id, node_key: n.node_key || n.key, process_id: n.process_id, sequence_no: i + 1, unit_price: String(n.unit_price),
     report_ratio: String(n.report_ratio), department_id: n.department_id || null,
     standard_work_seconds: Number(n.standard_work_seconds || 0),
     is_parallel: isParallel(n), is_critical: !!n.is_critical, is_required: n.is_required !== false,
@@ -477,9 +613,9 @@ onUnmounted(() => {
   <div class="page-header"><div><h1>产品与工序</h1><p>按产品订单添加工序，以图形配置串行 / 并行 / 汇合拓扑</p></div><div class="header-actions"><button v-if="canProcessWrite && tab === 'processes'" class="button secondary" @click="startCreateProcess">+ 新建工序</button></div></div>
   <div v-if="error" class="notice error">{{ error }}</div><div v-if="notice" class="notice success">{{ notice }}</div>
 
-  <section class="panel"><div class="tabs"><button :class="{ active: tab === 'products' }" @click="tab = 'products'">产品资料</button><button :class="{ active: tab === 'processes' }" @click="tab = 'processes'">工序库</button></div><div class="toolbar"><input v-model="productKeyword" class="search-input" placeholder="搜索款号或产品名称" @keyup.enter="applyProductSearch"><button class="button secondary" @click="applyProductSearch">检索</button><span class="spacer"></span><button class="button secondary" @click="load">刷新</button></div><PageState :loading="loading" />
+  <section class="panel"><div class="tabs"><button :class="{ active: tab === 'products' }" @click="tab = 'products'">产品资料</button><button :class="{ active: tab === 'processes' }" @click="tab = 'processes'">工序库</button></div><div class="toolbar"><input v-model="productKeyword" class="search-input" placeholder="搜索款号或产品名称" @keyup.enter="applyProductSearch"><button class="button secondary" @click="applyProductSearch">检索</button><span class="spacer"></span><button v-if="canImport" class="button secondary" @click="openImport">导入工序表</button><button class="button secondary" @click="load">刷新</button></div><PageState :loading="loading" />
     <div v-if="!loading && tab === 'products'">
-      <div class="table-wrap"><table><thead><tr><th>图片</th><th>产品名称/款号</th><th>工序数</th><th>理论工价</th><th>版本</th><th>状态</th><th>配置人</th><th>操作</th></tr></thead><tbody><tr v-for="product in pagedProducts" :key="product.id"><td><ImageHoverPreview :attachment-id="product.image_attachment_id"><ProductImage :attachment-id="product.image_attachment_id" :width="52" :height="52" /></ImageHoverPreview></td><td><strong>{{ product.name }}</strong><small class="text-muted" style="display:block">{{ product.style_no || '—' }}</small></td><td>{{ product.process_count }}</td><td class="money">¥ {{ fmtPrice(product.theoretical_price) }}</td><td>v{{ product.version }}</td><td><span class="status" :class="product.status">{{ statusText[product.status] }}</span></td><td :title="product.configured_at ? new Date(product.configured_at/1000).toLocaleString('zh-CN') : ''">{{ product.configurer_name || '—' }}</td><td><RouterLink class="button link" :to="`/products/${product.id}`">资料/图片</RouterLink><button v-if="canProductWrite" class="button link" @click="editRoutes(product)">配置工序</button></td></tr></tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>图片</th><th>产品名称/款号</th><th>工序数</th><th>理论工价</th><th>版本</th><th>状态</th><th>配置人</th><th>操作</th></tr></thead><tbody><tr v-for="product in pagedProducts" :key="product.id"><td><ImageHoverPreview :attachment-id="product.image_attachment_id"><ProductImage :attachment-id="product.image_attachment_id" :width="52" :height="52" /></ImageHoverPreview></td><td><strong>{{ product.name }}</strong><small class="text-muted" style="display:block">{{ product.product_code }}<span v-if="product.short_code"> · {{ product.short_code }}</span>{{ product.style_no ? ` · ${product.style_no}` : '' }}</small></td><td>{{ product.process_count }}</td><td class="money">¥ {{ fmtPrice(product.theoretical_price) }}</td><td>v{{ product.version }}</td><td><span class="status" :class="product.status">{{ statusText[product.status] }}</span></td><td :title="product.configured_at ? new Date(product.configured_at/1000).toLocaleString('zh-CN') : ''">{{ product.configurer_name || '—' }}</td><td><RouterLink class="button link" :to="`/products/${product.id}`">资料/图片</RouterLink><button v-if="canProductWrite" class="button link" @click="editRoutes(product)">配置工序</button></td></tr></tbody></table></div>
       <PageState :empty="!filteredProducts.length" />
       <div v-if="filteredProducts.length" class="table-pager">
         <span class="pager-info">共 {{ filteredProducts.length }} 条 · 第 {{ productPage }} / {{ productPageCount }} 页</span>
@@ -516,8 +652,51 @@ onUnmounted(() => {
     </tbody></table><PageState :empty="!processes.length && editingProcessRow !== '__new__'" /></div>
   </section>
 
+  <ModalDialog v-if="importOpen" title="导入产品工序表" @close="importOpen = false">
+    <div class="form-grid">
+      <div class="field"><label>导入模板</label><select v-model="importForm.template_id"><option value="">默认模板</option><option v-for="item in importTemplates" :key="item.id" :value="item.id">{{ item.name }}</option></select></div>
+      <div class="field"><label>文件格式</label><select v-model="importForm.format"><option value="xlsx">xlsx</option><option value="xls">xls</option></select></div>
+      <div class="field full"><input type="file" accept=".xlsx,.xls" :disabled="importUploading" @change="uploadProductProcess"></div>
+      <div class="field full"><span class="text-muted">导入后按工序号自动生成串行 / 并行拓扑边，并可在导入中心查看任务、错误与日志。</span></div>
+    </div>
+    <div v-if="importError" class="notice error">{{ importError }}</div>
+    <div class="modal-actions"><button class="button secondary" @click="openHistoryRecords">历史导入记录</button><button class="button secondary" @click="openTemplateManager">模板管理</button><button class="button secondary" @click="importOpen = false">取消</button></div>
+  </ModalDialog>
+
+  <ModalDialog v-if="historyOpen" wide width="92vw" title="历史导入工序记录" @close="historyOpen = false">
+    <PageState :loading="historyLoading" />
+    <div v-if="!historyLoading" class="table-wrap" style="max-height:60vh;overflow:auto"><table><thead><tr><th>任务ID</th><th>状态</th><th>总行数</th><th>成功行</th><th>失败行</th><th>创建时间</th><th>操作</th></tr></thead><tbody><tr v-for="item in historyJobs" :key="item.id"><td>{{ item.id }}</td><td>{{ statusText[item.status] || item.status }}</td><td>{{ item.total_rows }}</td><td>{{ item.success_rows }}</td><td>{{ item.error_rows }}</td><td>{{ new Date(item.created_at / 1000).toLocaleString('zh-CN') }}</td><td><button class="button link" @click="showHistoryDetail(item)">明细</button><button v-if="item.evidence_attachment_id" class="button link" @click="downloadHistoryEvidence(item)">下载报告</button><button v-if="canDeleteImport" class="button link text-danger" @click="deleteHistoryImport(item)">删除导入</button></td></tr></tbody></table><PageState :empty="!historyJobs.length" /></div>
+    <div v-if="importError" class="notice error">{{ importError }}</div>
+    <template #footer><button class="button secondary" @click="historyOpen = false">关闭</button></template>
+  </ModalDialog>
+
+  <ModalDialog v-if="historyDetailOpen" wide width="92vw" :title="`导入明细 - ${historyDetailJob?.id || ''}`" @close="historyDetailOpen = false">
+    <div class="toolbar" style="padding:0;border:0">
+      <strong>{{ historyDetailGrouped ? `成功记录（${groupedHistoryDetailSuccess.length} 个款号 / ${historyDetailSuccess.length} 行）` : `成功记录（${historyDetailSuccess.length} 行）` }}</strong>
+      <button class="button secondary" style="padding:2px 10px" @click="historyDetailGrouped = !historyDetailGrouped">{{ historyDetailGrouped ? '查看逐行数据' : '查看聚合数据' }}</button>
+    </div>
+    <div v-if="historyDetailGrouped" class="table-wrap check-preview" style="max-height:32vh;overflow:auto"><table><thead><tr><th>行号</th><th>产品名称</th><th>款号</th><th>款式</th><th>工序号</th><th>工序名称</th><th>工序描述</th></tr></thead><tbody><tr v-for="(row, index) in groupedHistoryDetailSuccess" :key="index"><td>{{ row.row_no }}</td><td>{{ row.product_name }}</td><td>{{ row.product_code }}</td><td>{{ row.style_name }}</td><td>{{ row.sequence_no }}</td><td class="process-cell">{{ row.process_name }}</td><td>{{ row.description }}</td></tr></tbody></table><PageState :empty="!groupedHistoryDetailSuccess.length" /></div>
+    <div v-else class="table-wrap check-preview" style="max-height:32vh;overflow:auto"><table><thead><tr><th>行号</th><th>产品名称</th><th>款号</th><th>款式</th><th>工序号</th><th>工序名称</th><th>单价</th><th>工序描述</th></tr></thead><tbody><tr v-for="(row, index) in historyDetailSuccess" :key="index"><td>{{ row.row_no }}</td><td>{{ row.product_name }}</td><td>{{ row.product_code }}</td><td>{{ row.style_name }}</td><td>{{ row.sequence_no }}</td><td>{{ row.process_name }}</td><td>{{ row.unit_price }}</td><td>{{ row.description }}</td></tr></tbody></table><PageState :empty="!historyDetailSuccess.length" /></div>
+    <div class="toolbar" style="padding:0;border:0;margin-top:12px"><strong class="text-danger">失败记录（{{ historyDetailFailed.length }}）</strong></div>
+    <div class="table-wrap check-preview" style="max-height:24vh;overflow:auto"><table><thead><tr><th>行号</th><th>字段</th><th>错误</th><th>原值</th></tr></thead><tbody><tr v-for="(row, index) in historyDetailFailed" :key="index"><td>{{ row.row_no }}</td><td>{{ row.field }}</td><td class="text-danger">{{ row.message }}</td><td>{{ row.raw_value }}</td></tr></tbody></table><PageState :empty="!historyDetailFailed.length" /></div>
+    <template #footer>
+      <button class="button secondary" @click="historyDetailOpen = false">关闭</button>
+      <button v-if="canDeleteImport && historyDetailSuccess.length" class="button" @click="commitHistoryImport(historyDetailJob)">{{ historyDetailJob?.status === 'committed' || historyDetailJob?.status === 'reverted' ? '更新导入数据' : '导入' }}</button>
+    </template>
+  </ModalDialog>
+
   <ModalDialog v-if="processPickerOpen" wide title="选择工序" @close="processPickerOpen = false">
-    <div class="process-picker-toolbar"><input v-model.trim="processPickerKeyword" class="search-input" placeholder="检索工序编号或名称"><span class="text-muted">可多选，已添加到绘图区的工序不再显示</span></div>
+    <div class="process-picker-toolbar">
+      <input v-model.trim="processPickerKeyword" class="search-input" placeholder="检索工序编号或名称">
+      <span class="text-muted">可多选，可新建工序</span>
+      <button v-if="canProcessWrite" class="button secondary" @click="pickerNewOpen = !pickerNewOpen">{{ pickerNewOpen ? '收起新建' : '+ 新建工序' }}</button>
+    </div>
+    <div v-if="pickerNewOpen" class="picker-new-form">
+      <div class="picker-new-row"><label>工序名称<input v-model.trim="pickerNewForm.name" class="cell-input" placeholder="例如 车耳朵"></label><label>编码(可选)<input v-model.trim="pickerNewForm.process_code" class="cell-input" placeholder="留空自动生成"></label></div>
+      <div class="picker-new-row"><label>默认工价<input v-model.trim="pickerNewForm.default_unit_price" class="cell-input" placeholder="0.00"></label><label>报工配比<input v-model.trim="pickerNewForm.default_report_ratio" class="cell-input" placeholder="1"></label></div>
+      <div v-if="error" class="notice error" style="margin:4px 0">{{ error }}</div>
+      <div class="picker-new-actions"><button class="button" :disabled="saving" @click="createProcessFromPicker">创建并选中</button></div>
+    </div>
     <div class="process-picker-list">
       <label v-for="p in availableProcessOptions" :key="p.value" class="process-picker-item">
         <input type="checkbox" :checked="processPickerSelected.includes(p.value)" @change="toggleProcessPick(p.value, ($event.target as HTMLInputElement).checked)">
@@ -686,6 +865,10 @@ onUnmounted(() => {
 .ctx-menu button.text-danger{color:#d92d20}
 .process-picker-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
 .process-picker-toolbar .search-input{flex:1;min-width:240px}
+.picker-new-form{border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px;background:var(--panel-soft,#f8fafc)}
+.picker-new-row{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.picker-new-row label{flex:1;min-width:180px;font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+.picker-new-actions{display:flex;justify-content:flex-end;margin-top:4px}
 .process-picker-list{display:grid;grid-template-columns:repeat(2,1fr);gap:8px 16px;max-height:420px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:10px}
 .process-picker-item{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
 .process-picker-item input{width:14px;height:14px;min-width:0}

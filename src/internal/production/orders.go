@@ -131,15 +131,34 @@ func registerOrders(api *httpapi.API) {
 			return httpapi.Error(400, "VALIDATION_ERROR", "产品名称不能为空")
 		}
 		var id string
-		if err := api.DBW.QueryRow(r.Context(), `SELECT id FROM product WHERE tenant_id=$1 AND name=$2 LIMIT 1`, p.TenantID, name).Scan(&id); err == nil {
+		if err := api.DBW.QueryRow(r.Context(), `SELECT id FROM product WHERE tenant_id=$1 AND lower(btrim(name))=lower(btrim($2)) LIMIT 1`, p.TenantID, name).Scan(&id); err == nil {
 			return httpapi.JSON(w, 200, map[string]any{"id": id, "created": false})
-		} else if err != pgx.ErrNoRows {
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		usedNames := map[string]bool{}
+		nameRows, err := api.DBW.Query(r.Context(), `SELECT lower(btrim(name)) FROM product WHERE tenant_id=$1`, p.TenantID)
+		if err != nil {
+			return err
+		}
+		for nameRows.Next() {
+			var existing string
+			if err := nameRows.Scan(&existing); err != nil {
+				nameRows.Close()
+				return err
+			}
+			usedNames[existing] = true
+		}
+		nameRows.Close()
+		finalName, renamed := nextAvailableCode(name, usedNames)
+		remark := ""
+		if renamed {
+			remark = "产品名称重复，系统生成 " + finalName
 		}
 		id, now := platform.ID(), platform.Now()
 		code := "PRD" + fmt.Sprintf("%d", now)
-		_, err := api.DBW.Exec(r.Context(), `INSERT INTO product(tenant_id,id,product_code,name,unit,status,created_at,created_by,created_node,updated_at,updated_by,updated_node)
-			VALUES($1,$2,$3,$4,'件','draft',$5,$6,$7,$5,$6,$7)`, p.TenantID, id, code, name, now, p.UserID, api.Config.NodeID)
+		_, err = api.DBW.Exec(r.Context(), `INSERT INTO product(tenant_id,id,product_code,name,unit,remark,status,created_at,created_by,created_node,updated_at,updated_by,updated_node)
+			VALUES($1,$2,$3,$4,'件',$5,'draft',$6,$7,$8,$6,$7,$8)`, p.TenantID, id, code, finalName, nullableString(remark), now, p.UserID, api.Config.NodeID)
 		if err != nil {
 			return err
 		}

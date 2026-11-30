@@ -54,6 +54,7 @@ func Register(api *httpapi.API) {
 
 type productInput struct {
 	ProductCode          string  `json:"product_code"`
+	ShortCode            *string `json:"short_code"`
 	Name                 string  `json:"name"`
 	Spec                 *string `json:"spec"`
 	Unit                 string  `json:"unit"`
@@ -88,8 +89,8 @@ func registerCatalog(api *httpapi.API) {
 			}
 		}
 		id, now := platform.ID(), platform.Now()
-		_, err := dwExecOne(r, api, p, `INSERT INTO product(tenant_id,id,product_code,name,spec,unit,category_id,accessory_combination,customer_id,development_date,sale_price,remark,created_at,created_by,created_node,updated_at,updated_by,updated_node)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$13,$14,$15)`, p.TenantID, id, in.ProductCode, in.Name, in.Spec, in.Unit, in.CategoryID, in.AccessoryCombination, in.CustomerID, in.DevelopmentDate, in.SalePrice, in.Remark, now, p.UserID, api.Config.NodeID)
+		_, err := dwExecOne(r, api, p, `INSERT INTO product(tenant_id,id,product_code,short_code,name,spec,unit,category_id,accessory_combination,customer_id,development_date,sale_price,remark,created_at,created_by,created_node,updated_at,updated_by,updated_node)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$15,$16,$17)`, p.TenantID, id, in.ProductCode, in.ShortCode, in.Name, in.Spec, in.Unit, in.CategoryID, in.AccessoryCombination, in.CustomerID, in.DevelopmentDate, in.SalePrice, in.Remark, now, p.UserID, api.Config.NodeID)
 		if err != nil {
 			return httpapi.Error(409, "DUPLICATE_PRODUCT", "产品编号已存在")
 		}
@@ -111,7 +112,7 @@ func registerCatalog(api *httpapi.API) {
 				AND pr.style_no ILIKE $%d))`, len(args), len(args), len(args))
 		}
 		args = append(args, limit+1)
-		rows, err := api.DB.Query(r.Context(), fmt.Sprintf(`SELECT p.id,p.product_code,p.name,p.spec,p.unit,p.status,p.version,
+		rows, err := api.DB.Query(r.Context(), fmt.Sprintf(`SELECT p.id,p.product_code,p.short_code,p.name,p.spec,p.unit,p.status,p.version,
 			(SELECT string_agg(DISTINCT NULLIF(pr.style_no,''), '、' ORDER BY NULLIF(pr.style_no,''))
 				FROM project pr WHERE pr.tenant_id=p.tenant_id
 				AND (pr.product_id=p.id OR (pr.product_id IS NULL AND pr.product_name=p.name))) AS style_no,
@@ -128,13 +129,13 @@ func registerCatalog(api *httpapi.API) {
 		items := []map[string]any{}
 		for rows.Next() {
 			var id, code, name, unit, status, price string
-			var spec, imageID, configurerName, styleNos *string
+			var spec, shortCode, imageID, configurerName, styleNos *string
 			var configuredAt *int64
 			var version, count int64
-			if err := rows.Scan(&id, &code, &name, &spec, &unit, &status, &version, &styleNos, &imageID, &count, &price, &configurerName, &configuredAt); err != nil {
+			if err := rows.Scan(&id, &code, &shortCode, &name, &spec, &unit, &status, &version, &styleNos, &imageID, &count, &price, &configurerName, &configuredAt); err != nil {
 				return err
 			}
-			items = append(items, map[string]any{"id": id, "product_code": code, "name": name, "spec": spec, "unit": unit, "status": status, "version": version, "style_no": styleNos, "image_attachment_id": imageID, "process_count": count, "theoretical_price": price, "configurer_name": configurerName, "configured_at": configuredAt})
+			items = append(items, map[string]any{"id": id, "product_code": code, "short_code": shortCode, "name": name, "spec": spec, "unit": unit, "status": status, "version": version, "style_no": styleNos, "image_attachment_id": imageID, "process_count": count, "theoretical_price": price, "configurer_name": configurerName, "configured_at": configuredAt})
 		}
 		hasMore := len(items) > limit
 		if hasMore {
@@ -165,6 +166,7 @@ func registerCatalog(api *httpapi.API) {
 		var in struct {
 			Version   int64   `json:"version"`
 			Name      string  `json:"name"`
+			ShortCode *string `json:"short_code"`
 			Spec      *string `json:"spec"`
 			Unit      string  `json:"unit"`
 			SalePrice *string `json:"sale_price"`
@@ -188,7 +190,7 @@ func registerCatalog(api *httpapi.API) {
 		if err := copyProductRoutes(r.Context(), dwQ(tx), p.TenantID, r.PathValue("id"), current, current+1); err != nil {
 			return err
 		}
-		if err := dualwrite.ExecBoth(r.Context(), tx, `UPDATE product SET name=$1,spec=$2,unit=$3,sale_price=$4,remark=$5,version=$6,updated_at=$7,updated_by=$8,updated_node=$9 WHERE tenant_id=$10 AND id=$11`, in.Name, in.Spec, in.Unit, in.SalePrice, in.Remark, current+1, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id")); err != nil {
+		if err := dualwrite.ExecBoth(r.Context(), tx, `UPDATE product SET name=$1,short_code=$2,spec=$3,unit=$4,sale_price=$5,remark=$6,version=$7,updated_at=$8,updated_by=$9,updated_node=$10 WHERE tenant_id=$11 AND id=$12`, in.Name, in.ShortCode, in.Spec, in.Unit, in.SalePrice, in.Remark, current+1, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, r.PathValue("id")); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {
@@ -361,7 +363,7 @@ func registerCatalog(api *httpapi.API) {
 		if err := api.DB.QueryRow(r.Context(), `SELECT version FROM product WHERE tenant_id=$1 AND id=$2`, p.TenantID, r.PathValue("id")).Scan(&version); err != nil {
 			return err
 		}
-		rows, err := api.DB.Query(r.Context(), `SELECT pp.id,pp.process_id,pd.process_code,pd.name,pp.sequence_no,pp.unit_price::text,pp.report_ratio::text,
+		rows, err := api.DB.Query(r.Context(), `SELECT pp.id,pp.node_key,pp.process_id,pd.process_code,pd.name,pp.sequence_no,pp.unit_price::text,pp.report_ratio::text,
 			pp.department_id,pp.standard_work_seconds,pp.is_parallel,pp.is_critical,pp.is_required,pp.remark,pp.node_x,pp.node_y
 			FROM product p JOIN product_process pp ON pp.tenant_id=p.tenant_id AND pp.product_id=p.id AND pp.product_version=p.version
 			JOIN process_definition pd ON pd.tenant_id=pp.tenant_id AND pd.id=pp.process_id WHERE p.tenant_id=$1 AND p.id=$2 ORDER BY pp.sequence_no`, p.TenantID, r.PathValue("id"))
@@ -372,22 +374,22 @@ func registerCatalog(api *httpapi.API) {
 		items := []map[string]any{}
 		total := decimal.Zero
 		for rows.Next() {
-			var id, processID, code, name, unitPrice, ratio string
+			var id, nodeKey, processID, code, name, unitPrice, ratio string
 			var sequence, nodeX, nodeY int
 			var department, remark *string
 			var seconds int64
 			var parallel, critical, required bool
-			if err := rows.Scan(&id, &processID, &code, &name, &sequence, &unitPrice, &ratio, &department, &seconds, &parallel, &critical, &required, &remark, &nodeX, &nodeY); err != nil {
+			if err := rows.Scan(&id, &nodeKey, &processID, &code, &name, &sequence, &unitPrice, &ratio, &department, &seconds, &parallel, &critical, &required, &remark, &nodeX, &nodeY); err != nil {
 				return err
 			}
 			price, _ := decimal.NewFromString(unitPrice)
 			rate, _ := decimal.NewFromString(ratio)
 			total = total.Add(price.Mul(rate))
-			items = append(items, map[string]any{"id": id, "process_id": processID, "process_code": code, "name": name, "sequence_no": sequence, "unit_price": unitPrice, "report_ratio": ratio, "department_id": department, "standard_work_seconds": seconds, "is_parallel": parallel, "is_critical": critical, "is_required": required, "remark": remark, "node_x": nodeX, "node_y": nodeY})
+			items = append(items, map[string]any{"id": id, "node_key": nodeKey, "process_id": processID, "process_code": code, "name": name, "sequence_no": sequence, "unit_price": unitPrice, "report_ratio": ratio, "department_id": department, "standard_work_seconds": seconds, "is_parallel": parallel, "is_critical": critical, "is_required": required, "remark": remark, "node_x": nodeX, "node_y": nodeY})
 		}
 		edges := []map[string]any{}
-		/* from_id/to_id 存的是 product_process.id，JOIN 回 process_id 供前端节点匹配 */
-		edgeRows, err := api.DB.Query(r.Context(), `SELECT e.id,fp.process_id,tp.process_id FROM product_process_edge e
+		/* from_id/to_id 存的是 product_process.id，JOIN 回 node_key 供前端节点匹配 */
+		edgeRows, err := api.DB.Query(r.Context(), `SELECT e.id,fp.node_key,tp.node_key FROM product_process_edge e
 			JOIN product_process fp ON fp.tenant_id=e.tenant_id AND fp.id=e.from_id
 			JOIN product_process tp ON tp.tenant_id=e.tenant_id AND tp.id=e.to_id
 			WHERE e.tenant_id=$1 AND e.product_id=$2 AND e.product_version=$3 ORDER BY e.id`, p.TenantID, r.PathValue("id"), version)
@@ -415,6 +417,7 @@ func registerCatalog(api *httpapi.API) {
 
 type routeItem struct {
 	ID                  string  `json:"id"`
+	NodeKey             string  `json:"node_key"`
 	ProcessID           string  `json:"process_id"`
 	SequenceNo          int     `json:"sequence_no"`
 	UnitPrice           string  `json:"unit_price"`
@@ -444,19 +447,35 @@ func saveProductProcesses(w http.ResponseWriter, r *http.Request, p auth.Princip
 	if err := httpapi.Decode(r, &in); err != nil {
 		return err
 	}
-	/* 节点以 process_id 为唯一标识（产品版本内唯一）；保留 sequence_no>=1 兼容旧逻辑 */
-	processes := map[string]bool{}
+	/* 节点以 node_key 为唯一标识；旧客户端未传时按唯一 process_id 兼容 */
+	nodeKeys := map[string]bool{}
+	processUsage := map[string]int{}
 	for _, item := range in.Items {
+		processUsage[item.ProcessID]++
+	}
+	for i := range in.Items {
+		item := &in.Items[i]
 		price, err1 := decimal.NewFromString(item.UnitPrice)
 		ratio, err2 := decimal.NewFromString(item.ReportRatio)
-		if item.ProcessID == "" || item.SequenceNo < 1 || processes[item.ProcessID] || err1 != nil || err2 != nil || price.IsNegative() || !ratio.IsPositive() {
+		if item.ProcessID == "" || item.SequenceNo < 1 || err1 != nil || err2 != nil || price.IsNegative() || !ratio.IsPositive() {
 			return httpapi.Error(400, "INVALID_ROUTE", "工序、序号、工价或配比不合法")
 		}
-		processes[item.ProcessID] = true
+		key := strings.TrimSpace(item.NodeKey)
+		if key == "" {
+			if processUsage[item.ProcessID] > 1 {
+				return httpapi.Error(400, "INVALID_ROUTE", "重复工序必须传 node_key")
+			}
+			key = item.ProcessID
+		}
+		if nodeKeys[key] {
+			return httpapi.Error(400, "INVALID_ROUTE", "节点标识重复: "+key)
+		}
+		item.NodeKey = key
+		nodeKeys[key] = true
 	}
 	/* 显式校验工序定义存在，避免数据库外键错误被笼统报成"工序引用无效" */
-	processIDs := make([]string, 0, len(processes))
-	for pid := range processes {
+	processIDs := make([]string, 0, len(processUsage))
+	for pid := range processUsage {
 		processIDs = append(processIDs, pid)
 	}
 	validProcesses := map[string]bool{}
@@ -489,36 +508,50 @@ func saveProductProcesses(w http.ResponseWriter, r *http.Request, p auth.Princip
 			return httpapi.Error(400, "INVALID_ROUTE", fmt.Sprintf("工序 %s 不存在或已删除，请重新选择", pid))
 		}
 	}
-	/* edges 端点必须是本次提交的 process_id，且无自环、无重复边 */
+	/* edges 端点兼容 node_key 与旧 process_id；重复工序必须使用 node_key */
 	edgeSeen := map[string]bool{}
 	adj := map[string][]string{}
 	indeg := map[string]int{}
-	for pid := range processes {
-		indeg[pid] = 0
+	nodeKeyByProcess := map[string]string{}
+	for _, item := range in.Items {
+		if processUsage[item.ProcessID] == 1 {
+			nodeKeyByProcess[item.ProcessID] = item.NodeKey
+		}
 	}
+	for key := range nodeKeys {
+		indeg[key] = 0
+	}
+	resolveNode := func(endpoint string) (string, bool) {
+		if nodeKeys[endpoint] {
+			return endpoint, true
+		}
+		if key, ok := nodeKeyByProcess[endpoint]; ok {
+			return key, true
+		}
+		return "", false
+	}
+	type resolvedEdge struct{ From, To string }
+	normalizedEdges := []resolvedEdge{}
 	for _, e := range in.Edges {
-		if e.From == "" || e.To == "" || e.From == e.To {
+		from, fromOK := resolveNode(e.From)
+		to, toOK := resolveNode(e.To)
+		if !fromOK || !toOK || from == to {
 			return httpapi.Error(400, "INVALID_EDGE", "工序连线端点不合法")
 		}
-		if !processes[e.From] {
-			return httpapi.Error(400, "INVALID_EDGE", "工序连线起点不存在")
-		}
-		if !processes[e.To] {
-			return httpapi.Error(400, "INVALID_EDGE", "工序连线终点不存在")
-		}
-		key := e.From + ">" + e.To
+		key := from + ">" + to
 		if edgeSeen[key] {
 			return httpapi.Error(400, "INVALID_EDGE", "工序连线重复")
 		}
 		edgeSeen[key] = true
-		adj[e.From] = append(adj[e.From], e.To)
-		indeg[e.To]++
+		normalizedEdges = append(normalizedEdges, resolvedEdge{From: from, To: to})
+		adj[from] = append(adj[from], to)
+		indeg[to]++
 	}
 	/* Kahn 拓扑排序检测有向环 */
 	queue := []string{}
-	for pid := range processes {
-		if indeg[pid] == 0 {
-			queue = append(queue, pid)
+	for key := range nodeKeys {
+		if indeg[key] == 0 {
+			queue = append(queue, key)
 		}
 	}
 	visited := 0
@@ -533,7 +566,7 @@ func saveProductProcesses(w http.ResponseWriter, r *http.Request, p auth.Princip
 			}
 		}
 	}
-	if visited != len(processes) {
+	if visited != len(nodeKeys) {
 		return httpapi.Error(400, "CYCLE_IN_ROUTE", "工序拓扑存在循环依赖，请检查连线")
 	}
 	tx, err := dwBegin(r.Context(), api, p.TenantID)
@@ -560,20 +593,20 @@ func saveProductProcesses(w http.ResponseWriter, r *http.Request, p auth.Princip
 	if err = dualwrite.ExecBoth(r.Context(), tx, `DELETE FROM product_process WHERE tenant_id=$1 AND product_id=$2 AND product_version=$3`, p.TenantID, r.PathValue("id"), newVersion); err != nil {
 		return err
 	}
-	/* process_id -> 新生成的 product_process.id，供 edges 与画布坐标落库 */
-	ppIDByProcess := map[string]string{}
+	/* node_key -> 新生成的 product_process.id，供 edges 与画布坐标落库 */
+	ppIDByNode := map[string]string{}
 	for _, item := range in.Items {
 		ppID := platform.ID()
-		ppIDByProcess[item.ProcessID] = ppID
-		if err = dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO product_process(tenant_id,id,product_id,product_version,process_id,sequence_no,unit_price,report_ratio,department_id,standard_work_seconds,is_parallel,is_critical,is_required,remark,created_by,node_x,node_y)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`, p.TenantID, ppID, r.PathValue("id"), newVersion, item.ProcessID, item.SequenceNo, item.UnitPrice, item.ReportRatio, item.DepartmentID, item.StandardWorkSeconds, item.IsParallel, item.IsCritical, item.IsRequired, item.Remark, p.UserID, item.NodeX, item.NodeY); err != nil {
+		ppIDByNode[item.NodeKey] = ppID
+		if err = dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO product_process(tenant_id,id,product_id,product_version,process_id,sequence_no,unit_price,report_ratio,department_id,standard_work_seconds,is_parallel,is_critical,is_required,remark,created_by,node_x,node_y,node_key)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`, p.TenantID, ppID, r.PathValue("id"), newVersion, item.ProcessID, item.SequenceNo, item.UnitPrice, item.ReportRatio, item.DepartmentID, item.StandardWorkSeconds, item.IsParallel, item.IsCritical, item.IsRequired, item.Remark, p.UserID, item.NodeX, item.NodeY, item.NodeKey); err != nil {
 			return httpapi.Error(400, "INVALID_ROUTE", "工序引用无效: "+err.Error())
 		}
 	}
 	/* 写入 DAG 边：from/to 用 product_process.id */
-	for _, e := range in.Edges {
+	for _, e := range normalizedEdges {
 		if err = dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO product_process_edge(tenant_id,id,product_id,product_version,from_id,to_id,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-			p.TenantID, platform.ID(), r.PathValue("id"), newVersion, ppIDByProcess[e.From], ppIDByProcess[e.To], platform.Now()); err != nil {
+			p.TenantID, platform.ID(), r.PathValue("id"), newVersion, ppIDByNode[e.From], ppIDByNode[e.To], platform.Now()); err != nil {
 			return err
 		}
 	}
@@ -725,8 +758,11 @@ func registerProcessDefinitions(api *httpapi.API) {
 var imageViewTypes = map[string]bool{"standard": true, "front": true, "side": true, "back": true, "top": true, "bottom": true, "interior": true, "other": true}
 
 func copyProductRoutes(ctx context.Context, tx pgx.Tx, tenantID, productID string, oldVersion, newVersion int64) error {
-	_, err := tx.Exec(ctx, `INSERT INTO product_process(tenant_id,id,product_id,product_version,process_id,sequence_no,unit_price,report_ratio,department_id,standard_work_seconds,is_parallel,is_critical,is_required,defect_config,remark)
-		SELECT tenant_id,md5(id||random()::text),product_id,$2::bigint,process_id,sequence_no,unit_price,report_ratio,department_id,standard_work_seconds,is_parallel,is_critical,is_required,defect_config,remark FROM product_process WHERE tenant_id=$1 AND product_id=$3 AND product_version=$4`, tenantID, newVersion, productID, oldVersion)
+	_, err := tx.Exec(ctx, `WITH source AS (
+		SELECT *, md5(id||random()::text) AS new_id FROM product_process WHERE tenant_id=$1 AND product_id=$3 AND product_version=$4
+	)
+	INSERT INTO product_process(tenant_id,id,product_id,product_version,process_id,sequence_no,unit_price,report_ratio,department_id,standard_work_seconds,is_parallel,is_critical,is_required,defect_config,remark,node_key,work_instruction,equipment_name,process_category,node_x,node_y)
+		SELECT tenant_id,new_id,product_id,$2::bigint,process_id,sequence_no,unit_price,report_ratio,department_id,standard_work_seconds,is_parallel,is_critical,is_required,defect_config,remark,new_id,work_instruction,equipment_name,process_category,node_x,node_y FROM source`, tenantID, newVersion, productID, oldVersion)
 	return err
 }
 

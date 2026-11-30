@@ -32,6 +32,12 @@
 /* 入库明细列：列宽与固定列由 MaterialReceiptsPage 内联 style 动态控制 */
 .receipt-lines td > input.cell-input{width:100%;min-width:0;box-sizing:border-box}
 .receipt-lines td > input.cell-input.half{width:calc(50% - 3px);margin-right:6px}
+.check-preview{scrollbar-gutter:stable}
+.check-preview table{width:100%;min-width:1180px;border-collapse:separate;border-spacing:0}
+.check-preview th,.check-preview td{background:#fff;white-space:nowrap}
+.check-preview thead th{position:sticky;top:0;z-index:5;background:#eaf3ff;box-shadow:0 1px 0 var(--border,#dbe4f0)}
+.check-preview tbody tr:hover td{background:#f9fbff}
+.check-preview td.process-cell{white-space:normal;word-break:break-all;width:520px;max-width:520px;min-width:520px;display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden;line-height:1.5}
 /* 网页端最小字号 12pt = 16px */
 html,body,#app{font-size:16px}
 *,*::before,*::after{font-size:16px !important}

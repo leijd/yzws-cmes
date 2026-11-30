@@ -151,6 +151,12 @@ func createMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Reques
 		return appErr
 	}
 	status, confirmStatus := "posted", "none"
+	if in.OperatorEmployeeID != nil && strings.TrimSpace(*in.OperatorEmployeeID) != "" {
+		var operatorStatus string
+		if err := tx.QueryRow(r.Context(), "SELECT status FROM employee WHERE tenant_id=$1 AND id=$2", p.TenantID, *in.OperatorEmployeeID).Scan(&operatorStatus); err != nil || operatorStatus != "active" {
+			return httpapi.Error(400, "INVALID_OPERATOR", "经办人不存在或已停用")
+		}
+	}
 	var receiverID *string
 	if in.ReceiverEmployeeID != nil && strings.TrimSpace(*in.ReceiverEmployeeID) != "" {
 		var receiverStatus string
@@ -163,7 +169,7 @@ func createMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Reques
 	id, now := platform.ID(), platform.Now()
 	if _, err := tx.Exec(r.Context(), `INSERT INTO material_issue(tenant_id,id,issue_no,issue_date,work_order_id,project_id,warehouse_id,material_id,qty,unit,purpose,operator_employee_id,receiver_employee_id,status,confirm_status,remark,version,created_at,created_by,created_node,updated_at,updated_by,updated_node)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,1,$17,$18,$19,$17,$18,$19)`, p.TenantID, id, in.IssueNo, in.IssueDate, in.WorkOrderID, projectID, in.WarehouseID, in.MaterialID, qty.StringFixed(6), materialUnit, in.Purpose, in.OperatorEmployeeID, receiverID, status, confirmStatus, in.Remark, now, p.UserID, api.Config.NodeID); err != nil {
-		return httpapi.Error(http.StatusConflict, "DUPLICATE_OR_INVALID_REFERENCE", "领料单号重复或引用数据无效")
+		return httpapi.DBWriteError(err, "dualwrite")
 	}
 	if status == "posted" {
 		if _, err := tx.Exec(r.Context(), `INSERT INTO inventory_ledger(tenant_id,id,warehouse_id,inventory_type,source_type,source_id,material_id,qty_delta,occurred_at,created_at)

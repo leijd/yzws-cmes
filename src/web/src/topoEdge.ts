@@ -12,7 +12,6 @@ type Attachment = { edge: TopoEdgeLike; peer: TopoBox; kind: 'from' | 'to' }
 
 const GAP = 6
 const PAD = 12
-const SIDES: Side[] = ['right', 'left', 'bottom', 'top']
 
 /** 双向连线中固定一条作为次线，用于换边、错开锚点和着色 */
 export function isBidirectionalSecondary(edge: TopoEdgeLike, allEdges: TopoEdgeLike[] = []): boolean {
@@ -71,8 +70,7 @@ function segmentsIntersect(a: Point, b: Point, c: Point, d: Point) {
   return onSegment(a, b, c) || onSegment(a, b, d) || onSegment(c, d, a) || onSegment(c, d, b)
 }
 
-function curveIntersectsRect(c: Curve, r: Rect, steps = 48) {
-  const pts = sampleCurve(c, steps)
+function curveIntersectsRect(pts: Point[], r: Rect) {
   const corners = [
     { x: r.left, y: r.top }, { x: r.right, y: r.top },
     { x: r.right, y: r.bottom }, { x: r.left, y: r.bottom },
@@ -87,11 +85,25 @@ function curveIntersectsRect(c: Curve, r: Rect, steps = 48) {
   return false
 }
 
-function curveCrossings(c: Curve, others: Curve[]) {
-  const a = sampleCurve(c, 24)
+type SampledCurve = { pts: Point[]; minX: number; minY: number; maxX: number; maxY: number }
+function sampleCurveWithBounds(c: Curve, steps = 24): SampledCurve {
+  const pts = sampleCurve(c, steps)
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x
+    if (p.x > maxX) maxX = p.x
+    if (p.y < minY) minY = p.y
+    if (p.y > maxY) maxY = p.y
+  }
+  return { pts, minX, minY, maxX, maxY }
+}
+function curveCrossings(aCurve: SampledCurve, others: SampledCurve[]) {
+  const a = aCurve.pts
   let count = 0
   for (const other of others) {
-    const b = sampleCurve(other, 24)
+    // 包围盒不相交则跳过，避免逐段检测
+    if (aCurve.maxX < other.minX || aCurve.minX > other.maxX || aCurve.maxY < other.minY || aCurve.minY > other.maxY) continue
+    const b = other.pts
     outer: for (let i = 2; i < a.length - 2; i++) {
       for (let j = 2; j < b.length - 2; j++) {
         if (segmentsIntersect(a[i - 1], a[i], b[j - 1], b[j])) { count++; break outer }
@@ -142,7 +154,12 @@ function endAngle(c: Curve): number {
 function preferredSides(a: TopoBox, b: TopoBox): [Side, Side] {
   const dx = (b.x + b.width / 2) - (a.x + a.width / 2)
   const dy = (b.y + b.height / 2) - (a.y + a.height / 2)
-  if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? ['right', 'left'] : ['left', 'right']
+  // 用节点边界之间的实际间距判断哪一侧的连接点更近，而非仅比较中心距离：
+  // 水平间距 = 两框水平方向的最小间隙，垂直间距同理；间距小的方向优先。
+  const gapX = Math.abs(dx) - (a.width + b.width) / 2
+  const gapY = Math.abs(dy) - (a.height + b.height) / 2
+  // 只有水平方向确实分开（不重叠）才考虑水平侧；否则选垂直侧，避免绕远/穿框。
+  if (gapX >= 0 && (gapY < 0 || gapX <= gapY)) return dx >= 0 ? ['right', 'left'] : ['left', 'right']
   return dy >= 0 ? ['bottom', 'top'] : ['top', 'bottom']
 }
 
@@ -225,30 +242,37 @@ function resolveCurve(edge: TopoEdgeLike, boxes: TopoBox[], allEdges: TopoEdgeLi
   const bias = reverse ? (secondary ? 0.18 : -0.18) : 0
   const obstacles = boxes.filter(x => x.id !== a.id && x.id !== b.id).map(rectOf)
   const otherCurves = considerCrossings
-    ? (precomputed || []).filter(r => r.edge !== edge).map(r => r.curve)
+    ? (precomputed || []).filter(r => r.edge !== edge).map(r => sampleCurveWithBounds(r.curve, 24))
     : []
-  const factors = [0.3, 0.55, 0.85, 1.2]
+  const factors = [0.4, 0.8, 1.2]
+  // 候选侧边组合精简为：首选、首选翻边、备选；避免 4x4=16 种全组合
+  const sidePairs: [Side, Side][] = [
+    preferred,
+    [preferred[1], preferred[0]],
+    alternative,
+  ]
   let best: Curve | null = null
   let bestFrom: Side = preferred[0]
   let bestTo: Side = preferred[1]
   let bestScore = Infinity
-  for (const fromSide of SIDES) {
-    for (const toSide of SIDES) {
-      const fromSlot = sideSlot(edge, boxes, allEdges, fromSide, 'from', chosen)
-      const toSlot = sideSlot(edge, boxes, allEdges, toSide, 'to', chosen)
-      for (const factor of factors) {
-        const curve = curveBetween(a, b, fromSide, toSide, factor, fromSlot, toSlot, bias)
-        const points = sampleCurve(curve, 40)
-        let collisions = 0
-        for (const r of obstacles) {
-          if (curveIntersectsRect(curve, r)) { collisions++; break }
-        }
-        const crossings = considerCrossings ? curveCrossings(curve, otherCurves) : 0
-        const penalty = (fromSide === preferred[0] ? 0 : 1) + (toSide === preferred[1] ? 0 : 1)
-        const separation = secondary && fromSide === alternative[0] && toSide === alternative[1] ? -8000 : 0
-        const score = collisions * 12000 + crossings * 2500 + penalty * 500 + separation + pathLength(points) + factor * 10
-        if (score < bestScore) { bestScore = score; best = curve; bestFrom = fromSide; bestTo = toSide }
+  for (const [fromSide, toSide] of sidePairs) {
+    const fromSlot = sideSlot(edge, boxes, allEdges, fromSide, 'from', chosen)
+    const toSlot = sideSlot(edge, boxes, allEdges, toSide, 'to', chosen)
+    for (const factor of factors) {
+      const curve = curveBetween(a, b, fromSide, toSide, factor, fromSlot, toSlot, bias)
+      const sampled = sampleCurveWithBounds(curve, 24)
+      const points = sampled.pts
+      let collisions = 0
+      for (const r of obstacles) {
+        if (curveIntersectsRect(points, r)) { collisions++; break }
       }
+      const crossings = considerCrossings ? curveCrossings(sampled, otherCurves) : 0
+      const penalty = (fromSide === preferred[0] ? 0 : 1) + (toSide === preferred[1] ? 0 : 1)
+      // 双向次线靠 bias 反向弯曲即可错开；仅在首选侧边确实碰撞/交叉时才改用备选，
+      // 不能为了“分离”强制走远路。给备选一个很小的偏好，让路径长度主导。
+      const separation = secondary && fromSide === alternative[0] && toSide === alternative[1] ? -300 : 0
+      const score = collisions * 12000 + crossings * 2500 + penalty * 700 + separation + pathLength(points) + factor * 10
+      if (score < bestScore) { bestScore = score; best = curve; bestFrom = fromSide; bestTo = toSide }
     }
   }
   return { edge, curve: best!, fromSide: bestFrom, toSide: bestTo }
@@ -278,4 +302,23 @@ export function topoEdgeGeometry(edge: TopoEdgeLike, boxes: TopoBox[], allEdges?
     chosen.get(toKey)!.push({ edge: r.edge, peer: source, kind: 'to' })
   })
   return toGeometry(resolveCurve(edge, boxes, all, true, chosen, baseRoutes).curve)
+}
+
+/** 批量计算所有边的几何：baseRoutes/chosen 只算一次，避免逐边 O(E²) 重复计算导致大图卡死 */
+export function topoAllEdgeGeometries(edges: TopoEdgeLike[], boxes: TopoBox[]): EdgeGeometry[] {
+  const valid = edges.filter(e => boxes.some(x => x.id === e.from) && boxes.some(x => x.id === e.to))
+  const baseRoutes = valid.map(e => resolveCurve(e, boxes, valid, false))
+  const chosen = new Map<string, Attachment[]>()
+  baseRoutes.forEach(r => {
+    const source = boxes.find(x => x.id === r.edge.from)
+    const target = boxes.find(x => x.id === r.edge.to)
+    if (!source || !target) return
+    const fromKey = sideKey(source.id, r.fromSide)
+    const toKey = sideKey(target.id, r.toSide)
+    if (!chosen.has(fromKey)) chosen.set(fromKey, [])
+    if (!chosen.has(toKey)) chosen.set(toKey, [])
+    chosen.get(fromKey)!.push({ edge: r.edge, peer: target, kind: 'from' })
+    chosen.get(toKey)!.push({ edge: r.edge, peer: source, kind: 'to' })
+  })
+  return valid.map(e => toGeometry(resolveCurve(e, boxes, valid, true, chosen, baseRoutes).curve))
 }

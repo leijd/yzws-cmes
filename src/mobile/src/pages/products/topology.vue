@@ -130,6 +130,7 @@ interface Product {
 }
 interface RouteItem {
   id: string;
+  node_key?: string;
   process_id: string;
   process_code: string;
   name: string;
@@ -153,6 +154,7 @@ interface ProcessDef {
 }
 interface TopoNode {
   key: string;
+  node_key: string;
   id: string;
   process_id: string;
   name: string;
@@ -198,7 +200,7 @@ const currentNode = computed(() => nodes.value.find((n) => n.key === selectedKey
 const canvasNodes = computed<TopoNodeData[]>(() =>
   nodes.value.map((n) => ({
     key: n.key,
-    id: n.process_id,
+    id: n.key,
     x: n.node_x,
     y: n.node_y,
     code: n.code,
@@ -210,8 +212,8 @@ const canvasNodes = computed<TopoNodeData[]>(() =>
 );
 
 function isParallel(n: TopoNode) {
-  const out = edges.value.filter((e) => e.from === n.process_id).length;
-  const inc = edges.value.filter((e) => e.to === n.process_id).length;
+  const out = edges.value.filter((e) => e.from === n.key).length;
+  const inc = edges.value.filter((e) => e.to === n.key).length;
   return out > 1 || inc > 1;
 }
 
@@ -228,7 +230,8 @@ async function load() {
     product.value = p;
     configurerName.value = routeData.configurer_name || "";
     nodes.value = (routeData.items || []).map((it) => ({
-      key: newKey(),
+      key: it.node_key || newKey(),
+      node_key: it.node_key || "",
       id: it.id,
       process_id: it.process_id,
       name: it.name,
@@ -272,11 +275,9 @@ const pickerKeyword = ref("");
 const pickerSelected = ref<string[]>([]);
 const pickerItems = computed(() => {
   const kw = pickerKeyword.value.trim().toLowerCase();
-  const used = new Set(nodes.value.map((n) => n.process_id));
   return processDefs.value.filter(
     (d) =>
-      !used.has(d.id) &&
-      (!kw || d.name.toLowerCase().includes(kw) || d.process_code.toLowerCase().includes(kw))
+      !kw || d.name.toLowerCase().includes(kw) || d.process_code.toLowerCase().includes(kw)
   );
 });
 function openPicker() {
@@ -294,8 +295,10 @@ function confirmPicker() {
   pickerSelected.value.forEach((pid, i) => {
     const def = processDefs.value.find((d) => d.id === pid);
     if (!def) return;
+    const nodeKey = newKey();
     nodes.value.push({
-      key: newKey(),
+      key: nodeKey,
+      node_key: nodeKey,
       id: "",
       process_id: def.id,
       name: def.name,
@@ -345,8 +348,8 @@ function onNodeMove(key: string, x: number, y: number) {
 function onEdgeTap(index: number) {
   const e = edges.value[index];
   if (!e) return;
-  const from = nodes.value.find((n) => n.process_id === e.from)?.name || e.from;
-  const to = nodes.value.find((n) => n.process_id === e.to)?.name || e.to;
+  const from = nodes.value.find((n) => n.key === e.from)?.name || e.from;
+  const to = nodes.value.find((n) => n.key === e.to)?.name || e.to;
   if (!canWrite.value) {
     uni.showToast({ title: `${from} → ${to}`, icon: "none" });
     return;
@@ -386,16 +389,12 @@ function handleLinkTap(key: string) {
     linkSourceKey.value = key;
     return;
   }
-  if (from.process_id === to.process_id) {
-    uni.showToast({ title: "不能连接自身", icon: "none" });
-    return;
-  }
-  const exists = edges.value.some((e) => e.from === from.process_id && e.to === to.process_id);
+  const exists = edges.value.some((e) => e.from === from.key && e.to === to.key);
   if (exists) {
     uni.showToast({ title: "该连线已存在", icon: "none" });
     return;
   }
-  edges.value.push({ from: from.process_id, to: to.process_id });
+  edges.value.push({ from: from.key, to: to.key });
   uni.showToast({ title: `已连接 ${from.name} → ${to.name}`, icon: "none" });
 }
 
@@ -411,37 +410,32 @@ function onProcessChange(e: { detail: { value: number | string } }) {
   if (!n) return;
   const def = processDefs.value[Number(e.detail.value)];
   if (!def || def.id === n.process_id) return;
-  const old = n.process_id;
   n.process_id = def.id;
   n.name = def.name;
   n.code = def.process_code;
   n.unit_price = def.default_unit_price;
   n.report_ratio = def.default_report_ratio;
   n.standard_work_seconds = String(def.standard_work_seconds || 0);
-  edges.value.forEach((e) => {
-    if (e.from === old) e.from = n.process_id;
-    if (e.to === old) e.to = n.process_id;
-  });
 }
 function removeCurrentNode() {
   const n = currentNode.value;
   if (!n) return;
   nodes.value = nodes.value.filter((x) => x.key !== n.key);
-  edges.value = edges.value.filter((e) => e.from !== n.process_id && e.to !== n.process_id);
+  edges.value = edges.value.filter((e) => e.from !== n.key && e.to !== n.key);
   inspectorOpen.value = false;
   if (linkSourceKey.value === n.key) linkSourceKey.value = "";
 }
 
 /* ---- 自动布局：Kahn 分层，与网页端一致 ---- */
 function autoLayout() {
-  const ids = nodes.value.map((n) => n.process_id);
+  const ids = nodes.value.map((n) => n.key);
   const layer = computeLayers(ids, edges.value);
   nodes.value.forEach((n) => {
-    n.node_x = 40 + (layer[n.process_id] || 0) * (NODE_W + 90);
+    n.node_x = 40 + (layer[n.key] || 0) * (NODE_W + 90);
   });
   const byLayer: Record<number, TopoNode[]> = {};
   nodes.value.forEach((n) => {
-    const l = layer[n.process_id] || 0;
+    const l = layer[n.key] || 0;
     (byLayer[l] ||= []).push(n);
   });
   Object.values(byLayer).forEach((group) =>
@@ -454,18 +448,19 @@ function autoLayout() {
 /* ---- 保存 ---- */
 async function save() {
   if (!product.value) return;
-  const valid = new Set(nodes.value.map((n) => n.process_id));
+  const valid = new Set(nodes.value.map((n) => n.key));
   const before = edges.value.length;
   edges.value = edges.value.filter((e) => valid.has(e.from) && valid.has(e.to));
   if (before !== edges.value.length) {
     uni.showToast({ title: `已清理 ${before - edges.value.length} 条无效连线`, icon: "none" });
   }
-  if (hasCycle(nodes.value.map((n) => n.process_id), edges.value)) {
+  if (hasCycle(nodes.value.map((n) => n.key), edges.value)) {
     uni.showModal({ title: "无法保存", content: "工序拓扑存在循环依赖，请检查连线", showCancel: false });
     return;
   }
   const items = nodes.value.map((n, i) => ({
     id: n.id,
+    node_key: n.node_key || n.key,
     process_id: n.process_id,
     sequence_no: i + 1,
     unit_price: String(n.unit_price || "0"),
