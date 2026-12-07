@@ -529,8 +529,8 @@ onLoad(() => {
   margin-bottom: 16rpx;
 }
 .link-notice {
-  background: #ecfdf3;
-  color: #027a48;
+  background: #dcfce7;
+  color: #15803d;
 }
 .toolbar {
   display: flex;

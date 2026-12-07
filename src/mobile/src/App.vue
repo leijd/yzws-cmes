@@ -143,7 +143,7 @@ uni-page uni-input {
   margin: 0;
 }
 .btn-solid {
-  background: linear-gradient(90deg, #2563eb, #06b6d4);
+  background: #2563eb;
   color: #fff;
 }
 .btn-outline {

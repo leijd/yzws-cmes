@@ -34,6 +34,27 @@ func registerProcessInspections(api *httpapi.API) {
 		}
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"actual_qty": qty})
 	})
+	/* 总检问题件「原工序报工人」自动带出：按扎号+工序反查该扎该工序最近一个已审批报工人；
+	 * 查不到返回空，前端允许手填。 */
+	api.Handle("GET /api/v1/bundles/{id}/process-operator", "work_order:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		processSnapshotID := strings.TrimSpace(r.URL.Query().Get("process_snapshot_id"))
+		if processSnapshotID == "" {
+			return httpapi.Error(400, "VALIDATION_ERROR", "process_snapshot_id 必填")
+		}
+		var employeeID, employeeName string
+		err := api.DB.QueryRow(r.Context(), `SELECT wr.employee_id,COALESCE(e.name,'') FROM work_report wr
+			LEFT JOIN employee e ON e.tenant_id=wr.tenant_id AND e.id=wr.employee_id
+			WHERE wr.tenant_id=$1 AND wr.bundle_id=$2 AND wr.process_snapshot_id=$3 AND wr.review_status='approved' AND wr.report_kind<>'reversal'
+			AND NOT EXISTS (SELECT 1 FROM work_report rv WHERE rv.tenant_id=wr.tenant_id AND rv.original_report_id=wr.id AND rv.report_kind='reversal')
+			ORDER BY wr.created_at DESC LIMIT 1`, p.TenantID, r.PathValue("id"), processSnapshotID).Scan(&employeeID, &employeeName)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return httpapi.JSON(w, http.StatusOK, map[string]any{"employee_id": "", "employee_name": ""})
+			}
+			return err
+		}
+		return httpapi.JSON(w, http.StatusOK, map[string]any{"employee_id": employeeID, "employee_name": employeeName})
+	})
 	/* 指定扎已报工的工序及报工总数：巡检单的工序选项与巡检数上限都以此为口径 */
 	api.Handle("GET /api/v1/process-inspections/reported-processes", "work_order:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		bundleID := strings.TrimSpace(r.URL.Query().Get("bundle_id"))
@@ -174,7 +195,7 @@ func createProcessInspection(api *httpapi.API, w http.ResponseWriter, r *http.Re
 	id, now := platform.ID(), platform.Now()
 	inspectionNo := strings.TrimSpace(in.InspectionNo)
 	if inspectionNo == "" {
-		inspectionNo = "PI-" + platform.ID()[:12]
+		inspectionNo = "PI-" + platform.ShortID()
 	}
 	if err := dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO process_inspection(tenant_id,id,inspection_no,work_order_id,project_id,product_id,process_snapshot_id,process_code,process_name,bundle_id,part_text,inspected_qty,passed_qty,rework_qty,scrapped_qty,inspector_employee_id,inspection_date,status,remark,created_at,created_by,created_node,updated_at,updated_by,updated_node,version)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'pending',$18,$17,$19,$20,$17,$19,$20,1)`, p.TenantID, id, inspectionNo, in.WorkOrderID, projectID, productID, in.ProcessSnapshotID, processCode, processName, in.BundleID, optionalText(&in.PartText), in.InspectedQty, in.PassedQty, in.ReworkQty, in.ScrappedQty, in.InspectorEmployeeID, now, optionalText(&in.Remark), p.UserID, api.Config.NodeID); err != nil {
@@ -294,7 +315,7 @@ func createProcessRework(api *httpapi.API, w http.ResponseWriter, r *http.Reques
 		if kind == "remake" {
 			prefix = "RM-"
 		}
-		reworkNo = prefix + platform.ID()[:12]
+		reworkNo = prefix + platform.ShortID()
 	}
 	now := platform.Now()
 	if err := dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO rework_order(tenant_id,id,rework_no,inspection_id,process_inspection_id,work_order_id,bundle_id,process_snapshot_id,process_code,process_name,employee_id,qty,due_at,status,reason,created_at,version,updated_at,source_type,kind,origin_type,origin_id)

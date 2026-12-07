@@ -177,7 +177,7 @@ onUnload(() => { if (timer) clearInterval(timer); });
 .btn-block { display: block; width: 100%; margin-top: 20rpx; }
 .btn-sm { height: 64rpx; line-height: 64rpx; font-size: 24rpx; margin-top: 16rpx; }
 .btn-solid { background: #2563eb; color: #fff; }
-.btn-outline { background: #fff; color: #475569; border: 1px solid #e2e8f0; }
+.btn-outline { background: #fff; color: #1d4ed8; border: 1px solid #2563eb; }
 .code { display: block; font-size: 40rpx; font-weight: 700; letter-spacing: 4rpx; margin-top: 12rpx; color: #065f46; }
 .error-card { background: #fef2f2; color: #b91c1c; font-size: 26rpx; }
 </style>

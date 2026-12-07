@@ -321,6 +321,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 			(SELECT count(*) FROM material_receipt_line WHERE tenant_id=$1 AND material_id IN ($2,$3,$4)) +
 			(SELECT count(*) FROM inventory_ledger WHERE tenant_id=$1 AND material_id IN ($2,$3,$4)) +
 			(SELECT count(*) FROM material_issue WHERE tenant_id=$1 AND material_id IN ($2,$3,$4)) +
+			(SELECT count(*) FROM material_issue_line WHERE tenant_id=$1 AND material_id IN ($2,$3,$4)) +
 			(SELECT count(*) FROM marker WHERE tenant_id=$1 AND material_id IN ($2,$3,$4)) +
 			(SELECT count(*) FROM outsourcing_material_flow WHERE tenant_id=$1 AND (material_id IN ($2,$3,$4) OR material_name=$4))`, tenantID, id, code, name).Scan(&used); err != nil {
 			return err
@@ -389,7 +390,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 
 	api.Handle("GET /api/v1/material-receipts", "inventory:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		rows, err := api.DBW.Query(r.Context(), `SELECT r.id,r.receipt_no,r.receipt_date,r.status,r.version,
-			COALESCE(pj.project_code,''),COALESCE(pj.id,''),COALESCE(pr.product_code,''),COALESCE(NULLIF(COALESCE(r.product_name,''),''),pr.name,''),
+			COALESCE(pj.project_code,''),COALESCE(pj.id,''),COALESCE(pj.order_qty,0),COALESCE(pr.product_code,''),COALESCE(NULLIF(COALESCE(r.product_name,''),''),pr.name,''),
 			COALESCE(c.name,''),COALESCE(r.style_no,''),COALESCE(r.style_name,''),
 			COALESCE(s.name,''),COALESCE(w.name,''),COALESCE(e.name,''),
 			(SELECT COUNT(*) FROM material_receipt_line l WHERE l.tenant_id=r.tenant_id AND l.receipt_id=r.id),
@@ -412,14 +413,14 @@ func registerMaterialReceipts(api *httpapi.API) {
 		items := []map[string]any{}
 		for rows.Next() {
 			var id, no, status, projectCode, projectID, productCode, productName, customerName, styleNo, styleName, supplier, warehouse, receiver string
-			var receiptDate, version, lineCount, acceptedTotal int64
+			var receiptDate, version, lineCount, acceptedTotal, orderQty int64
 			var received, pass, amount string
-			if err := rows.Scan(&id, &no, &receiptDate, &status, &version, &projectCode, &projectID, &productCode, &productName, &customerName, &styleNo, &styleName, &supplier, &warehouse, &receiver, &lineCount, &received, &pass, &amount, &acceptedTotal); err != nil {
+			if err := rows.Scan(&id, &no, &receiptDate, &status, &version, &projectCode, &projectID, &orderQty, &productCode, &productName, &customerName, &styleNo, &styleName, &supplier, &warehouse, &receiver, &lineCount, &received, &pass, &amount, &acceptedTotal); err != nil {
 				return err
 			}
 			/* 代管：已入库但实收合计为 0（临时入库/代保管，不写库存） */
 			custody := (status == "submitted" || status == "reversed") && acceptedTotal == 0
-			items = append(items, map[string]any{"id": id, "receipt_no": no, "receipt_date": receiptDate, "status": status, "version": version, "project_id": projectID, "project_code": projectCode, "customer_name": customerName, "product_code": productCode, "product_name": productName, "style_no": styleNo, "style_name": styleName, "supplier_name": supplier, "warehouse_name": warehouse, "receiver_name": receiver, "line_count": lineCount, "received_total": received, "pass_total": pass, "amount_total": amount, "custody": custody})
+			items = append(items, map[string]any{"id": id, "receipt_no": no, "receipt_date": receiptDate, "status": status, "version": version, "project_id": projectID, "project_code": projectCode, "order_qty": orderQty, "customer_name": customerName, "product_code": productCode, "product_name": productName, "style_no": styleNo, "style_name": styleName, "supplier_name": supplier, "warehouse_name": warehouse, "receiver_name": receiver, "line_count": lineCount, "received_total": received, "pass_total": pass, "amount_total": amount, "custody": custody})
 		}
 		return httpapi.JSON(w, 200, map[string]any{"items": items})
 	})
@@ -474,6 +475,7 @@ func registerMaterialReceipts(api *httpapi.API) {
 	api.Handle("GET /api/v1/material-receipts/{id}", "inventory:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var header map[string]any
 		if err := api.DBW.QueryRow(r.Context(), `SELECT row_to_json(t) FROM (SELECT r.id,r.receipt_no,r.receipt_date,r.project_id,COALESCE(pj.project_code,'') AS project_code,
+			COALESCE(pj.order_qty,0) AS order_qty,
 			COALESCE(pr.product_code,'') AS product_code,COALESCE(NULLIF(COALESCE(r.product_name,''),''),pr.name,'') AS product_name,
 			r.customer_id,COALESCE(c.name,'') AS customer_name,COALESCE(r.style_no,'') AS style_no,COALESCE(r.style_name,'') AS style_name,
 			r.warehouse_id,w.name AS warehouse_name,r.supplier_id,COALESCE(s.name,'') AS supplier_name,r.receiver_employee_id,

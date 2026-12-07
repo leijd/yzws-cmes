@@ -262,9 +262,9 @@ async function save() {
 .grow { flex: 1; }
 .error-text { color: #d92d20; font-size: 24rpx; margin: 12rpx 0; }
 .btn { border-radius: 12rpx; padding: 18rpx 0; font-size: 30rpx; margin-top: 12rpx; }
-.btn-solid { background: #2b6cb0; color: #fff; }
-.btn-outline { background: #fff; color: #475569; border: 1rpx solid #cbd5e0; }
+.btn-solid { background: #2563eb; color: #fff; }
+.btn-outline { background: #fff; color: #1d4ed8; border: 1rpx solid #2563eb; }
 .btn-block { width: 100%; }
-.goto-detail { color: #2b6cb0; }
+.goto-detail { color: #2563eb; }
 .goto-hint { display: block; font-size: 22rpx; color: #94a3b8; margin-top: 6rpx; }
 </style>

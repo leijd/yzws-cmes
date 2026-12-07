@@ -83,7 +83,7 @@
               <text class="muted" style="margin-left: 12rpx">{{ m.employee_no }}</text>
             </view>
           </view>
-          <button class="btn btn-outline btn-sm" style="color: #d92d20" @click="removeMember(m)">调出</button>
+          <button class="btn btn-danger btn-sm" @click="removeMember(m)">调出</button>
         </view>
         <button class="btn btn-block" style="margin-top: 8rpx" @click="membersSheet = false">关闭</button>
       </view>
@@ -384,7 +384,7 @@ async function assign() {
 .muted { color: #8a94a6; }
 .empty { text-align: center; color: #8a94a6; padding: 80rpx 0; font-size: 26rpx; }
 .tag { font-size: 22rpx; padding: 4rpx 16rpx; border-radius: 20rpx; }
-.tag-green { background: #e6f7ee; color: #1a9e5c; }
+.tag-green { background: #dcfce7; color: #15803d; }
 .person { display: flex; align-items: center; gap: 16rpx; cursor: pointer; }
 .person.picked { border: 2rpx solid #2f7cf6; }
 .check { width: 44rpx; height: 44rpx; border-radius: 50%; border: 2rpx solid #c4ccd8; color: #fff; font-size: 28rpx; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }

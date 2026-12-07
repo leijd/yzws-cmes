@@ -68,6 +68,7 @@ export const router = createRouter({
     { path: '/quality/E01', component: () => import('./pages/QualityPage.vue') },
     { path: '/quality/process-inspections', component: () => import('./pages/ProcessInspectionPage.vue') },
     { path: '/payroll/F09', component: () => import('./pages/PayrollPage.vue') },
+    { path: '/payroll/reconciliation', component: () => import('./pages/PayrollReconciliationPage.vue') },
     { path: '/mywage/H02', component: () => import('./pages/MyWagesPage.vue') },
     { path: '/myprofile/H03', component: () => import('./pages/MyProfilePage.vue') },
     { path: '/progress/F01', component: () => import('./pages/ProgressPage.vue') },
@@ -80,6 +81,8 @@ export const router = createRouter({
     { path: '/attendance/scan', component: () => import('./pages/AttendanceScanPage.vue'), meta: { standalone: true } },
     { path: '/attendance/records', component: () => import('./pages/AttendanceRecordsPage.vue') },
     { path: '/settings/G01', component: () => import('./pages/SettingsPage.vue') },
+    /* 系统设置：本厂界面外观（弹出窗口边框透明度），仅租户管理员可修改 */
+    { path: '/settings/system', component: () => import('./pages/SystemSettingsPage.vue') },
     { path: '/portal/settings', component: () => import('./pages/PortalSettingsPage.vue') },
     /* 场景化菜单新增页面（设计 v0.02-002 6.12）：规划新建，均接入真实后端接口 */
     { path: '/intake/new', component: () => import('./pages/IntakeWizardPage.vue') },
@@ -88,6 +91,7 @@ export const router = createRouter({
     { path: '/analysis/salary', component: () => import('./pages/SalaryAnalysisPage.vue') },
     { path: '/process-standards', component: () => import('./pages/ProcessStandardsPage.vue') },
     { path: '/finished-receipts', component: () => import('./pages/FinishedReceiptsPage.vue') },
+    { path: '/inventory', component: () => import('./pages/InventoryPage.vue') },
     { path: '/:pathMatch(.*)*', redirect: '/workbench/A03' },
   ],
 })

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,26 +70,58 @@ func registerImportExport(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		if in.JobType != "employees" && in.JobType != "wages" {
-			return httpapi.Error(400, "VALIDATION_ERROR", "导出类型只支持 employees 或 wages")
+		if in.JobType != "employees" && in.JobType != "wages" && in.JobType != "wage_reconciliation" {
+			return httpapi.Error(400, "VALIDATION_ERROR", "不支持的导出类型")
 		}
 		filter := in.FilterSnapshot
 		if len(filter) == 0 {
 			filter = json.RawMessage(`{}`)
 		}
 		id, now := platform.ID(), platform.Now()
-		headers, records, err := exportRecords(r.Context(), api, p.TenantID, in.JobType, filter)
-		if err != nil {
-			return err
+		var err error
+		var content []byte
+		var mime = "text/csv"
+		rowsCount := 0
+		if in.JobType == "wage_reconciliation" && strings.EqualFold(in.Format, "xlsx") {
+			var options struct {
+				Period     string `json:"period"`
+				StartDate  string `json:"start_date"`
+				EndDate    string `json:"end_date"`
+				Dimension   string `json:"dimension"`
+				EmployeeID  string `json:"employee_id"`
+				GroupLevels string `json:"group_levels"`
+			}
+			_ = json.Unmarshal(filter, &options)
+			if options.Period == "" && options.StartDate == "" && options.EndDate == "" {
+				options.Period = time.Now().Format("2006-01")
+			}
+			reconFilter, filterErr := reconciliationFilterFromValues(options.Period, options.StartDate, options.EndDate, options.EmployeeID, options.Dimension)
+			if filterErr != nil {
+				return filterErr
+			}
+			if levels, levelsErr := parseReconciliationLevels(options.GroupLevels); levelsErr == nil {
+				reconFilter.GroupLevels = levels
+			}
+			content, err = buildReconciliationWorkbook(r.Context(), api.DBW, p.TenantID, reconFilter)
+			if err != nil {
+				return err
+			}
+			mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+		} else {
+			headers, records, exportErr := exportRecords(r.Context(), api, p.TenantID, in.JobType, filter)
+			if exportErr != nil {
+				return exportErr
+			}
+			var buffer bytes.Buffer
+			writer := csv.NewWriter(&buffer)
+			_ = writer.Write(headers)
+			for _, record := range records {
+				_ = writer.Write(record)
+			}
+			writer.Flush()
+			content = buffer.Bytes()
+			rowsCount = len(records)
 		}
-		var buffer bytes.Buffer
-		writer := csv.NewWriter(&buffer)
-		_ = writer.Write(headers)
-		for _, record := range records {
-			_ = writer.Write(record)
-		}
-		writer.Flush()
-		content := buffer.Bytes()
 		digest := sha256.Sum256(content)
 		storageKey := id
 		dir := filepath.Join(api.Config.AttachmentDir, storageKey)
@@ -104,19 +137,19 @@ func registerImportExport(api *httpapi.API) {
 			return err
 		}
 		defer tx.Rollback(r.Context())
-		if _, err := tx.Exec(r.Context(), `INSERT INTO attachment(tenant_id,id,sha256,mime_type,size_bytes,storage_key,process_status,sync_status,created_by,created_node,created_at,updated_at) VALUES($1,$2,$3,'text/csv',$4,$5,'ready','local',$6,$7,$8,$8)`, p.TenantID, attachmentID, hex.EncodeToString(digest[:]), len(content), storageKey, p.UserID, api.Config.NodeID, now); err != nil {
+		if _, err := tx.Exec(r.Context(), `INSERT INTO attachment(tenant_id,id,sha256,mime_type,size_bytes,storage_key,process_status,sync_status,created_by,created_node,created_at,updated_at) VALUES($1,$2,$3,$9,$4,$5,'ready','local',$6,$7,$8,$8)`, p.TenantID, attachmentID, hex.EncodeToString(digest[:]), len(content), storageKey, p.UserID, api.Config.NodeID, now, mime); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(r.Context(), `INSERT INTO export_job(tenant_id,id,job_type,filter_snapshot,requested_by,status,progress,storage_key,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'succeeded',100,$6,$7,$8,$8)`, p.TenantID, id, in.JobType, filter, p.UserID, attachmentID, now+int64(7*24*time.Hour/time.Microsecond), now); err != nil {
 			return err
 		}
-		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "export", "export_job", id, nil, map[string]any{"job_type": in.JobType, "rows": len(records)}, ""); err != nil {
+		if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "export", "export_job", id, nil, map[string]any{"job_type": in.JobType, "format": in.Format, "rows": rowsCount}, ""); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {
 			return err
 		}
-		return httpapi.JSON(w, 201, map[string]any{"id": id, "status": "succeeded", "rows": len(records), "attachment_id": attachmentID})
+		return httpapi.JSON(w, 201, map[string]any{"id": id, "status": "succeeded", "format": in.Format, "rows": rowsCount, "attachment_id": attachmentID})
 	})
 
 	api.Handle("GET /api/v1/export-jobs/{id}", "settings:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -144,8 +177,18 @@ func registerImportExport(api *httpapi.API) {
 			return httpapi.Error(404, "NOT_FOUND", "导出文件不存在")
 		}
 		defer file.Close()
-		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s.csv"`, jobType, r.PathValue("id")))
+		prefix := make([]byte, 2)
+		n, _ := file.Read(prefix)
+		if n == 2 && prefix[0] == 'P' && prefix[1] == 'K' {
+			w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s.xlsx"`, jobType, r.PathValue("id")))
+		} else {
+			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s.csv"`, jobType, r.PathValue("id")))
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
 		_, err = io.Copy(w, file)
 		return err
 	})
@@ -488,6 +531,51 @@ func exportRecords(ctx context.Context, api *httpapi.API, tenantID, jobType stri
 			records = append(records, []string{no, name, gross, net, paid, outstanding, status})
 		}
 		return []string{"工号", "姓名", "应发", "实发", "已发", "未发", "状态"}, records, nil
+	case "wage_reconciliation":
+		var options struct {
+			Period     string `json:"period"`
+			StartDate  string `json:"start_date"`
+			EndDate    string `json:"end_date"`
+			EmployeeID string `json:"employee_id"`
+			Dimension  string `json:"dimension"`
+		}
+		_ = json.Unmarshal(filter, &options)
+		if options.Period == "" && options.StartDate == "" && options.EndDate == "" {
+			options.Period = time.Now().Format("2006-01")
+		}
+		reconFilter, filterErr := reconciliationFilterFromValues(options.Period, options.StartDate, options.EndDate, options.EmployeeID, options.Dimension)
+		if filterErr != nil {
+			return nil, nil, filterErr
+		}
+		reconWhere, reconArgs := reconciliationFlowWhere(tenantID, reconFilter)
+		rows, err := api.DBW.Query(ctx, `SELECT e.employee_no,e.name,pe.payroll_period,
+			to_char(to_timestamp(wr.occurred_at/1000000.0) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),
+			COALESCE(co.cutting_no,''),COALESCE(b.bed_no,''),COALESCE(wr.bundle_no,''),
+			COALESCE(wr.product_code,''),COALESCE(wr.work_order_id,''),COALESCE(s.process_name,''),
+			CASE WHEN wr.report_kind='reversal' THEN -(wr.good_qty+wr.defect_qty) ELSE wr.good_qty+wr.defect_qty END,
+			CASE WHEN wr.report_kind='reversal' THEN -wr.good_qty ELSE wr.good_qty END,
+			CASE WHEN wr.report_kind='reversal' THEN -wr.defect_qty ELSE wr.defect_qty END,
+			pe.qty,pe.unit_price::text,pe.amount::text,pe.entry_kind,COALESCE(pe.source_entry_id,''),
+			to_char(to_timestamp(`+reconciliationReviewedAt+`/1000000.0) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),
+			pe.id,pe.report_id,COALESCE(ps.id,''),COALESCE(ps.status,'')`+reconciliationJoins+`
+			WHERE `+reconWhere+` ORDER BY pe.created_at DESC`, reconArgs...)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer rows.Close()
+		records := [][]string{}
+		for rows.Next() {
+			var no, name, periodValue, occurred, cuttingNo, bedNo, bundleNo, productCode, workOrderID, processName string
+			var completed, good, defect, qty int64
+			var unitPrice, amount, entryKind, sourceEntryID, reviewed, entryID, reportID, sheetID, sheetStatus string
+			if err := rows.Scan(&no, &name, &periodValue, &occurred, &cuttingNo, &bedNo, &bundleNo, &productCode, &workOrderID, &processName, &completed, &good, &defect, &qty, &unitPrice, &amount, &entryKind, &sourceEntryID, &reviewed, &entryID, &reportID, &sheetID, &sheetStatus); err != nil {
+				return nil, nil, err
+			}
+			records = append(records, []string{no, name, periodValue, occurred, cuttingNo, bedNo, bundleNo, productCode, workOrderID, processName,
+				strconv.FormatInt(completed, 10), strconv.FormatInt(good, 10), strconv.FormatInt(defect, 10),
+				strconv.FormatInt(qty, 10), unitPrice, amount, entryKind, sourceEntryID, reviewed, entryID, reportID, sheetID, sheetStatus})
+		}
+		return []string{"工号", "姓名", "账期", "报工时间", "裁床单", "床次", "扎号", "款号", "工单号", "工序", "完成数", "合格数", "次品数", "计件数", "单价", "金额", "流水类型", "冲销原单", "审核时间", "计件流水ID", "报工单ID", "工资单ID", "工资单状态"}, records, nil
 	}
 	return nil, nil, httpapi.Error(400, "VALIDATION_ERROR", "不支持的导出类型")
 }

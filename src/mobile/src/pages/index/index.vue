@@ -19,7 +19,7 @@ onShow(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #2b6cb0;
+  background: #2563eb;
 }
 .logo {
   color: #fff;

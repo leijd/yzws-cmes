@@ -591,7 +591,7 @@ onBeforeUnmount(() => { if (flowTimer) window.clearInterval(flowTimer); stopQrPo
 
     <!-- 扫码登录弹层：真实二维码，手机确认后 PC 端自动进入体验页 -->
     <div v-if="showQr" class="zs-overlay" @click.self="closeQr">
-      <div class="zs-qrbox">
+      <div class="zs-qrbox" v-drag-window="{ handle: 'h3' }">
         <button type="button" class="zs-qr-close" aria-label="关闭" @click="closeQr">✕</button>
         <h3>扫码登录</h3>
         <div class="zs-qr">

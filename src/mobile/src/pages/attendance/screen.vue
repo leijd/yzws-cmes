@@ -87,7 +87,7 @@ onBeforeUnmount(() => {
 .row { display: flex; align-items: center; }
 .gap8 { gap: 16rpx; }
 .grow { flex: 1; }
-.mini-btn { flex: none; color: #2b6cb0; font-size: 24rpx; padding: 12rpx 24rpx; border: 1rpx solid #bfdbfe; border-radius: 10rpx; background: #eff6ff; }
+.mini-btn { flex: none; color: #2563eb; font-size: 24rpx; padding: 12rpx 24rpx; border: 1rpx solid #bfdbfe; border-radius: 10rpx; background: #eff6ff; }
 .qr-box { background: #fff; border-radius: 16rpx; padding: 32rpx; display: flex; flex-direction: column; align-items: center; gap: 16rpx; }
 .qr-img { width: 480rpx; height: 480rpx; }
 .empty { color: #94a3b8; padding: 60rpx 0; font-size: 26rpx; }

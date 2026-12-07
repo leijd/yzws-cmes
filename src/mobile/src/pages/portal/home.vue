@@ -400,7 +400,7 @@ function logout() {
 .person { display: flex; align-items: center; gap: 16rpx; cursor: pointer; }
 .muted { color: #8a94a6; font-size: 26rpx; }
 .tag { font-size: 22rpx; padding: 4rpx 16rpx; border-radius: 20rpx; }
-.tag-green { background: #e6f7ee; color: #1a9e5c; }
+.tag-green { background: #dcfce7; color: #15803d; }
 .btn-block { width: 100%; }
 .switch-btn { background: #eef4ff; color: #2563eb; border: 1rpx solid #c7dcff; border-radius: 24rpx; padding: 6rpx 24rpx; font-size: 22rpx; }
 .portal {
@@ -494,8 +494,8 @@ function logout() {
   padding: 6rpx 18rpx;
 }
 .tag.warn {
-  color: #b45309;
-  background: #fef3c7;
+  color: #c2410c;
+  background: #ffedd5;
 }
 .hero-title {
   font-size: 36rpx;
@@ -509,7 +509,7 @@ function logout() {
   color: #475569;
   line-height: 1.7;
 }
-/* 与网页版登录窗口的「登录」按钮一致：全宽矩形、渐变、字号与内边距 */
+/* 与网页版登录窗口的「登录」按钮一致：全宽矩形、系统主色、字号与内边距 */
 .btn-primary {
   width: 100%;
   margin-top: 32rpx;
@@ -520,7 +520,7 @@ function logout() {
   font-weight: 600;
   letter-spacing: 0.16em;
   color: #fff;
-  background: linear-gradient(90deg, #2563eb, #06b6d4);
+  background: #2563eb;
   box-shadow: 0 16rpx 40rpx rgba(37, 99, 235, 0.25);
 }
 .btn-primary::after {

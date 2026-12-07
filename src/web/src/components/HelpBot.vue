@@ -92,7 +92,7 @@ function openQa(id?: string) {
 </script>
 
 <template>
-  <aside v-if="open" class="help-bot" role="complementary" aria-label="问题助手">
+  <aside v-if="open" class="help-bot" v-drag-window="{ handle: '.hb-head', preserveSize: true }" role="complementary" aria-label="问题助手">
     <header class="hb-head">
       <div class="hb-avatar">🤖</div>
       <strong class="hb-title">问题助手</strong>

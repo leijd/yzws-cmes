@@ -1,3 +1,7 @@
+<script lang="ts">
+let activeFilterSelectClose: (() => void) | null = null
+</script>
+
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
@@ -32,8 +36,12 @@ const panelStyle = computed(() => ({
   width: props.panelWidth === 'viewport' ? 'min(1400px, calc(100vw - 32px))' : Number(props.panelWidth) > 0 ? `${props.panelWidth}px` : undefined,
 }))
 
+function close() {
+  open.value = false
+  if (activeFilterSelectClose === close) activeFilterSelectClose = null
+}
 async function toggle(event: MouseEvent) {
-  if (open.value) { open.value = false; return }
+  if (open.value) { close(); return }
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const viewport = props.panelWidth === 'viewport'
   const width = viewport ? Math.min(1400, window.innerWidth - 32) : Math.max(rect.width, Number(props.panelWidth) || 260)
@@ -42,14 +50,16 @@ async function toggle(event: MouseEvent) {
   const left = viewport ? Math.max(16, (window.innerWidth - width) / 2) : Math.min(rect.left, window.innerWidth - width - 8)
   pos.value = { left, top: below + height > window.innerHeight - 8 ? Math.max(8, rect.top - height - 6) : below }
   keyword.value = ''
+  activeFilterSelectClose?.()
   open.value = true
+  activeFilterSelectClose = close
   await nextTick()
   searchInput.value?.focus()
 }
 function choose(option: { value: any; label: string }) {
   emit('update:modelValue', option.value)
   emit('change', option.value)
-  open.value = false
+  close()
 }
 function onTyped(event: Event) {
   const value = (event.target as HTMLInputElement).value
@@ -58,20 +68,21 @@ function onTyped(event: Event) {
 }
 function commitTyped() {
   // 手填文本保持为值本身，由使用方决定如何解析成主数据 ID
-  open.value = false
+  close()
 }
 function onDocumentMouseDown(event: MouseEvent) {
   const target = event.target as HTMLElement
-  if (!target.closest('.filter-select') && !target.closest('.fs-panel')) open.value = false
+  if (!target.closest('.filter-select') && !target.closest('.fs-panel')) close()
 }
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') open.value = false
+  if (event.key === 'Escape') close()
 }
 onMounted(() => {
   document.addEventListener('mousedown', onDocumentMouseDown)
   window.addEventListener('keydown', onKeydown)
 })
 onBeforeUnmount(() => {
+  if (activeFilterSelectClose === close) activeFilterSelectClose = null
   document.removeEventListener('mousedown', onDocumentMouseDown)
   window.removeEventListener('keydown', onKeydown)
 })
@@ -79,7 +90,7 @@ onBeforeUnmount(() => {
 
 <template>
   <span class="filter-select" :class="{ wide }">
-    <input v-if="allowCreate" :value="display" :placeholder="placeholder" @input="onTyped" @blur="commitTyped" @focus="open && (open = false)">
+    <input v-if="allowCreate" :value="display" :placeholder="placeholder" @input="onTyped" @blur="commitTyped" @focus="open && close()">
     <input v-else :value="display" :placeholder="placeholder" readonly @click="toggle">
     <button v-if="allowCreate" type="button" class="fs-toggle" @click="toggle" aria-label="展开选项">▾</button>
     <Teleport to="body">

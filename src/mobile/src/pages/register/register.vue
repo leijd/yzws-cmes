@@ -328,7 +328,7 @@ onUnmounted(() => {
 }
 .label.required::before {
   content: "*";
-  color: #e53e3e;
+  color: #b91c1c;
   margin-right: 6rpx;
 }
 .row2 {
@@ -370,7 +370,7 @@ onUnmounted(() => {
   margin: 0;
   font-size: 24rpx;
   background: #ebf4ff;
-  color: #2b6cb0;
+  color: #2563eb;
   border-radius: 10rpx;
   padding: 0 24rpx;
   height: 80rpx;
@@ -382,7 +382,7 @@ onUnmounted(() => {
 .demo-tip {
   display: block;
   font-size: 22rpx;
-  color: #dd6b20;
+  color: #c2410c;
   margin-top: 12rpx;
 }
 .remark {
@@ -391,7 +391,7 @@ onUnmounted(() => {
   font-size: 28rpx;
 }
 .error {
-  color: #e53e3e;
+  color: #b91c1c;
   font-size: 26rpx;
   margin-bottom: 24rpx;
 }
@@ -400,12 +400,13 @@ onUnmounted(() => {
   font-size: 30rpx;
 }
 .btn.primary {
-  background: #2b6cb0;
+  background: #2563eb;
   color: #fff;
 }
 .btn.ghost {
-  background: #edf2f7;
-  color: #4a5568;
+  background: #fff;
+  color: #1d4ed8;
+  border: 1rpx solid #2563eb;
   margin-top: 20rpx;
 }
 .submit {
@@ -459,7 +460,7 @@ onUnmounted(() => {
   font-weight: 500;
 }
 .result-value.status {
-  color: #dd6b20;
+  color: #c2410c;
 }
 .success-tip {
   font-size: 24rpx;

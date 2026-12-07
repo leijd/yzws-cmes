@@ -116,7 +116,7 @@
             <text class="muted">工号 {{ m.employee_no }} · {{ m.position || "未设置岗位" }}</text>
           </view>
           <text class="tag" :class="m.status === 'active' ? 'tag-green' : 'tag-gray'">{{ m.status === "active" ? "在职" : "停用" }}</text>
-          <button class="btn btn-outline btn-sm" style="color: #d92d20" @click="removeMember(m)">调出</button>
+          <button class="btn btn-danger btn-sm" @click="removeMember(m)">调出</button>
         </view>
       </view>
     </view>

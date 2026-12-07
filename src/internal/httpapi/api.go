@@ -147,6 +147,9 @@ func (a *API) PlatformHandle(pattern string, handler func(http.ResponseWriter, *
 
 const platformPermAssistantsManage = "assistants.manage"
 
+// platformPermBackupsManage 数据库备份属高危操作，辅助人员一律拒绝（该码不在可分配权限表中）
+const platformPermBackupsManage = "backups.manage"
+
 // platformRoutePermission 平台接口 → 辅助人员权限点映射（按路径前缀 + 请求方法）。
 func platformRoutePermission(r *http.Request) string {
 	path, write := r.URL.Path, r.Method != http.MethodGet
@@ -157,6 +160,9 @@ func platformRoutePermission(r *http.Request) string {
 		return read
 	}
 	switch {
+	case strings.HasPrefix(path, "/api/v1/platform/database-backups"),
+		strings.HasPrefix(path, "/api/v1/platform/database-restores"):
+		return platformPermBackupsManage
 	case strings.HasPrefix(path, "/api/v1/platform/assistants"):
 		return platformPermAssistantsManage
 	case strings.HasPrefix(path, "/api/v1/platform/auth/"):
@@ -190,7 +196,7 @@ const requestTimeout = 60 * time.Second
 
 /* longRunningPath 豁免请求超时的慢操作（明文备份导出/下载等大任务）。 */
 func longRunningPath(path string) bool {
-	return strings.Contains(path, "/plain-backups")
+	return strings.Contains(path, "/plain-backups") || strings.Contains(path, "/platform/database-backups")
 }
 
 func (a *API) Handler() http.Handler {

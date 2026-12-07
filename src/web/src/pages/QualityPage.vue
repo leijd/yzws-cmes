@@ -28,10 +28,14 @@ const inspectionColumnDefs = [
   { key: 'inspection_no', label: '总检单号' },
   { key: 'cutting', label: '裁床单号' },
   { key: 'product', label: '产品名称/款号' },
+  { key: 'style', label: '款式' },
+  { key: 'color', label: '颜色' },
+  { key: 'size', label: '码数' },
   { key: 'inspected_qty', label: '检验数' },
   { key: 'passed_qty', label: '合格' },
   { key: 'rework_qty', label: '返工' },
   { key: 'scrapped_qty', label: '报废' },
+  { key: 'inspector', label: '总检人' },
   { key: 'status', label: '状态' },
 ] as const
 const inspectionColumnStorageKey = 'final-inspection-visible-columns'
@@ -62,30 +66,77 @@ const projects = ref<any[]>([])
 const returns = ref<any[]>([])
 const returnTarget = ref<any>(null)
 const returnLines = ref<any[]>([])
-const inspectionForm = reactive({ inspection_no: '', bundle_id: '', work_order_id: '', inspected_qty: 0, passed_qty: 0, rework_qty: 0, scrapped_qty: 0 })
+const inspectionForm = reactive({ inspection_no: '', bundle_id: '', work_order_id: '', inspected_qty: 0, passed_qty: 0, rework_qty: 0, scrapped_qty: 0, rework_employee_id: '', remark: '' })
 const inspectionCuttingNo = ref('')
 const inspectionActualQty = ref(0)
+/* 编辑中的总检单 id；为空表示新增 */
+const editingInspectionId = ref('')
+/* 编辑时该扎其它总检单已占用的件数（剩余可检 = 实际件数 - 其它单占用） */
+const inspectionOtherUsedQty = computed(() => {
+  if (!editingInspectionId.value || !inspectionForm.bundle_id) return 0
+  return inspections.value
+    .filter(i => i.bundle_id === inspectionForm.bundle_id && i.id !== editingInspectionId.value && i.status !== 'reversed')
+    .reduce((sum, i) => sum + Number(i.inspected_qty || 0), 0)
+})
+const inspectionDisplayQty = computed(() => Math.max(0, Number(inspectionActualQty.value || 0) - inspectionOtherUsedQty.value))
 const finalDefectRows = ref<any[]>([])
-const defectTotal = computed(() => finalDefectRows.value.reduce((sum, row) => sum + Number(row.defect_qty || 0), 0))
-const scrapTotal = computed(() => finalDefectRows.value.reduce((sum, row) => sum + Number(row.scrapped_qty || 0), 0))
-const inspectionPassedQty = computed(() => Math.max(0, Number(inspectionActualQty.value || 0) - defectTotal.value - scrapTotal.value))
+const employees = ref<any[]>([])
+const employeeOptions = computed(() => employees.value.map(e => ({ value: e.id, label: `${e.employee_no || ''} ${e.name}`.trim() })))
+/* 问题件明细（总检表新设计）：一行一个部位问题，同一问题件号多行为同一件多部位 */
+const pieceRows = ref<any[]>([])
+const reportedProcesses = ref<any[]>([])
+const processOptions = computed(() => reportedProcesses.value.map(p => ({ value: p.process_snapshot_id, label: `${p.sequence_no ? p.sequence_no + '. ' : ''}${p.process_name}` })))
+const disposalOptions = [{ value: 'rework', label: '返工' }, { value: 'scrapped', label: '报废' }]
+/* 件号归一化：去除所有空格（含全角），避免「问题件 1」与「问题件1」被误判为两件 */
+const normPieceNo = (s: any) => String(s || '').trim().replace(/[\s　]+/g, '')
+/* 返工件数/报废件数按问题件号去重统计，不按行数相加 */
+const reworkPieceCount = computed(() => new Set(pieceRows.value.filter(r => r.disposal !== 'scrapped' && normPieceNo(r.piece_no)).map(r => normPieceNo(r.piece_no))).size)
+const scrapPieceCount = computed(() => new Set(pieceRows.value.filter(r => r.disposal === 'scrapped' && normPieceNo(r.piece_no)).map(r => normPieceNo(r.piece_no))).size)
+const inspectionPassedQty = computed(() => Math.max(0, Number(inspectionDisplayQty.value || 0) - reworkPieceCount.value - scrapPieceCount.value))
 const currentInspector = ref('')
 const receiptForm = reactive({ receipt_no: '', inspection_id: '', work_order_id: '', bundle_id: '', warehouse_id: '', qty: 1 })
 const shipmentForm = reactive({ shipment_no: '', project_id: '', bundle_id: '', qty: 1 })
 const returnForm = reactive({ bundle_id: '', qty: 1, reason: '' })
 const returnLineOptions = computed(() => returnLines.value.filter((l:any) => Number(l.returnable_qty) > 0).map((l:any) => ({ value: l.bundle_id, label: `扎 ${l.bundle_no} · ${l.color}/${l.size} · 可退 ${l.returnable_qty}` })))
 const returnMax = computed(() => Number(returnLines.value.find((l:any) => l.bundle_id === returnForm.bundle_id)?.returnable_qty || 1))
-function openInspection(){Object.assign(inspectionForm,{inspection_no:'',bundle_id:'',work_order_id:'',inspected_qty:0,passed_qty:0,rework_qty:0,scrapped_qty:0});inspectionActualQty.value=0;finalDefectRows.value=[];inspectionCuttingNo.value='';error.value='';modal.value='inspection'}
+function blankPieceRow(){
+  const used = pieceRows.value.map(r => { const m = /(\d+)\s*$/.exec(normPieceNo(r.piece_no)); return m ? Number(m[1]) : 0 })
+  const next = (used.length ? Math.max(...used) : 0) + 1
+  return { piece_no: `问题件${next}`, disposal: 'rework', process_snapshot_id: '', reason: '', operator_employee_id: '' }
+}
+function addPieceRow(){ pieceRows.value.push(blankPieceRow()) }
+function removePieceRow(index: number){ pieceRows.value.splice(index, 1) }
+/* 选问题工序后按扎号+工序反查该扎该工序报工人，自动带出；查不到留空允许手选 */
+async function onPieceProcessChange(row: any){
+  row.operator_employee_id = ''
+  if (!row.process_snapshot_id || !inspectionForm.bundle_id) return
+  try {
+    const res = await api<{employee_id:string;employee_name:string}>(`/bundles/${inspectionForm.bundle_id}/process-operator?process_snapshot_id=${row.process_snapshot_id}`, {}, { silent: true })
+    if (res.employee_id) row.operator_employee_id = res.employee_id
+  } catch { /* 查不到允许手填 */ }
+}
+function openInspection(){editingInspectionId.value='';Object.assign(inspectionForm,{inspection_no:'',bundle_id:'',work_order_id:'',inspected_qty:0,passed_qty:0,rework_qty:0,scrapped_qty:0,rework_employee_id:'',remark:''});inspectionActualQty.value=0;finalDefectRows.value=[];reportedProcesses.value=[];pieceRows.value=[];inspectionCuttingNo.value='';error.value='';modal.value='inspection'}
+/* 编辑待确认的总检单：回显单号/扎/返工责任人/备注/问题件明细；扎与工单可改，保存时后端重新校验口径 */
+async function openEditInspection(item: any){
+  error.value=''
+  editingInspectionId.value=item.id
+  Object.assign(inspectionForm,{inspection_no:item.inspection_no||'',bundle_id:item.bundle_id,work_order_id:item.work_order_id,inspected_qty:item.inspected_qty,passed_qty:item.passed_qty,rework_qty:item.rework_qty,scrapped_qty:item.scrapped_qty,rework_employee_id:item.rework_employee_id||'',remark:item.remark||''})
+  const b=bundles.value.find(x=>x.id===item.bundle_id)
+  inspectionCuttingNo.value=item.cutting_no||b?.cutting_no||''
+  pieceRows.value=(item.pieces||[]).map((x:any)=>({piece_no:x.piece_no,disposal:x.disposal||'rework',process_snapshot_id:x.process_snapshot_id||'',reason:x.reason||'',operator_employee_id:x.operator_employee_id||''}))
+  modal.value='inspection'
+  await loadInspectionActualQty()
+}
 async function load() {
   loading.value = true; error.value = ''
   try {
-    const [i, r, s, b, w, p, ret, me] = await Promise.all([api<{items:any[]}>('/final-inspections'),api<{items:any[]}>('/finished-receipts'),api<{items:any[]}>('/shipments'),api<{items:any[]}>('/bundles'),api<{items:any[]}>('/warehouses'),api<{items:any[]}>('/projects'),api<{items:any[]}>('/shipment-returns'),api<{user?:{employee_name?:string}}>('/me')])
-    inspections.value=i.items;receipts.value=r.items;shipments.value=s.items;bundles.value=b.items;warehouses.value=w.items;projects.value=p.items;returns.value=ret.items;currentInspector.value=me.user?.employee_name||'当前登录用户'
+    const [i, r, s, b, w, p, ret, me, emp] = await Promise.all([api<{items:any[]}>('/final-inspections'),api<{items:any[]}>('/finished-receipts'),api<{items:any[]}>('/shipments'),api<{items:any[]}>('/bundles'),api<{items:any[]}>('/warehouses'),api<{items:any[]}>('/projects'),api<{items:any[]}>('/shipment-returns'),api<{user?:{employee_name?:string}}>('/me'),api<{items:any[]}>('/employees',{}, {silent:true}).catch(()=>({items:[]}))])
+    inspections.value=i.items;receipts.value=r.items;shipments.value=s.items;bundles.value=b.items;warehouses.value=w.items;projects.value=p.items;returns.value=ret.items;currentInspector.value=me.user?.employee_name||'当前登录用户';employees.value=emp.items||[]
   } catch(e){error.value=(e as Error).message} finally{loading.value=false}
 }
-async function loadFinalDefectRows(){finalDefectRows.value=[];if(!inspectionForm.bundle_id)return;try{const res=await api<{items:any[]}>(`/process-inspections/reported-processes?bundle_id=${inspectionForm.bundle_id}`,{}, {silent:true});finalDefectRows.value=(res.items||[]).map(p=>({...p,defect_qty:0,scrapped_qty:0}))}catch{finalDefectRows.value=[]}}
+async function loadFinalDefectRows(){finalDefectRows.value=[];reportedProcesses.value=[];if(!inspectionForm.bundle_id)return;try{const res=await api<{items:any[]}>(`/process-inspections/reported-processes?bundle_id=${inspectionForm.bundle_id}`,{}, {silent:true});reportedProcesses.value=res.items||[]}catch{reportedProcesses.value=[]}}
 async function loadInspectionActualQty(){inspectionActualQty.value=0;inspectionForm.inspected_qty=0;if(!inspectionForm.bundle_id)return;void loadFinalDefectRows();try{const res=await api<{actual_qty:number}>(`/bundles/${inspectionForm.bundle_id}/inspection-actual-qty`,{}, {silent:true});inspectionActualQty.value=Number(res.actual_qty||0);inspectionForm.inspected_qty=inspectionActualQty.value}catch{inspectionActualQty.value=0;inspectionForm.inspected_qty=0}}
-function selectInspectionBundle(){const b=bundles.value.find(x=>x.id===inspectionForm.bundle_id);if(b){inspectionForm.work_order_id=b.work_order_id;inspectionForm.rework_qty=0;inspectionForm.scrapped_qty=0;inspectionCuttingNo.value=b.cutting_no||'';void loadInspectionActualQty()}}
+function selectInspectionBundle(){const b=bundles.value.find(x=>x.id===inspectionForm.bundle_id);if(b){inspectionForm.work_order_id=b.work_order_id;inspectionForm.rework_qty=0;inspectionForm.scrapped_qty=0;inspectionCuttingNo.value=b.cutting_no||'';pieceRows.value=[];void loadInspectionActualQty()}}
 /* 扫菲码/裁床单或按款号选扎（与报工同一入口）：带出工单与本扎件数 */
 async function onInspectionEntryBundle(b:any){
   if(!b?.bundle_id)return
@@ -100,8 +151,76 @@ async function onInspectionEntryBundle(b:any){
   if(target) target.final_available_qty=inspectionActualQty.value
 }
 function selectReceiptInspection(){const i=inspections.value.find(x=>x.id===receiptForm.inspection_id);if(i){receiptForm.work_order_id=i.work_order_id;receiptForm.bundle_id=i.bundle_id;receiptForm.qty=i.passed_qty}}
-async function createInspection(){if(!inspectionForm.bundle_id||inspectionActualQty.value<=0){error.value='请选择扎，且该扎需有审核后实际件数';return}if(defectTotal.value+scrapTotal.value>inspectionActualQty.value){error.value='不合格数+报废数不能大于实际件数';return}saving.value=true;error.value='';try{const defects=finalDefectRows.value.map(r=>({process_snapshot_id:r.process_snapshot_id,defect_qty:Number(r.defect_qty||0),scrapped_qty:Number(r.scrapped_qty||0)})).filter(r=>r.defect_qty>0||r.scrapped_qty>0);await api('/final-inspections',{method:'POST',body:JSON.stringify({...inspectionForm,inspected_qty:inspectionActualQty.value,passed_qty:inspectionPassedQty.value,rework_qty:defectTotal.value,scrapped_qty:scrapTotal.value,defects})});modal.value='';notice.value='总检已保存，确认后自动返工给相关责任人';await load()}catch(e){error.value=(e as Error).message}finally{saving.value=false}}
+/* 保存校验/后端错误用独立弹出窗口提示，不显示在表单或列表页 */
+const errorDialog = ref('')
+async function createInspection(){
+  if(!inspectionForm.bundle_id||inspectionDisplayQty.value<=0){errorDialog.value='请选择扎，且该扎需有审核后实际件数';return}
+  const rows=pieceRows.value.filter(r=>normPieceNo(r.piece_no)||r.process_snapshot_id||String(r.reason||'').trim()||r.operator_employee_id)
+  if(rows.some(r=>!normPieceNo(r.piece_no))){errorDialog.value='问题件号必填';return}
+  const disposalMap=new Map<string,string>()
+  for(const r of rows){
+    const no=normPieceNo(r.piece_no)
+    const prev=disposalMap.get(no)
+    if(prev&&prev!==r.disposal){errorDialog.value=`问题件 ${no} 的处置方式只能取其一（不能既是返工件又是报废件）`;return}
+    disposalMap.set(no,r.disposal)
+  }
+  if(reworkPieceCount.value+scrapPieceCount.value>inspectionDisplayQty.value){errorDialog.value='返工件数+报废件数不能大于实际件数';return}
+  saving.value=true;errorDialog.value=''
+  try{
+    const pieces=rows.map(r=>({piece_no:normPieceNo(r.piece_no),disposal:r.disposal,process_snapshot_id:r.process_snapshot_id||'',reason:String(r.reason||'').trim()||null,operator_employee_id:r.operator_employee_id||null}))
+    const payload={...inspectionForm,rework_employee_id:inspectionForm.rework_employee_id||null,inspected_qty:inspectionDisplayQty.value,passed_qty:inspectionPassedQty.value,rework_qty:reworkPieceCount.value,scrapped_qty:scrapPieceCount.value,pieces}
+    if(editingInspectionId.value){
+      await api(`/final-inspections/${editingInspectionId.value}`,{method:'PATCH',body:JSON.stringify(payload)})
+      notice.value='总检单已更新'
+    }else{
+      await api('/final-inspections',{method:'POST',body:JSON.stringify(payload)})
+      notice.value='总检已保存，确认后自动返工给相关责任人'
+    }
+    modal.value='';editingInspectionId.value='';await load()
+  }catch(e){errorDialog.value=(e as Error).message}finally{saving.value=false}
+}
 async function confirmInspection(item:any){try{await api(`/final-inspections/${item.id}/confirm`,{method:'POST',body:JSON.stringify({version:item.version,remark:''})});notice.value='总检已确认';await load()}catch(e){error.value=(e as Error).message}}
+/* 总检状态显示：补充作废相关状态 */
+const inspectionStatusText = (s: string) => ({ void_pending: '作废待确认', voided: '已作废' } as Record<string, string>)[s] || statusText[s] || s
+/* 作废/确认/取消均使用系统弹窗，不使用浏览器原生 prompt/confirm */
+const voidDialog = ref<any>(null)
+const voidReason = ref('')
+const confirmDialog = ref<{ title: string; text: string; action: () => Promise<void> } | null>(null)
+function voidInspection(item:any){ voidDialog.value=item; voidReason.value=''; error.value='' }
+async function submitVoid(){
+  const item=voidDialog.value
+  if(!item||!voidReason.value.trim()) return
+  error.value=''
+  try{
+    const res = await api<{status:string;need?:string;workers?:string[]}>(`/final-inspections/${item.id}/void`,{method:'POST',body:JSON.stringify({reason:voidReason.value.trim()})})
+    voidDialog.value=null
+    if(res.status==='void_pending') notice.value = res.need==='workers' ? `作废申请已提交，待涉及工人（${(res.workers||[]).length} 人）确认后生效` : '作废申请已提交，待经理/厂长确认后生效'
+    else notice.value='总检单已作废'
+    await load()
+  }catch(e){ voidDialog.value=null; error.value=(e as Error).message }
+}
+function confirmVoid(item:any){
+  confirmDialog.value={ title:'确认作废', text:`确定确认作废总检单 ${item.inspection_no} 吗？全部确认人确认后，该总检单即作废。`, action:async()=>{
+    error.value=''
+    try{
+      const res = await api<{status:string;remaining_confirms:number}>(`/final-inspections/${item.id}/void-confirm`,{method:'POST',body:JSON.stringify({})})
+      notice.value = res.status==='voided' ? '总检单已作废' : `已确认，待其余 ${res.remaining_confirms} 人确认`
+      await load()
+    }catch(e){error.value=(e as Error).message}
+  }}
+}
+function cancelVoid(item:any){
+  confirmDialog.value={ title:'取消作废', text:`确定取消总检单 ${item.inspection_no} 的作废申请，恢复为已确认吗？`, action:async()=>{
+    error.value=''
+    try{await api(`/final-inspections/${item.id}/void-cancel`,{method:'POST',body:JSON.stringify({})});notice.value='已取消作废申请';await load()}catch(e){error.value=(e as Error).message}
+  }}
+}
+async function runConfirmDialog(){ const d=confirmDialog.value; confirmDialog.value=null; if(d) await d.action() }
+function voidConfirmText(item:any){
+  const pending=(item.void_confirms||[]).filter((c:any)=>c.status==='pending')
+  if(!pending.length) return '—'
+  return pending.map((c:any)=>c.confirm_type==='manager'?'经理/厂长':(c.employee_name||'工人')).join('、')
+}
 async function createFinalRemake(item:any){const qtyText=window.prompt(`补做数量（报废 ${item.scrapped_qty}，已生成补做单和已转缺件的部分不可再补）`,String(item.scrapped_qty||0));if(!qtyText)return;const qty=Number(qtyText);if(!qty||qty<=0){error.value='补做数量必须大于零';return}const reason=window.prompt('补做原因','报废重做');if(!reason)return;error.value='';try{const result=await api<{rework_no:string}>('/rework-orders',{method:'POST',body:JSON.stringify({inspection_id:item.id,qty,reason,kind:'remake'})});notice.value=`补做单已创建：${result.rework_no}，请到“返工复检”分派和报工`;await load()}catch(e){error.value=(e as Error).message}}
 async function convertFinalShortage(item:any){const qtyText=window.prompt(`转缺件数量（报废 ${item.scrapped_qty}，已生成补做单和已转缺件的部分不可再转）`,String(item.scrapped_qty||0));if(!qtyText)return;const qty=Number(qtyText);if(!qty||qty<=0){error.value='缺件数量必须大于零';return}const reason=window.prompt('缺件原因（必填，如：面料不足无法补做）','');if(!reason||!reason.trim()){error.value='缺件原因必填';return}error.value='';try{await api(`/final-inspections/${item.id}/shortage`,{method:'POST',body:JSON.stringify({qty,reason:reason.trim()})});notice.value=`已转缺件 ${qty} 件，该扎可按缺件继续流转`;await load()}catch(e){error.value=(e as Error).message}}
 async function createReceipt(){saving.value=true;error.value='';try{await api('/finished-receipts',{method:'POST',body:JSON.stringify({receipt_no:receiptForm.receipt_no,work_order_id:receiptForm.work_order_id,warehouse_id:receiptForm.warehouse_id,lines:[{bundle_id:receiptForm.bundle_id,inspection_id:receiptForm.inspection_id,qty:Number(receiptForm.qty)}]})});modal.value='';notice.value='入库草稿已创建';await load()}catch(e){error.value=(e as Error).message}finally{saving.value=false}}
@@ -114,14 +233,24 @@ async function createReturn(){if(!returnTarget.value||!returnForm.bundle_id||Num
 onMounted(load)
 </script>
 <template>
-<div class="page-header"><div><h1>总检</h1><p>按扎总检与逐工序不合格/报废记录</p></div><div class="header-actions"><button v-if="canWorkOrderWrite" class="button" @click="openInspection()">+ 总检</button></div></div><div v-if="error" class="notice error">{{error}}</div><div v-if="notice" class="notice success">{{notice}}</div>
+<div class="page-header"><div><h1>总检</h1><p>按扎总检与逐工序不合格/报废记录</p></div><div class="header-actions"><button v-if="canWorkOrderWrite" class="button" @click="openInspection()">+ 总检</button></div></div><div v-if="error && !modal" class="notice error">{{error}}</div><div v-if="notice" class="notice success">{{notice}}</div>
 <section class="panel"><PageState :loading="loading"/>
 <div v-if="!loading&&tab==='inspections'" class="column-picker"><button class="button secondary" @click="inspectionColumnPanel = !inspectionColumnPanel">列显示</button><div v-if="inspectionColumnPanel" class="column-panel"><label v-for="col in inspectionColumnDefs" :key="col.key"><input type="checkbox" v-model="visibleInspectionColumns[col.key]"> {{ col.label }}</label><button class="button link" @click="inspectionColumnPanel = false">完成</button></div></div>
-<div v-if="!loading&&tab==='inspections'" class="table-wrap final-list-wrap"><table class="final-list-table"><thead><tr><th v-if="visibleInspectionColumns.inspection_no" class="fixed-col fixed-no">总检单号</th><th v-if="visibleInspectionColumns.cutting" class="cutting-col">裁床单号</th><th v-if="visibleInspectionColumns.product">产品名称/款号</th><th v-if="visibleInspectionColumns.inspected_qty">检验数</th><th v-if="visibleInspectionColumns.passed_qty">合格</th><th v-if="visibleInspectionColumns.rework_qty">返工</th><th v-if="visibleInspectionColumns.scrapped_qty">报废</th><th v-if="visibleInspectionColumns.status">状态</th><th class="action-col">操作</th></tr></thead><tbody><tr v-for="item in inspections"><td v-if="visibleInspectionColumns.inspection_no" class="fixed-col fixed-no"><strong>{{item.inspection_no}}</strong></td><td v-if="visibleInspectionColumns.cutting" class="cutting-col">{{item.cutting_no||'—'}}</td><td v-if="visibleInspectionColumns.product"><strong>{{item.style_no||item.product_code||'—'}}</strong><small class="text-muted" style="display:block">{{item.product_name||'—'}}</small></td><td v-if="visibleInspectionColumns.inspected_qty">{{item.inspected_qty}}</td><td v-if="visibleInspectionColumns.passed_qty">{{item.passed_qty}}</td><td v-if="visibleInspectionColumns.rework_qty">{{item.rework_qty}}</td><td v-if="visibleInspectionColumns.scrapped_qty">{{item.scrapped_qty}}</td><td v-if="visibleInspectionColumns.status"><span class="status" :class="item.status">{{statusText[item.status]||item.status}}</span></td><td class="action-col"><button v-if="item.status==='pending'" class="button link" @click="confirmInspection(item)">确认</button><button v-if="canWorkOrderWrite&&item.status==='confirmed'&&item.scrapped_qty>0" class="button link" @click="createFinalRemake(item)">生成补做单</button><button v-if="canWorkOrderWrite&&item.status==='confirmed'&&item.scrapped_qty>0" class="button link text-danger" @click="convertFinalShortage(item)">转缺件</button><EvidenceCapture biz-type="final_inspection" :biz-id="item.id" label="总检取证" /></td></tr></tbody></table><PageState :empty="!inspections.length"/></div>
+<div v-if="!loading&&tab==='inspections'" class="table-wrap final-list-wrap"><table class="final-list-table"><thead><tr><th v-if="visibleInspectionColumns.inspection_no" class="fixed-col fixed-no">总检单号</th><th v-if="visibleInspectionColumns.cutting" class="cutting-col">裁床单号</th><th v-if="visibleInspectionColumns.product">产品名称/款号</th><th v-if="visibleInspectionColumns.style">款式</th><th v-if="visibleInspectionColumns.color">颜色</th><th v-if="visibleInspectionColumns.size">码数</th><th v-if="visibleInspectionColumns.inspected_qty">检验数</th><th v-if="visibleInspectionColumns.passed_qty">合格</th><th v-if="visibleInspectionColumns.rework_qty">返工</th><th v-if="visibleInspectionColumns.scrapped_qty">报废</th><th v-if="visibleInspectionColumns.inspector">总检人</th><th v-if="visibleInspectionColumns.status">状态</th><th class="action-col">操作</th></tr></thead><tbody><tr v-for="item in inspections"><td v-if="visibleInspectionColumns.inspection_no" class="fixed-col fixed-no"><strong>{{item.inspection_no}}</strong></td><td v-if="visibleInspectionColumns.cutting" class="cutting-col">{{item.cutting_no||'—'}}</td><td v-if="visibleInspectionColumns.product"><strong>{{item.style_no||item.product_code||'—'}}</strong><small class="text-muted" style="display:block">{{item.product_name||'—'}}</small></td><td v-if="visibleInspectionColumns.style">{{item.style_name||'—'}}</td><td v-if="visibleInspectionColumns.color">{{item.color||'—'}}</td><td v-if="visibleInspectionColumns.size">{{item.size||'—'}}</td><td v-if="visibleInspectionColumns.inspected_qty">{{item.inspected_qty}}</td><td v-if="visibleInspectionColumns.passed_qty">{{item.passed_qty}}</td><td v-if="visibleInspectionColumns.rework_qty">{{item.rework_qty}}</td><td v-if="visibleInspectionColumns.scrapped_qty">{{item.scrapped_qty}}</td><td v-if="visibleInspectionColumns.inspector">{{item.inspector_name||'—'}}</td><td v-if="visibleInspectionColumns.status"><span class="status" :class="item.status==='voided'?'cancelled':item.status">{{inspectionStatusText(item.status)}}</span><small v-if="item.status==='void_pending'" class="text-muted" style="display:block">待确认：{{voidConfirmText(item)}}</small></td><td class="action-col"><button v-if="canWorkOrderWrite&&(item.status==='pending'||item.status==='confirmed')" class="button link" @click="openEditInspection(item)">编辑</button><button v-if="item.status==='pending'" class="button link" @click="confirmInspection(item)">确认</button><button v-if="canWorkOrderWrite&&(item.status==='pending'||item.status==='confirmed')" class="button link text-danger" @click="voidInspection(item)">作废</button><button v-if="item.status==='void_pending'&&item.can_void_confirm" class="button link" @click="confirmVoid(item)">确认作废</button><button v-if="item.status==='void_pending'" class="button link" @click="cancelVoid(item)">取消作废</button><button v-if="canWorkOrderWrite&&item.status==='confirmed'&&item.scrapped_qty>0" class="button link" @click="createFinalRemake(item)">生成补做单</button><button v-if="canWorkOrderWrite&&item.status==='confirmed'&&item.scrapped_qty>0" class="button link text-danger" @click="convertFinalShortage(item)">转缺件</button><EvidenceCapture biz-type="final_inspection" :biz-id="item.id" label="总检取证" /></td></tr></tbody></table><PageState :empty="!inspections.length"/></div>
 </section>
-<ModalDialog v-if="modal==='inspection'" title="录入总检" width="min(1060px, calc(100vw - 80px))" @close="modal=''"><BundleEntryPicker style="margin-bottom: 14px" @select="onInspectionEntryBundle"/><div class="form-grid"><div class="field full"><label class="required">总检单号</label><input v-model.trim="inspectionForm.inspection_no"></div><div class="field full"><label class="required">生产扎</label><FilterSelect v-model="inspectionForm.bundle_id" :options="bundleOptions" wide placeholder="选择可总检的扎" @change="selectInspectionBundle"/></div><div class="field"><label>生产工单</label><input class="readonly-input" :value="selectedBundleSummary.workOrderCode" readonly></div><div class="field"><label>裁床单号</label><input class="readonly-input" :value="selectedBundleSummary.cuttingNo" readonly></div><div class="field full"><label>产品名称/款号</label><input class="readonly-input" :value="selectedBundleSummary.product" readonly></div><div class="field full"><label>颜色/规格/尺码</label><input class="readonly-input" :value="selectedBundleSummary.specColor" readonly></div><div class="field"><label>实际件数（最后工序已审）</label><input class="readonly-input" :value="inspectionActualQty" readonly></div><div class="field"><label>合格数（自动计算）</label><input class="readonly-input" :value="inspectionPassedQty" readonly></div><div class="field full"><label>总检人</label><input class="readonly-input" :value="currentInspector" readonly></div></div><div class="field full"><label>该扎所有工序不合格 / 报废</label><div class="table-wrap"><table class="defect-grid"><thead><tr><th>工序</th><th>已报工件数</th><th>不合格数</th><th>报废数</th></tr></thead><tbody><tr v-for="row in finalDefectRows" :key="row.process_snapshot_id"><td>{{row.sequence_no}}. {{row.process_name}}</td><td>{{row.reported_qty}}</td><td><input v-model.number="row.defect_qty" type="number" min="0" :max="inspectionActualQty"></td><td><input v-model.number="row.scrapped_qty" type="number" min="0" :max="inspectionActualQty"></td></tr></tbody><tfoot><tr><th>合计</th><th>—</th><th>{{defectTotal}}</th><th>{{scrapTotal}}</th></tr></tfoot></table><PageState :empty="!finalDefectRows.length"/></div></div><div class="notice">总检资格只检查最后一道产品工序且审核报工通过；上表可填写该扎所有工序的不合格数和报废数。合格数 = 实际件数 - 不合格合计 - 报废合计。</div><template #footer><button class="button secondary" @click="modal=''">取消</button><button class="button" :disabled="saving||inspectionActualQty<=0||defectTotal+scrapTotal>inspectionActualQty" @click="createInspection">保存</button></template></ModalDialog>
+<ModalDialog v-if="modal==='inspection'" :title="editingInspectionId ? '编辑总检' : '录入总检'" width="80vw" @close="modal='';editingInspectionId=''"><BundleEntryPicker style="margin-bottom: 14px" @select="onInspectionEntryBundle"/><div class="form-grid"><div class="field"><label>总检单号</label><input v-model.trim="inspectionForm.inspection_no" placeholder="留空自动生成"></div><div class="field"><label class="required">生产扎</label><FilterSelect v-model="inspectionForm.bundle_id" :options="bundleOptions" wide placeholder="选择可总检的扎" @change="selectInspectionBundle"/></div><div class="field"><label>生产工单</label><input class="readonly-input" :value="selectedBundleSummary.workOrderCode" readonly></div><div class="field"><label>裁床单号</label><input class="readonly-input" :value="selectedBundleSummary.cuttingNo" readonly></div><div class="field"><label>产品名称/款号</label><input class="readonly-input" :value="selectedBundleSummary.product" readonly></div><div class="field"><label>颜色/规格/尺码</label><input class="readonly-input" :value="selectedBundleSummary.specColor" readonly></div><div class="field"><label>实际件数（最后工序已审）</label><input class="readonly-input" :value="inspectionDisplayQty" readonly></div><div class="field"><label>合格数（自动计算）</label><input class="readonly-input" :value="inspectionPassedQty" readonly></div><div class="field"><label>返工责任人（返修人）</label><FilterSelect v-model="inspectionForm.rework_employee_id" :options="employeeOptions" placeholder="非必填"/></div><div class="field"><label>总检人</label><input class="readonly-input" :value="currentInspector" readonly></div><div class="field full"><label>备注</label><input v-model.trim="inspectionForm.remark" placeholder="可选"></div></div><div class="field full"><div class="piece-head"><label>问题件登记（合格件不录入，只登记有问题的件）</label><button type="button" class="button secondary small" @click="addPieceRow">+ 添加问题件</button></div><div class="table-wrap"><table class="piece-grid"><thead><tr><th style="width:260px">问题件</th><th style="width:120px">处置方式</th><th style="min-width:200px">问题工序</th><th style="min-width:170px">返工原因</th><th style="min-width:190px">原工序报工人</th><th style="width:64px">操作</th></tr></thead><tbody><tr v-for="(row, index) in pieceRows" :key="index"><td><input v-model.trim="row.piece_no" placeholder="问题件 N"></td><td><select v-model="row.disposal"><option value="rework">返工</option><option value="scrapped">报废</option></select></td><td><FilterSelect v-model="row.process_snapshot_id" :options="processOptions" placeholder="选择工序（报废可空）" @change="onPieceProcessChange(row)"/></td><td><input v-model.trim="row.reason" placeholder="非必填，如 打折/浮线/破洞"></td><td><FilterSelect v-model="row.operator_employee_id" :options="employeeOptions" placeholder="自动带出，可手选"/></td><td><button type="button" class="button link text-danger" @click="removePieceRow(index)">删除</button></td></tr><tr v-if="!pieceRows.length"><td colspan="6" class="text-muted" style="text-align:center;padding:18px">暂无问题件，点击「+ 添加问题件」登记；同一件衣服多个部位返工时，新增多行、填同一个问题件号</td></tr></tbody><tfoot><tr><th>合计</th><th colspan="2">返工件数（按件号去重）{{ reworkPieceCount }}</th><th colspan="2">报废件数（按件号去重）{{ scrapPieceCount }}</th><th></th></tr></tfoot></table></div></div><div class="notice">总检资格只检查最后一道产品工序且审核报工通过；返工件数/报废件数按问题件号去重计（同一件多部位只算一件），合格数 = 实际件数 − 返工件数 − 报废件数；返工件数 + 报废件数 ≤ 实际件数。选问题工序后自动带出该扎该工序的报工人，查不到可手选。</div><template #footer><button class="button secondary" @click="modal='';editingInspectionId=''">取消</button><button class="button" :disabled="saving||inspectionDisplayQty<=0||reworkPieceCount+scrapPieceCount>inspectionDisplayQty" @click="createInspection">{{ editingInspectionId ? '保存修改' : '保存' }}</button></template></ModalDialog>
+<ModalDialog v-if="errorDialog" title="提示" width="min(480px, calc(100vw - 60px))" @close="errorDialog=''"><div class="notice error" style="margin:0">{{errorDialog}}</div><template #footer><button class="button" @click="errorDialog=''">确定</button></template></ModalDialog>
+<ModalDialog v-if="voidDialog" title="作废总检单" width="min(520px, calc(100vw - 60px))" @close="voidDialog=null"><p style="margin-top:0">确定作废总检单 <strong>{{voidDialog.inspection_no}}</strong> 吗？</p><div v-if="voidDialog.status==='confirmed'" class="notice">该单已确认：作废申请提交后，有返工/报废的需所有涉及工人确认，无返工/报废的需经理/厂长确认，全部确认后作废生效。</div><div class="field"><label class="required">作废原因</label><input v-model.trim="voidReason" placeholder="请输入作废原因" @keyup.enter="submitVoid"></div><template #footer><button class="button secondary" @click="voidDialog=null">取消</button><button class="button" :disabled="!voidReason.trim()" @click="submitVoid">确认作废</button></template></ModalDialog>
+<ModalDialog v-if="confirmDialog" :title="confirmDialog.title" width="min(480px, calc(100vw - 60px))" @close="confirmDialog=null"><p style="margin:0">{{confirmDialog.text}}</p><template #footer><button class="button secondary" @click="confirmDialog=null">取消</button><button class="button" @click="runConfirmDialog">确定</button></template></ModalDialog>
 </template>
 <style scoped>
+.piece-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.piece-head label { font-weight: 600; }
+.piece-grid { width: 100%; border-collapse: collapse; }
+.piece-grid th, .piece-grid td { padding: 6px 8px; border-bottom: 1px solid #eef2f7; text-align: left; vertical-align: middle; }
+.piece-grid thead th { background: #f8fafc; font-size: 12px; color: #475569; }
+.piece-grid tfoot th { background: #f8fafc; font-size: 12px; color: #475569; }
+.piece-grid input, .piece-grid select { width: 100%; min-width: 0; }
 .column-picker { position: relative; padding: 10px 20px; border-bottom: 1px solid var(--border); display: flex; justify-content: flex-end; }
 .column-panel { position: absolute; right: 20px; top: calc(100% + 6px); z-index: 20; display: flex; flex-direction: column; min-width: 200px; padding: 8px 12px; background: #fff; border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(15,23,42,.12); }
 .column-panel label { display: flex; align-items: center; gap: 10px; padding: 6px 2px; white-space: nowrap; cursor: pointer; }
@@ -134,8 +263,11 @@ onMounted(load)
 .final-list-table .fixed-col { position: sticky; z-index: 3; }
 .final-list-table thead .fixed-col { z-index: 6; }
 .final-list-table .fixed-no { left: 0; width: 100px; min-width: 100px; max-width: 100px; white-space: normal; word-break: break-all; line-height: 1.25; }
-.cutting-col { width: 120px; min-width: 120px; max-width: 120px; white-space: normal; word-break: break-all; line-height: 1.25; }
-.action-col { width: 120px; min-width: 120px; max-width: 120px; white-space: normal; }
+.cutting-col { width: 180px; min-width: 180px; max-width: 180px; white-space: normal; word-break: break-all; line-height: 1.25; }
+/* 操作栏固定右侧并加宽：横向滚动时始终可见 */
+.action-col { width: 240px; min-width: 240px; max-width: 240px; white-space: normal; position: sticky; right: 0; z-index: 3; background: #fff; box-shadow: -1px 0 0 var(--border, #dbe4f0), -8px 0 12px -10px rgba(15,42,110,.35); }
+.final-list-table thead .action-col { z-index: 7; background: #f8fafc; }
+.final-list-table tbody tr:hover .action-col { background: #f8fafc; }
 .action-col button { margin: 2px 4px 2px 0; }
 .final-list-table tbody tr:hover .fixed-col { background: #f8fafc; }
 </style>

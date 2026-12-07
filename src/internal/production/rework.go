@@ -107,7 +107,7 @@ func registerRework(api *httpapi.API) {
 			if kind == "remake" {
 				prefix = "RM-"
 			}
-			reworkNo = prefix + platform.ID()[:12]
+			reworkNo = prefix + platform.ShortID()
 		}
 		now := platform.Now()
 		if err := dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO rework_order(tenant_id,id,rework_no,inspection_id,defect_record_id,task_id,responsibility_process_id,employee_id,qty,due_at,status,reason,created_at,version,updated_at,kind,origin_type,origin_id)

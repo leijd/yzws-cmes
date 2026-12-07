@@ -213,7 +213,7 @@ onLoad((query) => {
 .search-btn {
   flex-shrink: 0;
   margin: 0;
-  background: #2b6cb0;
+  background: #2563eb;
   color: #fff;
   font-size: 26rpx;
   border-radius: 12rpx;
@@ -244,7 +244,7 @@ onLoad((query) => {
   text-align: center;
 }
 .hero {
-  background: linear-gradient(160deg, #2b6cb0 0%, #1a4368 70%, #12283e 100%);
+  background: linear-gradient(160deg, #2563eb 0%, #1a4368 70%, #12283e 100%);
   border-radius: 20rpx;
   padding: 40rpx 32rpx;
   margin-top: 32rpx;
@@ -289,10 +289,10 @@ onLoad((query) => {
   color: #fff;
 }
 .badge.trial {
-  background: #dd6b20;
+  background: #c2410c;
 }
 .badge.paid {
-  background: #38a169;
+  background: #15803d;
 }
 .code-text {
   color: rgba(255, 255, 255, 0.7);
@@ -346,7 +346,7 @@ onLoad((query) => {
 .stat-num {
   font-size: 44rpx;
   font-weight: 700;
-  color: #2b6cb0;
+  color: #2563eb;
 }
 .stat-label {
   font-size: 24rpx;
@@ -364,11 +364,12 @@ onLoad((query) => {
   font-size: 30rpx;
 }
 .btn.primary {
-  background: #2b6cb0;
+  background: #2563eb;
   color: #fff;
 }
 .btn.ghost {
-  background: #edf2f7;
-  color: #4a5568;
+  background: #fff;
+  color: #1d4ed8;
+  border: 1rpx solid #2563eb;
 }
 </style>

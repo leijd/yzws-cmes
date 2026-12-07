@@ -811,11 +811,11 @@ input {
 .demo-tip {
   display: block;
   font-size: 22rpx;
-  color: #dd6b20;
+  color: #c2410c;
   margin-top: 12rpx;
 }
 .error {
-  color: #e53e3e;
+  color: #b91c1c;
   font-size: 26rpx;
   margin: 16rpx 0;
 }
@@ -827,7 +827,7 @@ input {
   margin-top: 16rpx;
 }
 .btn.primary {
-  background: linear-gradient(90deg, #2563eb, #06b6d4);
+  background: #2563eb;
   color: #fff;
   box-shadow: 0 8rpx 20rpx rgba(37, 99, 235, 0.25);
 }
@@ -848,7 +848,7 @@ input {
 }
 .check {
   font-size: 22rpx;
-  color: #16a34a;
+  color: #1d4ed8;
 }
 .result-box {
   background: rgba(37, 99, 235, 0.06);
@@ -898,7 +898,7 @@ input {
 }
 .factory-notice-text {
   font-size: 24rpx;
-  color: #b45309;
+  color: #c2410c;
   line-height: 1.6;
 }
 .info-section {

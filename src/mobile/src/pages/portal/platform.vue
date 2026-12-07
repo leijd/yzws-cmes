@@ -1086,7 +1086,7 @@ onUnload(() => {
   background: linear-gradient(135deg, #2563eb, #22c55e);
 }
 .app-icon.purple {
-  background: linear-gradient(135deg, #7c3aed, #c084fc);
+  background: linear-gradient(135deg, #6d28d9, #c084fc);
 }
 .app-name {
   display: block;
@@ -1190,7 +1190,7 @@ onUnload(() => {
 }
 .factory-notice-text {
   font-size: 24rpx;
-  color: #b45309;
+  color: #c2410c;
   line-height: 1.6;
 }
 .field {
@@ -1234,11 +1234,11 @@ input {
 .demo-tip {
   display: block;
   font-size: 22rpx;
-  color: #dd6b20;
+  color: #c2410c;
   margin-top: 12rpx;
 }
 .error {
-  color: #e53e3e;
+  color: #b91c1c;
   font-size: 26rpx;
   margin: 16rpx 0;
 }
@@ -1251,7 +1251,7 @@ input {
 }
 .check {
   font-size: 22rpx;
-  color: #16a34a;
+  color: #1d4ed8;
 }
 .panel-link {
   display: block;
@@ -1365,12 +1365,12 @@ input {
   line-height: 84rpx;
 }
 .btn.solid {
-  background: linear-gradient(90deg, #2563eb, #06b6d4);
+  background: #2563eb;
   color: #fff;
   box-shadow: 0 8rpx 20rpx rgba(37, 99, 235, 0.25);
 }
 .btn.deep {
-  background: linear-gradient(90deg, #1d4ed8, #0891b2);
+  background: #1d4ed8;
   color: #fff;
 }
 .btn.soft {

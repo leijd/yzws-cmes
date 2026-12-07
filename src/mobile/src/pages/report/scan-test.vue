@@ -103,8 +103,8 @@ function testPlusBarcode() {
       left: "0px",
       width: "100%",
       height: `${Math.round(winHeight * 0.45)}px`,
-      frameColor: "#16a34a",
-      scanbarColor: "#16a34a",
+      frameColor: "#2563eb",
+      scanbarColor: "#2563eb",
     });
     if (!bc) {
       log("③ create 返回空", "err");
@@ -182,11 +182,11 @@ onUnload(() => {
 .card-title { display: block; font-size: 28rpx; font-weight: 600; color: #1e293b; margin-bottom: 12rpx; }
 .hint { display: block; color: #718096; font-size: 24rpx; margin-bottom: 16rpx; }
 .btn { border-radius: 12rpx; font-size: 27rpx; margin-top: 10rpx; }
-.btn-solid { background: #2b6cb0; color: #fff; }
-.btn-outline { background: #fff; color: #475569; border: 1rpx solid #cbd5e0; }
+.btn-solid { background: #2563eb; color: #fff; }
+.btn-outline { background: #fff; color: #1d4ed8; border: 1rpx solid #2563eb; }
 .btn-block { width: 100%; }
 .row-between { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12rpx; }
-.mini-link { color: #2b6cb0; font-size: 24rpx; }
+.mini-link { color: #2563eb; font-size: 24rpx; }
 .log-box { max-height: 420rpx; background: #0f172a; border-radius: 12rpx; padding: 16rpx; }
 .log-line { display: block; color: #d1d5db; font-size: 22rpx; line-height: 1.7; word-break: break-all; }
 .log-line.ok { color: #4ade80; }

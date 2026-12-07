@@ -128,6 +128,7 @@ func Register(api *httpapi.API) {
 	registerTrialExtras(api)
 	registerTrialPlatform(api)
 	registerTenantPortal(api)
+	registerTenantUIPrefs(api)
 }
 
 // ===== 制衣厂自助注册 =====

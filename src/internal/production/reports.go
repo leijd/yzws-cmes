@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"clothp/internal/auth"
@@ -72,6 +73,47 @@ func registerReports(api *httpapi.API) {
 	})
 	api.Handle("POST /api/v1/report-reviews/{report_id}/approve", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return reviewReport(api, w, r, p, "approve")
+	})
+	/* 批量审批：逐条独立事务执行，单条失败不影响其他；返回逐条结果供前端汇总提示 */
+	api.Handle("POST /api/v1/report-reviews/batch-approve", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		var in struct {
+			IDs []string `json:"ids"`
+		}
+		if err := httpapi.Decode(r, &in); err != nil {
+			return err
+		}
+		if len(in.IDs) == 0 {
+			return httpapi.Error(400, "VALIDATION_ERROR", "请选择要审批的报工")
+		}
+		if len(in.IDs) > 200 {
+			return httpapi.Error(400, "VALIDATION_ERROR", "单次批量审批不能超过 200 条")
+		}
+		type itemResult struct {
+			ID      string `json:"id"`
+			OK      bool   `json:"ok"`
+			Message string `json:"message,omitempty"`
+		}
+		results := []itemResult{}
+		succeeded := 0
+		for _, id := range in.IDs {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			response, err := executeReportReview(r.Context(), api, p, id, "approve", reportReviewInput{})
+			if err != nil {
+				message := "审批失败"
+				var appErr *httpapi.AppError
+				if errors.As(err, &appErr) {
+					message = appErr.Message
+				}
+				results = append(results, itemResult{ID: id, OK: false, Message: message})
+				continue
+			}
+			succeeded++
+			results = append(results, itemResult{ID: id, OK: true, Message: fmt.Sprint(response["review_status"])})
+		}
+		return httpapi.JSON(w, 200, map[string]any{"total": len(results), "succeeded": succeeded, "failed": len(results) - succeeded, "results": results})
 	})
 	api.Handle("POST /api/v1/report-reviews/{report_id}/reject", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return reviewReport(api, w, r, p, "reject")
@@ -362,16 +404,18 @@ func ensureReportReviewerScope(ctx context.Context, api *httpapi.API, tx pgx.Tx,
 	return nil
 }
 
+type reportReviewInput struct {
+	Version           int64   `json:"version"`
+	Reason            string  `json:"reason"`
+	EmployeeID        *string `json:"employee_id"`
+	GoodQty           *int64  `json:"good_qty"`
+	DefectQty         *int64  `json:"defect_qty"`
+	UnitPrice         *string `json:"unit_price"`
+	ActualWorkSeconds *int64  `json:"actual_work_seconds"`
+}
+
 func reviewReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal, action string) error {
-	var in struct {
-		Version           int64   `json:"version"`
-		Reason            string  `json:"reason"`
-		EmployeeID        *string `json:"employee_id"`
-		GoodQty           *int64  `json:"good_qty"`
-		DefectQty         *int64  `json:"defect_qty"`
-		UnitPrice         *string `json:"unit_price"`
-		ActualWorkSeconds *int64  `json:"actual_work_seconds"`
-	}
+	var in reportReviewInput
 	if err := httpapi.Decode(r, &in); err != nil {
 		return err
 	}
@@ -379,24 +423,33 @@ func reviewReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 	if reportID == "" {
 		reportID = r.PathValue("id")
 	}
-	if (action == "reject" || action == "withdraw" || action == "correct_approve") && in.Reason == "" {
-		return httpapi.Error(400, "REASON_REQUIRED", "必须填写原因")
-	}
-	tx, err := api.DBW.Begin(r.Context())
+	response, err := executeReportReview(r.Context(), api, p, reportID, action, in)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(r.Context())
+	return httpapi.JSON(w, 200, response)
+}
+
+/* executeReportReview 单条报工审批/驳回/纠错/撤销的完整事务逻辑；供单条接口与批量审批复用。 */
+func executeReportReview(ctx context.Context, api *httpapi.API, p auth.Principal, reportID, action string, in reportReviewInput) (map[string]any, error) {
+	if (action == "reject" || action == "withdraw" || action == "correct_approve") && in.Reason == "" {
+		return nil, httpapi.Error(400, "REASON_REQUIRED", "必须填写原因")
+	}
+	tx, err := api.DBW.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
 	var taskID, employeeID, price, status, kind, reportBundleID string
 	var good, defect, occurred int64
-	if err = tx.QueryRow(r.Context(), "SELECT task_id,employee_id,unit_price::text,review_status,report_kind,good_qty,defect_qty,occurred_at FROM work_report WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, reportID).Scan(&taskID, &employeeID, &price, &status, &kind, &good, &defect, &occurred); err != nil {
-		return httpapi.Error(404, "NOT_FOUND", "报工不存在")
+	if err = tx.QueryRow(ctx, "SELECT task_id,employee_id,unit_price::text,review_status,report_kind,good_qty,defect_qty,occurred_at FROM work_report WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, reportID).Scan(&taskID, &employeeID, &price, &status, &kind, &good, &defect, &occurred); err != nil {
+		return nil, httpapi.Error(404, "NOT_FOUND", "报工不存在")
 	}
-	if err = tx.QueryRow(r.Context(), "SELECT COALESCE(bundle_id,'') FROM work_report WHERE tenant_id=$1 AND id=$2", p.TenantID, reportID).Scan(&reportBundleID); err != nil {
-		return err
+	if err = tx.QueryRow(ctx, "SELECT COALESCE(bundle_id,'') FROM work_report WHERE tenant_id=$1 AND id=$2", p.TenantID, reportID).Scan(&reportBundleID); err != nil {
+		return nil, err
 	}
 	if status != "pending" || kind == "reversal" {
-		return httpapi.Error(409, "INVALID_STATE", "仅待审批的正常报工可执行此操作")
+		return nil, httpapi.Error(409, "INVALID_STATE", "仅待审批的正常报工可执行此操作")
 	}
 	before := map[string]any{"employee_id": employeeID, "good_qty": good, "defect_qty": defect, "unit_price": price}
 	if action == "correct_approve" {
@@ -413,60 +466,60 @@ func reviewReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 			price = *in.UnitPrice
 		}
 		if good < 0 || defect < 0 || good+defect <= 0 {
-			return httpapi.Error(400, "VALIDATION_ERROR", "报工数量不合法")
+			return nil, httpapi.Error(400, "VALIDATION_ERROR", "报工数量不合法")
 		}
 		if _, err = decimal.NewFromString(price); err != nil {
-			return httpapi.Error(400, "INVALID_DECIMAL", "工价格式不正确")
+			return nil, httpapi.Error(400, "INVALID_DECIMAL", "工价格式不正确")
 		}
 	}
 	if action == "approve" || action == "reject" || action == "correct_approve" {
-		if err := ensureReportReviewerScope(r.Context(), api, tx, p, action, employeeID); err != nil {
-			return err
+		if err := ensureReportReviewerScope(ctx, api, tx, p, action, employeeID); err != nil {
+			return nil, err
 		}
 	}
 	var planned, reported, pending int64
-	if err = tx.QueryRow(r.Context(), "SELECT planned_qty,reported_qty,pending_qty FROM production_task WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, taskID).Scan(&planned, &reported, &pending); err != nil {
-		return err
+	if err = tx.QueryRow(ctx, "SELECT planned_qty,reported_qty,pending_qty FROM production_task WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, taskID).Scan(&planned, &reported, &pending); err != nil {
+		return nil, err
 	}
 	switch action {
 	case "approve":
-		if err = checkPreviousProcess(r.Context(), tx, api, p.TenantID, taskID, reportBundleID, 0); err != nil {
-			return err
+		if err = checkPreviousProcess(ctx, tx, api, p.TenantID, taskID, reportBundleID, 0); err != nil {
+			return nil, err
 		}
-		if _, err = tx.Exec(r.Context(), "UPDATE production_task SET pending_qty=pending_qty-$1,approved_good_qty=approved_good_qty+$2,version=version+1,updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$6 AND id=$7", good+defect, good, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, taskID); err != nil {
-			return err
+		if _, err = tx.Exec(ctx, "UPDATE production_task SET pending_qty=pending_qty-$1,approved_good_qty=approved_good_qty+$2,version=version+1,updated_at=$3,updated_by=$4,updated_node=$5 WHERE tenant_id=$6 AND id=$7", good+defect, good, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, taskID); err != nil {
+			return nil, err
 		}
-		if err = insertPiecework(r.Context(), tx, p.TenantID, reportID, employeeID, "confirmed", good, price, occurred, nil); err != nil {
-			return err
+		if err = insertPiecework(ctx, tx, p.TenantID, reportID, employeeID, "confirmed", good, price, occurred, nil); err != nil {
+			return nil, err
 		}
 	case "reject", "withdraw":
-		if _, err = tx.Exec(r.Context(), "UPDATE production_task SET reported_qty=reported_qty-$1,pending_qty=pending_qty-$1,version=version+1,updated_at=$2,updated_by=$3,updated_node=$4 WHERE tenant_id=$5 AND id=$6", good+defect, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, taskID); err != nil {
-			return err
+		if _, err = tx.Exec(ctx, "UPDATE production_task SET reported_qty=reported_qty-$1,pending_qty=pending_qty-$1,version=version+1,updated_at=$2,updated_by=$3,updated_node=$4 WHERE tenant_id=$5 AND id=$6", good+defect, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, taskID); err != nil {
+			return nil, err
 		}
 	case "correct_approve":
 		newTotal := good + defect
 		var oldGood, oldDefect int64
-		if err = tx.QueryRow(r.Context(), "SELECT good_qty,defect_qty FROM work_report WHERE tenant_id=$1 AND id=$2", p.TenantID, reportID).Scan(&oldGood, &oldDefect); err != nil {
-			return err
+		if err = tx.QueryRow(ctx, "SELECT good_qty,defect_qty FROM work_report WHERE tenant_id=$1 AND id=$2", p.TenantID, reportID).Scan(&oldGood, &oldDefect); err != nil {
+			return nil, err
 		}
 		oldTotal := oldGood + oldDefect
 		delta := newTotal - oldTotal
 		if reported+delta > planned {
-			return httpapi.Error(400, "QUANTITY_EXCEEDED", "纠错后的累计报工超过任务计划量")
+			return nil, httpapi.Error(400, "QUANTITY_EXCEEDED", "纠错后的累计报工超过任务计划量")
 		}
 		if delta > 0 {
-			if err = checkPreviousProcess(r.Context(), tx, api, p.TenantID, taskID, reportBundleID, delta); err != nil {
-				return err
+			if err = checkPreviousProcess(ctx, tx, api, p.TenantID, taskID, reportBundleID, delta); err != nil {
+				return nil, err
 			}
 		}
-		if _, err = tx.Exec(r.Context(), `UPDATE work_report SET employee_id=$1,good_qty=$2,defect_qty=$3,unit_price=$4,actual_work_seconds=COALESCE($5,actual_work_seconds),review_status='approved' WHERE tenant_id=$6 AND id=$7`, employeeID, good, defect, price, in.ActualWorkSeconds, p.TenantID, reportID); err != nil {
-			return err
+		if _, err = tx.Exec(ctx, `UPDATE work_report SET employee_id=$1,good_qty=$2,defect_qty=$3,unit_price=$4,actual_work_seconds=COALESCE($5,actual_work_seconds),review_status='approved' WHERE tenant_id=$6 AND id=$7`, employeeID, good, defect, price, in.ActualWorkSeconds, p.TenantID, reportID); err != nil {
+			return nil, err
 		}
-		if _, err = tx.Exec(r.Context(), "UPDATE production_task SET reported_qty=reported_qty+$1,pending_qty=pending_qty-$2,approved_good_qty=approved_good_qty+$3,version=version+1,updated_at=$4,updated_by=$5,updated_node=$6 WHERE tenant_id=$7 AND id=$8", delta, oldTotal, good, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, taskID); err != nil {
-			return err
+		if _, err = tx.Exec(ctx, "UPDATE production_task SET reported_qty=reported_qty+$1,pending_qty=pending_qty-$2,approved_good_qty=approved_good_qty+$3,version=version+1,updated_at=$4,updated_by=$5,updated_node=$6 WHERE tenant_id=$7 AND id=$8", delta, oldTotal, good, platform.Now(), p.UserID, api.Config.NodeID, p.TenantID, taskID); err != nil {
+			return nil, err
 		}
-		if err = insertPiecework(r.Context(), tx, p.TenantID, reportID, employeeID, "confirmed", good, price, occurred, nil); err != nil {
-			return err
+		if err = insertPiecework(ctx, tx, p.TenantID, reportID, employeeID, "confirmed", good, price, occurred, nil); err != nil {
+			return nil, err
 		}
 	}
 	newStatus := "approved"
@@ -477,32 +530,32 @@ func reviewReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p au
 		newStatus = "withdrawn"
 	}
 	if action != "correct_approve" {
-		if _, err = tx.Exec(r.Context(), "UPDATE work_report SET review_status=$1 WHERE tenant_id=$2 AND id=$3", newStatus, p.TenantID, reportID); err != nil {
-			return err
+		if _, err = tx.Exec(ctx, "UPDATE work_report SET review_status=$1 WHERE tenant_id=$2 AND id=$3", newStatus, p.TenantID, reportID); err != nil {
+			return nil, err
 		}
 	}
 	after := map[string]any{"employee_id": employeeID, "good_qty": good, "defect_qty": defect, "unit_price": price, "review_status": newStatus}
-	if err = insertReview(r.Context(), tx, p.TenantID, reportID, action, "user", &p.UserID, before, after, 0, api.Config.NodeID); err != nil {
-		return err
+	if err = insertReview(ctx, tx, p.TenantID, reportID, action, "user", &p.UserID, before, after, 0, api.Config.NodeID); err != nil {
+		return nil, err
 	}
-	if err = refreshProgressForTask(r.Context(), tx, p.TenantID, taskID); err != nil {
-		return err
+	if err = refreshProgressForTask(ctx, tx, p.TenantID, taskID); err != nil {
+		return nil, err
 	}
-	if err = httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, action, "work_report", reportID, before, after, in.Reason); err != nil {
-		return err
+	if err = httpapi.Audit(ctx, tx, p, api.Config.NodeID, action, "work_report", reportID, before, after, in.Reason); err != nil {
+		return nil, err
 	}
 	response := map[string]any{"report_id": reportID, "review_status": newStatus, "piecework_amount": nil}
 	if newStatus == "approved" {
 		amount, _ := decimal.NewFromString(price)
 		response["piecework_amount"] = amount.Mul(decimal.NewFromInt(good)).StringFixed(6)
 	}
-	if err = httpapi.Outbox(r.Context(), tx, p.TenantID, api.Config.NodeID, "work_report", reportID, "work_report.reviewed", response); err != nil {
-		return err
+	if err = httpapi.Outbox(ctx, tx, p.TenantID, api.Config.NodeID, "work_report", reportID, "work_report.reviewed", response); err != nil {
+		return nil, err
 	}
-	if err = tx.Commit(r.Context()); err != nil {
-		return err
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
 	}
-	return httpapi.JSON(w, 200, response)
+	return response, nil
 }
 
 func reverseReport(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {

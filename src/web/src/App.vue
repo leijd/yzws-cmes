@@ -5,6 +5,7 @@ import { api } from './api'
 import { confirmLogout } from './session'
 import { setMoneyRegion } from './money'
 import { nav, defaultHiddenPaths } from './nav'
+import { loadUiPrefs } from './uiPrefs'
 import ToastHost from './components/ToastHost.vue'
 import GuideAssistant from './components/GuideAssistant.vue'
 import HelpBot from './components/HelpBot.vue'
@@ -85,7 +86,7 @@ async function loadBranding() {
   }
 }
 
-watch(isLogin, () => { void loadPermissions(); void loadBranding(); void loadFactories() }, { immediate: true })
+watch(isLogin, () => { void loadPermissions(); void loadBranding(); void loadFactories(); void loadUiPrefs() }, { immediate: true })
 
 /* ===== 多制衣厂切换：名下多家厂时品牌区显示下拉，选择后换新会话并重载页面 ===== */
 const factories = ref<{ code: string; name: string; current?: boolean; kind?: string }[]>([])

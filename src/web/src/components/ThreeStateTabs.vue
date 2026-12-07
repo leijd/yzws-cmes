@@ -33,9 +33,10 @@ function pick(key: string) {
 .three-state { display: inline-flex; gap: 2px; padding: 3px; background: #F1F3F7; border: 1px solid #E5E8EF; border-radius: 10px; }
 .state-tab { display: inline-flex; align-items: center; gap: 5px; padding: 6px 14px; border: 0; border-radius: 7px; background: transparent;
   color: #4E5562; font-size: 13px; font-weight: 500; cursor: pointer; transition: background .18s, color .18s, box-shadow .18s; }
-.state-tab:hover { color: #2F6BFF; background: rgba(47,107,255,.07); }
-.state-tab.active { color: #fff; background: linear-gradient(135deg, #2F6BFF, #5B8BFF); box-shadow: 0 2px 8px rgba(47,107,255,.28); }
+.state-tab:hover { color: #1f2937; background: rgba(255,255,255,.7); }
+/* 激活态不用蓝色背景：白底 + 正常文字色，仅数字徽章保留蓝色 */
+.state-tab.active { color: #1f2937; background: #fff; font-weight: 600; box-shadow: 0 1px 4px rgba(15,42,110,.12); }
 .state-icon { font-size: 13px; }
 .state-count { min-width: 18px; padding: 0 5px; border-radius: 9px; font-size: 12px; line-height: 16px; text-align: center; background: rgba(0,0,0,.06); }
-.state-tab.active .state-count { background: rgba(255,255,255,.24); }
+.state-tab.active .state-count { background: #2F6BFF; color: #fff; }
 </style>

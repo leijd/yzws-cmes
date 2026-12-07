@@ -50,17 +50,37 @@ type tableManifest struct {
 	Columns int    `json:"columns"`
 }
 
-type manifest struct {
-	FormatVersion string           `json:"format_version"`
-	TenantID      string           `json:"tenant_id"`
-	SnapshotAt    int64            `json:"snapshot_at"`
-	CreatedBy     string           `json:"created_by"`
-	TotalRows     int64            `json:"total_rows"`
-	Tables        []*tableManifest `json:"tables"`
+type attachmentManifest struct {
+	ID        string `json:"id"`
+	StorageKey string `json:"storage_key"`
+	MimeType  string `json:"mime_type"`
+	SHA256    string `json:"sha256"`
+	SizeBytes int64  `json:"size_bytes"`
+	File      string `json:"file"`
 }
 
-/* Export 执行明文导出（同步；数据量由单租户范围控制）。返回任务 ID 与摘要。 */
+type manifest struct {
+	FormatVersion       string              `json:"format_version"`
+	TenantID            string              `json:"tenant_id"`
+	SnapshotAt          int64               `json:"snapshot_at"`
+	CreatedBy           string              `json:"created_by"`
+	TotalRows           int64               `json:"total_rows"`
+	Tables              []*tableManifest    `json:"tables"`
+	IncludesAttachments bool                `json:"includes_attachments"`
+	AttachmentCount     int                 `json:"attachment_count"`
+	AttachmentsSHA256   string              `json:"attachments_sha256,omitempty"`
+}
+
+/* Export 执行明文导出（同步；不含附件，兼容原有调用方）。 */
 func Export(ctx context.Context, store *datastore.Store, crypto *seccrypto.Service, backupDir, tenantID, requestedBy, reason string) (map[string]any, error) {
+	return ExportWithOptions(ctx, store, crypto, backupDir, tenantID, requestedBy, reason, false, "")
+}
+
+/* ExportWithOptions 执行明文导出（同步；数据量由单租户范围控制）。
+ * includeAttachments=true 时把本租户附件的原始明文字节一并打包（图片/文档/音视频等）。
+ * attachmentDir 为空时不复制文件（仅用于不托管附件的单测场景）。返回任务 ID 与摘要。 */
+func ExportWithOptions(ctx context.Context, store *datastore.Store, crypto *seccrypto.Service,
+	backupDir, tenantID, requestedBy, reason string, includeAttachments bool, attachmentDir string) (map[string]any, error) {
 	if store.Secure == nil {
 		return nil, fmt.Errorf("secure database not configured")
 	}
@@ -85,7 +105,8 @@ func Export(ctx context.Context, store *datastore.Store, crypto *seccrypto.Servi
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	m := &manifest{FormatVersion: FormatVersion, TenantID: tenantID, SnapshotAt: now, CreatedBy: requestedBy}
+	m := &manifest{FormatVersion: FormatVersion, TenantID: tenantID, SnapshotAt: now,
+		CreatedBy: requestedBy, IncludesAttachments: includeAttachments}
 	for _, table := range tables {
 		tm, err := exportTable(ctx, snapTx, rowCrypto, tenantID, table, dir)
 		if err != nil {
@@ -99,6 +120,23 @@ func Export(ctx context.Context, store *datastore.Store, crypto *seccrypto.Servi
 		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("close snapshot: %w", err)
 	}
+	attachmentCount := 0
+	if includeAttachments {
+		attachments, err := exportAttachments(ctx, secure, attachmentDir, tenantID, dir)
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, fmt.Errorf("export attachments: %w", err)
+		}
+		body, _ := json.MarshalIndent(attachments, "", "  ")
+		sum := sha256.Sum256(body)
+		if err := os.WriteFile(filepath.Join(dir, "attachments.json"), body, 0o600); err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, err
+		}
+		m.AttachmentCount = len(attachments)
+		m.AttachmentsSHA256 = hex.EncodeToString(sum[:])
+		attachmentCount = len(attachments)
+	}
 	manifestBody, _ := json.MarshalIndent(m, "", "  ")
 	manifestHash := sha256.Sum256(manifestBody)
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifestBody, 0o600); err != nil {
@@ -107,23 +145,97 @@ func Export(ctx context.Context, store *datastore.Store, crypto *seccrypto.Servi
 	}
 	/* 任务元数据双写两库（运行期读取一律走主库 secure，明文库为对账副本；
 	 * 失败清理目录，不留部分明文包——设计 3.9.5） */
-	insertJob := `INSERT INTO backup_job(tenant_id,id,node_id,backup_type,storage_key,manifest_sha256,includes_attachments,status,
+	insertJob := `INSERT INTO backup_job(tenant_id,id,node_id,backup_type,storage_key,manifest_sha256,includes_attachments,attachment_count,status,
 		started_at,finished_at,source_db,format_version,snapshot_at,requested_by,total_rows,table_count)
-		VALUES($1,$2,'center','plaintext_export',$3,$4,FALSE,'succeeded',$5,$5,'secure',$6,$5,$7,$8,$9)`
+		VALUES($1,$2,'center','plaintext_export',$3,$4,$5,$6,'succeeded',$7,$7,'secure',$8,$7,$9,$10,$11)`
 	for _, pool := range []*pgxpool.Pool{store.Secure, store.Plain} {
 		if pool == nil {
 			continue
 		}
 		if _, err := pool.Exec(ctx, insertJob,
-			tenantID, jobID, dir, hex.EncodeToString(manifestHash[:]), now, FormatVersion, requestedBy, m.TotalRows, len(m.Tables)); err != nil {
+			tenantID, jobID, dir, hex.EncodeToString(manifestHash[:]), includeAttachments, attachmentCount,
+			now, FormatVersion, requestedBy, m.TotalRows, len(m.Tables)); err != nil {
 			_ = os.RemoveAll(dir)
 			return nil, err
 		}
 	}
 	return map[string]any{
 		"job_id": jobID, "tables": len(m.Tables), "total_rows": m.TotalRows,
+		"attachments": attachmentCount, "includes_attachments": includeAttachments,
 		"manifest_sha256": hex.EncodeToString(manifestHash[:]),
 	}, nil
+}
+
+/* exportAttachments 按本租户 attachment 表记录复制原始明文字节到备份包。
+ * 文件本体不加密，下载即为非加密文件；目录项只来自数据库记录，绝不按目录整体打包，
+ * 避免把其他租户共享目录中的文件带入备份。 */
+func exportAttachments(ctx context.Context, db querier, attachmentDir, tenantID, dir string) ([]*attachmentManifest, error) {
+	if attachmentDir == "" {
+		return nil, fmt.Errorf("attachment directory not configured")
+	}
+	rows, err := db.Query(ctx, `SELECT id,storage_key,mime_type,sha256,size_bytes FROM attachment WHERE tenant_id=$1 ORDER BY id`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type source struct {
+		manifest attachmentManifest
+		src      string
+	}
+	sources := []source{}
+	for rows.Next() {
+		var item attachmentManifest
+		if err := rows.Scan(&item.ID, &item.StorageKey, &item.MimeType, &item.SHA256, &item.SizeBytes); err != nil {
+			return nil, err
+		}
+		if item.StorageKey == "" || filepath.Base(item.StorageKey) != item.StorageKey || item.StorageKey == "." || item.StorageKey == ".." {
+			return nil, fmt.Errorf("非法附件存储键: %s", item.StorageKey)
+		}
+		item.File = filepath.ToSlash(filepath.Join("attachments", item.StorageKey, "content"))
+		sources = append(sources, source{manifest: item, src: filepath.Join(attachmentDir, item.StorageKey, "content")})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := []*attachmentManifest{}
+	for _, s := range sources {
+		data, err := os.ReadFile(s.src)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue /* 上传中断的文件不进备份包 */
+			}
+			return nil, err
+		}
+		sum := sha256.Sum256(data)
+		if s.manifest.SHA256 != "" && hex.EncodeToString(sum[:]) != s.manifest.SHA256 {
+			return nil, fmt.Errorf("附件 %s 哈希与记录不一致", s.manifest.ID)
+		}
+		dst := filepath.Join(dir, filepath.FromSlash(s.manifest.File))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(dst, data, 0o600); err != nil {
+			return nil, err
+		}
+		m := s.manifest
+		out = append(out, &m)
+	}
+	return out, nil
+}
+
+/* SourceJobDir 校验并返回指定租户的成功备份目录（恢复入口使用，禁止跨租户）。 */
+func SourceJobDir(ctx context.Context, store *datastore.Store, tenantID, jobID string) (string, error) {
+	dir, status, err := jobDirOf(ctx, store, tenantID, jobID)
+	if err != nil {
+		return "", err
+	}
+	if status != "succeeded" {
+		return "", fmt.Errorf("备份任务状态=%s，不可用于恢复", status)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err != nil {
+		return "", fmt.Errorf("备份包缺失: %w", err)
+	}
+	return dir, nil
 }
 
 /* tenantTables 本厂相关、且不在排除清单内的表（拓扑无关：JSONL 按表独立文件）。 */

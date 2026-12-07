@@ -239,7 +239,7 @@ function confirmLogout() {
 }
 .logout {
   background: #fff;
-  color: #e53e3e;
+  color: #b91c1c;
   border-radius: 16rpx;
   font-size: 30rpx;
 }

@@ -90,7 +90,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 <template>
   <Teleport to="body">
     <div class="ta-overlay" @click.self="emit('close')">
-      <div class="ta-dialog" role="dialog" aria-modal="true" :aria-label="`${appName} 账号登录`">
+      <div class="ta-dialog" v-drag-window="{ handle: '.ta-head' }" role="dialog" aria-modal="true" :aria-label="`${appName} 账号登录`">
         <button class="ta-close" type="button" aria-label="关闭" @click="emit('close')">✕</button>
 
         <div class="ta-head">

@@ -340,8 +340,66 @@ func customerNameTaken(ctx context.Context, q interface {
 	return exists, err
 }
 
+/* normalizeBirthDate 出生日期手工输入归一化：支持 yyyyMMdd、yyyy/MM/dd、yyyy-MM-dd（月日可不补零，
+ * 如 2001-3-2、2001/3/2），统一存 yyyy-MM-dd；日历上无效的日期（如 2001-2-30）报错。 */
+func normalizeBirthDate(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	invalid := httpapi.Error(http.StatusBadRequest, "INVALID_BIRTH_DATE", "出生日期无效，支持格式：yyyyMMdd、yyyy/MM/dd、yyyy-MM-dd（如 2001-3-2）")
+	var year, month, day int
+	if len(s) == 8 && regexp.MustCompile(`^\d{8}$`).MatchString(s) {
+		year, _ = strconv.Atoi(s[0:4])
+		month, _ = strconv.Atoi(s[4:6])
+		day, _ = strconv.Atoi(s[6:8])
+	} else {
+		parts := strings.FieldsFunc(s, func(r rune) bool { return r == '-' || r == '/' || r == '.' })
+		if len(parts) != 3 || len(parts[0]) != 4 {
+			return "", invalid
+		}
+		var err error
+		if year, err = strconv.Atoi(parts[0]); err != nil {
+			return "", invalid
+		}
+		if month, err = strconv.Atoi(parts[1]); err != nil {
+			return "", invalid
+		}
+		if day, err = strconv.Atoi(parts[2]); err != nil {
+			return "", invalid
+		}
+	}
+	if year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31 {
+		return "", invalid
+	}
+	parsed := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
+	if parsed.Year() != year || int(parsed.Month()) != month || parsed.Day() != day {
+		return "", invalid
+	}
+	return parsed.Format("2006-01-02"), nil
+}
+
+/* normalizeEmployeeDates 员工日期字段（出生日期）入库前归一化 + 有效性校验。 */
+func normalizeEmployeeDates(input map[string]any) error {
+	if raw, exists := input["birth_date"]; exists && raw != nil {
+		normalized, err := normalizeBirthDate(fmt.Sprint(raw))
+		if err != nil {
+			return err
+		}
+		if normalized == "" {
+			delete(input, "birth_date")
+		} else {
+			input["birth_date"] = normalized
+		}
+	}
+	return nil
+}
+
 func createWithInput(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal, definition entity, input map[string]any) error {
 	if definition.table == "employee" {
+		if err := normalizeEmployeeDates(input); err != nil {
+			return err
+		}
 		/* 员工表走专用写入：敏感列加密 + phone_hash 盲索引 + 双库写入（见 employee_write.go） */
 		return createEmployeeSecure(api, w, r, p, definition, input)
 	}
@@ -464,6 +522,11 @@ func patch(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Prin
 	version, ok := input["version"].(float64)
 	if !ok {
 		return httpapi.Error(http.StatusBadRequest, "VERSION_REQUIRED", "必须提供记录版本")
+	}
+	if definition.table == "employee" {
+		if err := normalizeEmployeeDates(input); err != nil {
+			return err
+		}
 	}
 	if definition.table == "customer" {
 		if raw, exists := input["name"]; exists {

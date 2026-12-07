@@ -140,7 +140,7 @@ func createShipmentReturn(api *httpapi.API, w http.ResponseWriter, r *http.Reque
 	id, now := platform.ID(), platform.Now()
 	returnNo := strings.TrimSpace(in.ReturnNo)
 	if returnNo == "" {
-		returnNo = "TH-" + platform.ID()[:12]
+		returnNo = "TH-" + platform.ShortID()
 	}
 	if _, err := tx.Exec(r.Context(), `INSERT INTO shipment_return(tenant_id,id,return_no,shipment_id,project_id,work_order_id,bundle_id,qty,reason,status,operator_employee_id,created_at,created_by,created_node,updated_at,updated_by,updated_node,version)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'posted',$10,$11,$12,$13,$11,$12,$13,1)`, p.TenantID, id, returnNo, r.PathValue("id"), projectID, workOrderID, in.BundleID, in.Qty, strings.TrimSpace(in.Reason), operator, now, p.UserID, api.Config.NodeID); err != nil {

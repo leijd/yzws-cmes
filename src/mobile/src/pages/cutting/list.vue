@@ -158,7 +158,7 @@ onLoad(() => void load());
 .search-row .input { flex: 1; }
 .chips { white-space: nowrap; margin-bottom: 16rpx; }
 .chip { display: inline-block; padding: 10rpx 24rpx; margin-right: 12rpx; border-radius: 999rpx; background: #fff; border: 1rpx solid #e2e8f0; font-size: 26rpx; color: #475569; }
-.chip.on { background: #2b6cb0; border-color: #2b6cb0; color: #fff; }
+.chip.on { background: #2563eb; border-color: #2563eb; color: #fff; }
 .card { background: #fff; border-radius: 16rpx; padding: 24rpx; margin-bottom: 20rpx; }
 .row { display: flex; align-items: center; }
 .between { justify-content: space-between; }
@@ -170,9 +170,9 @@ onLoad(() => void load());
 .empty { text-align: center; color: #94a3b8; padding: 80rpx 0; font-size: 26rpx; }
 .tag { font-size: 20rpx; padding: 2rpx 12rpx; border-radius: 999rpx; }
 .card-actions { display: flex; gap: 32rpx; margin-top: 16rpx; padding-top: 14rpx; border-top: 1rpx solid #f1f5f9; }
-.mini-link { color: #2b6cb0; font-size: 26rpx; }
+.mini-link { color: #2563eb; font-size: 26rpx; }
 .mini-link.danger { color: #d92d20; }
-.tag-green { background: #dcfce7; color: #166534; }
+.tag-green { background: #dcfce7; color: #15803d; }
 .tag-blue { background: #dbeafe; color: #1d4ed8; }
-.tag-orange { background: #fef3c7; color: #b45309; }
+.tag-orange { background: #ffedd5; color: #c2410c; }
 </style>

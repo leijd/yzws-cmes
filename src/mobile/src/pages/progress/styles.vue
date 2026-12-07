@@ -159,7 +159,7 @@ onShow(() => {
 .code {
   font-size: 30rpx;
   font-weight: 700;
-  color: #2b6cb0;
+  color: #2563eb;
 }
 .warning {
   font-size: 22rpx;
@@ -188,7 +188,7 @@ onShow(() => {
   color: #718096;
 }
 .meta .overdue {
-  color: #e53e3e;
+  color: #b91c1c;
   font-weight: 600;
 }
 .progress-wrap {
@@ -206,13 +206,13 @@ onShow(() => {
 }
 .progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, #4299e1, #2b6cb0);
+  background: linear-gradient(90deg, #4299e1, #2563eb);
   border-radius: 7rpx;
 }
 .ratio {
   font-size: 24rpx;
   font-weight: 600;
-  color: #2b6cb0;
+  color: #2563eb;
   width: 100rpx;
   text-align: right;
 }

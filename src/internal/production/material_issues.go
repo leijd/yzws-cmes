@@ -2,6 +2,7 @@ package production
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -13,17 +14,35 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+type materialIssueLineInput struct {
+	MaterialID string  `json:"material_id"`
+	Qty        string  `json:"qty"`
+	Remark     *string `json:"remark"`
+}
+
 type materialIssueInput struct {
-	IssueNo            string  `json:"issue_no"`
-	IssueDate          string  `json:"issue_date"`
-	WorkOrderID        string  `json:"work_order_id"`
-	WarehouseID        string  `json:"warehouse_id"`
-	MaterialID         string  `json:"material_id"`
-	Qty                string  `json:"qty"`
-	Purpose            *string `json:"purpose"`
-	OperatorEmployeeID *string `json:"operator_employee_id"`
-	ReceiverEmployeeID *string `json:"receiver_employee_id"`
-	Remark             *string `json:"remark"`
+	IssueNo            string                   `json:"issue_no"`
+	IssueDate          string                   `json:"issue_date"`
+	WorkOrderID        string                   `json:"work_order_id"`
+	WarehouseID        string                   `json:"warehouse_id"`
+	MaterialID         string                   `json:"material_id"` // 兼容旧客户端：单物料直传
+	Qty                string                   `json:"qty"`         // 兼容旧客户端：单物料直传
+	Lines              []materialIssueLineInput `json:"lines"`
+	Purpose            *string                  `json:"purpose"`
+	OperatorEmployeeID *string                  `json:"operator_employee_id"`
+	ReceiverEmployeeID *string                  `json:"receiver_employee_id"`
+	Remark             *string                  `json:"remark"`
+}
+
+type materialIssueLine struct {
+	ID            string `json:"id"`
+	MaterialID    string `json:"material_id"`
+	MaterialCode  string `json:"material_code"`
+	MaterialName  string `json:"material_name"`
+	Specification string `json:"specification"`
+	Unit          string `json:"unit"`
+	Qty           string `json:"qty"`
+	Remark        string `json:"remark"`
 }
 
 func registerMaterialIssues(api *httpapi.API) {
@@ -39,12 +58,80 @@ func registerMaterialIssues(api *httpapi.API) {
 	api.Handle("GET /api/v1/material-issues/pending-confirm-count", "inventory:issue_confirm,inventory:issue", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return listPendingMaterialIssues(api, w, r, p, true)
 	})
+	api.Handle("GET /api/v1/material-issues/{id}", "inventory:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		return getMaterialIssue(api, w, r, p)
+	})
 	api.Handle("POST /api/v1/material-issues/{id}/confirm", "inventory:issue_confirm", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return confirmMaterialIssue(api, w, r, p)
 	})
+	/* 出库单可作废不可删除：作废保留单据与审计，已出库的回补库存 */
 	api.Handle("POST /api/v1/material-issues/{id}/reverse", "inventory:issue", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return reverseMaterialIssue(api, w, r, p)
 	})
+}
+
+/* loadIssueLines 读取一张出库单的全部明细（含物料编码/名称/规格）。 */
+func loadIssueLines(ctx context.Context, tx pgx.Tx, tenantID, issueID string) ([]materialIssueLine, error) {
+	rows, err := tx.Query(ctx, `SELECT l.id,l.material_id,COALESCE(m.code,''),COALESCE(m.name,l.material_id),COALESCE(m.specification,''),l.unit,l.qty::text,COALESCE(l.remark,'')
+		FROM material_issue_line l LEFT JOIN material m ON m.tenant_id=l.tenant_id AND m.id=l.material_id
+		WHERE l.tenant_id=$1 AND l.issue_id=$2 ORDER BY l.created_at,l.id`, tenantID, issueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	lines := []materialIssueLine{}
+	for rows.Next() {
+		var line materialIssueLine
+		if err := rows.Scan(&line.ID, &line.MaterialID, &line.MaterialCode, &line.MaterialName, &line.Specification, &line.Unit, &line.Qty, &line.Remark); err != nil {
+			return nil, err
+		}
+		lines = append(lines, line)
+	}
+	return lines, rows.Err()
+}
+
+/* issueLinesSummary 明细汇总：物料名拼接、数量合计、单一单位（多单位时为空）。 */
+func issueLinesSummary(lines []materialIssueLine) (names string, qty string, unit string) {
+	nameList := []string{}
+	total := decimal.Zero
+	units := map[string]bool{}
+	for _, line := range lines {
+		nameList = append(nameList, line.MaterialName)
+		if q, err := decimal.NewFromString(line.Qty); err == nil {
+			total = total.Add(q)
+		}
+		units[line.Unit] = true
+	}
+	if len(units) == 1 {
+		for u := range units {
+			unit = u
+		}
+	}
+	return strings.Join(nameList, "、"), total.StringFixed(6), unit
+}
+
+/* issueLinesJSON 批量取多张出库单的明细并按单分组，避免逐单查询。 */
+func issueLinesJSON(ctx context.Context, api *httpapi.API, tenantID string, issueIDs []string) (map[string][]materialIssueLine, error) {
+	grouped := map[string][]materialIssueLine{}
+	if len(issueIDs) == 0 {
+		return grouped, nil
+	}
+	rows, err := api.DBW.Query(ctx, `SELECT l.issue_id,l.id,l.material_id,COALESCE(m.code,''),COALESCE(m.name,l.material_id),COALESCE(m.specification,''),l.unit,l.qty::text,COALESCE(l.remark,'')
+		FROM material_issue_line l LEFT JOIN material m ON m.tenant_id=l.tenant_id AND m.id=l.material_id
+		WHERE l.tenant_id=$1 AND l.issue_id=ANY($2) ORDER BY l.created_at,l.id`, tenantID, issueIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var issueID string
+		var line materialIssueLine
+		if err := rows.Scan(&issueID, &line.ID, &line.MaterialID, &line.MaterialCode, &line.MaterialName, &line.Specification, &line.Unit, &line.Qty, &line.Remark); err != nil {
+			return nil, err
+		}
+		grouped[issueID] = append(grouped[issueID], line)
+	}
+	return grouped, rows.Err()
 }
 
 func listMaterialIssues(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -66,14 +153,12 @@ func listMaterialIssues(api *httpapi.API, w http.ResponseWriter, r *http.Request
 		where += " AND (mi.operator_employee_id IS NULL OR (" + inner + "))"
 	}
 	rows, err := api.DBW.Query(r.Context(), `SELECT mi.id,mi.issue_no,mi.issue_date,mi.work_order_id,w.work_order_code,mi.project_id,p.project_code,
-		mi.warehouse_id,wh.code,wh.name,mi.material_id,m.code,m.name,m.unit,mi.qty::text,mi.unit,COALESCE(mi.purpose,''),
-		COALESCE(e.name,''),mi.status,mi.version,
+		mi.warehouse_id,wh.code,wh.name,COALESCE(mi.purpose,''),COALESCE(e.name,''),mi.status,mi.version,
 		COALESCE(re.name,''),mi.confirm_status,mi.confirmed_at
 		FROM material_issue mi
 		JOIN work_order w ON w.tenant_id=mi.tenant_id AND w.id=mi.work_order_id
 		JOIN project p ON p.tenant_id=mi.tenant_id AND p.id=mi.project_id
 		JOIN warehouse wh ON wh.tenant_id=mi.tenant_id AND wh.id=mi.warehouse_id
-		JOIN material m ON m.tenant_id=mi.tenant_id AND m.id=mi.material_id
 		LEFT JOIN employee e ON e.tenant_id=mi.tenant_id AND e.id=mi.operator_employee_id
 		LEFT JOIN employee re ON re.tenant_id=mi.tenant_id AND re.id=mi.receiver_employee_id
 		WHERE `+where+` ORDER BY mi.issue_date DESC,mi.id DESC LIMIT 200`, args...)
@@ -81,32 +166,90 @@ func listMaterialIssues(api *httpapi.API, w http.ResponseWriter, r *http.Request
 		return err
 	}
 	defer rows.Close()
-	items := []map[string]any{}
+	type header struct {
+		id, issueNo, issueDate, workOrderID, workOrderCode, projectID, projectCode string
+		warehouseID, warehouseCode, warehouseName, purpose, operator, status       string
+		receiver, confirmStatus                                                    string
+		version                                                                    int64
+		confirmedAt                                                                *int64
+	}
+	headers := []header{}
+	ids := []string{}
 	for rows.Next() {
-		var id, issueNo, issueDate, workOrderID, workOrderCode, projectID, projectCode string
-		var warehouseID, warehouseCode, warehouseName, materialID, materialCode, materialName, unit, qty, issueUnit, purpose, operator, status, receiver, confirmStatus string
-		var version int64
-		var confirmedAt *int64
-		if err := rows.Scan(&id, &issueNo, &issueDate, &workOrderID, &workOrderCode, &projectID, &projectCode,
-			&warehouseID, &warehouseCode, &warehouseName, &materialID, &materialCode, &materialName, &unit, &qty, &issueUnit, &purpose,
-			&operator, &status, &version, &receiver, &confirmStatus, &confirmedAt); err != nil {
+		var h header
+		if err := rows.Scan(&h.id, &h.issueNo, &h.issueDate, &h.workOrderID, &h.workOrderCode, &h.projectID, &h.projectCode,
+			&h.warehouseID, &h.warehouseCode, &h.warehouseName, &h.purpose, &h.operator, &h.status, &h.version,
+			&h.receiver, &h.confirmStatus, &h.confirmedAt); err != nil {
 			return err
 		}
-		items = append(items, map[string]any{
-			"id": id, "issue_no": issueNo, "issue_date": issueDate,
-			"work_order_id": workOrderID, "work_order_code": workOrderCode,
-			"project_id": projectID, "project_code": projectCode,
-			"warehouse_id": warehouseID, "warehouse_code": warehouseCode, "warehouse_name": warehouseName,
-			"material_id": materialID, "material_code": materialCode, "material_name": materialName,
-			"unit": unit, "qty": qty, "issue_unit": issueUnit, "purpose": purpose,
-			"operator_name": operator, "status": status, "version": version,
-			"receiver_name": receiver, "confirm_status": confirmStatus, "confirmed_at": confirmedAt,
-		})
+		headers = append(headers, h)
+		ids = append(ids, h.id)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	grouped, err := issueLinesJSON(r.Context(), api, p.TenantID, ids)
+	if err != nil {
+		return err
+	}
+	items := []map[string]any{}
+	for _, h := range headers {
+		lines := grouped[h.id]
+		names, qty, unit := issueLinesSummary(lines)
+		items = append(items, map[string]any{
+			"id": h.id, "issue_no": h.issueNo, "issue_date": h.issueDate,
+			"work_order_id": h.workOrderID, "work_order_code": h.workOrderCode,
+			"project_id": h.projectID, "project_code": h.projectCode,
+			"warehouse_id": h.warehouseID, "warehouse_code": h.warehouseCode, "warehouse_name": h.warehouseName,
+			"material_name": names, "qty": qty, "unit": unit, "issue_unit": unit, "line_count": len(lines), "lines": lines,
+			"purpose": h.purpose, "operator_name": h.operator, "status": h.status, "version": h.version,
+			"receiver_name": h.receiver, "confirm_status": h.confirmStatus, "confirmed_at": h.confirmedAt,
+		})
+	}
 	return httpapi.JSON(w, http.StatusOK, map[string]any{"items": items, "has_more": false})
+}
+
+/* getMaterialIssue 出库单详情：单据头 + 全部物料明细。 */
+func getMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	var header map[string]any
+	if err := api.DBW.QueryRow(r.Context(), `SELECT row_to_json(t) FROM (
+		SELECT mi.id,mi.issue_no,mi.issue_date,mi.work_order_id,w.work_order_code,mi.project_id,pj.project_code,
+			mi.warehouse_id,wh.name AS warehouse_name,COALESCE(mi.purpose,'') AS purpose,
+			mi.operator_employee_id,COALESCE(e.name,'') AS operator_name,mi.receiver_employee_id,COALESCE(re.name,'') AS receiver_name,
+			mi.status,mi.confirm_status,mi.confirmed_at,COALESCE(mi.remark,'') AS remark,mi.version,mi.created_at
+		FROM material_issue mi
+		JOIN work_order w ON w.tenant_id=mi.tenant_id AND w.id=mi.work_order_id
+		JOIN project pj ON pj.tenant_id=mi.tenant_id AND pj.id=mi.project_id
+		JOIN warehouse wh ON wh.tenant_id=mi.tenant_id AND wh.id=mi.warehouse_id
+		LEFT JOIN employee e ON e.tenant_id=mi.tenant_id AND e.id=mi.operator_employee_id
+		LEFT JOIN employee re ON re.tenant_id=mi.tenant_id AND re.id=mi.receiver_employee_id
+		WHERE mi.tenant_id=$1 AND mi.id=$2) t`, p.TenantID, r.PathValue("id")).Scan(&header); err != nil {
+		return httpapi.Error(404, "NOT_FOUND", "出库单不存在")
+	}
+	lines, err := loadIssueLinesPgx(r.Context(), api, p.TenantID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	return httpapi.JSON(w, http.StatusOK, map[string]any{"header": header, "lines": lines})
+}
+
+func loadIssueLinesPgx(ctx context.Context, api *httpapi.API, tenantID, issueID string) ([]materialIssueLine, error) {
+	rows, err := api.DBW.Query(ctx, `SELECT l.id,l.material_id,COALESCE(m.code,''),COALESCE(m.name,l.material_id),COALESCE(m.specification,''),l.unit,l.qty::text,COALESCE(l.remark,'')
+		FROM material_issue_line l LEFT JOIN material m ON m.tenant_id=l.tenant_id AND m.id=l.material_id
+		WHERE l.tenant_id=$1 AND l.issue_id=$2 ORDER BY l.created_at,l.id`, tenantID, issueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	lines := []materialIssueLine{}
+	for rows.Next() {
+		var line materialIssueLine
+		if err := rows.Scan(&line.ID, &line.MaterialID, &line.MaterialCode, &line.MaterialName, &line.Specification, &line.Unit, &line.Qty, &line.Remark); err != nil {
+			return nil, err
+		}
+		lines = append(lines, line)
+	}
+	return lines, rows.Err()
 }
 
 func createMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -114,12 +257,28 @@ func createMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Reques
 	if err := httpapi.Decode(r, &in); err != nil {
 		return err
 	}
-	if in.IssueNo == "" || in.WorkOrderID == "" || in.WarehouseID == "" || in.MaterialID == "" {
-		return httpapi.Error(400, "VALIDATION_ERROR", "领料单号、工单、仓库和物料必填")
+	/* 兼容旧客户端：未传明细但直传单物料时合成一条明细 */
+	if len(in.Lines) == 0 && strings.TrimSpace(in.MaterialID) != "" {
+		in.Lines = []materialIssueLineInput{{MaterialID: in.MaterialID, Qty: in.Qty}}
 	}
-	qty, err := decimal.NewFromString(in.Qty)
-	if err != nil || !qty.GreaterThan(decimal.Zero) {
-		return httpapi.Error(400, "VALIDATION_ERROR", "领料数量必须大于零")
+	if in.WorkOrderID == "" || in.WarehouseID == "" || len(in.Lines) == 0 {
+		return httpapi.Error(400, "VALIDATION_ERROR", "工单、仓库和至少一条物料明细必填")
+	}
+	type line struct {
+		materialID, unit, name string
+		qty                    decimal.Decimal
+		remark                 *string
+	}
+	lines := []line{}
+	for index, item := range in.Lines {
+		if strings.TrimSpace(item.MaterialID) == "" {
+			return httpapi.Error(400, "VALIDATION_ERROR", fmt.Sprintf("第 %d 行缺少物料", index+1))
+		}
+		qty, err := decimal.NewFromString(strings.TrimSpace(item.Qty))
+		if err != nil || !qty.GreaterThan(decimal.Zero) {
+			return httpapi.Error(400, "VALIDATION_ERROR", fmt.Sprintf("第 %d 行出库数量必须大于零", index+1))
+		}
+		lines = append(lines, line{materialID: strings.TrimSpace(item.MaterialID), qty: qty, remark: item.Remark})
 	}
 	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
@@ -127,28 +286,50 @@ func createMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Reques
 	}
 	defer tx.Rollback(r.Context())
 
-	var projectID, workOrderStatus, materialUnit, materialName, materialStatus string
-	if err := tx.QueryRow(r.Context(), `SELECT w.project_id,w.status,m.unit,m.name,m.status FROM work_order w JOIN material m ON m.tenant_id=w.tenant_id AND m.id=$2 WHERE w.tenant_id=$1 AND w.id=$3`, p.TenantID, in.MaterialID, in.WorkOrderID).Scan(&projectID, &workOrderStatus, &materialUnit, &materialName, &materialStatus); err != nil {
+	var projectID, workOrderStatus string
+	if err := tx.QueryRow(r.Context(), `SELECT project_id,status FROM work_order WHERE tenant_id=$1 AND id=$2`, p.TenantID, in.WorkOrderID).Scan(&projectID, &workOrderStatus); err != nil {
 		if err == pgx.ErrNoRows {
-			return httpapi.Error(404, "NOT_FOUND", "工单或物料不存在")
+			return httpapi.Error(404, "NOT_FOUND", "工单不存在")
 		}
 		return err
 	}
 	if workOrderStatus == "cancelled" || workOrderStatus == "completed" {
-		return httpapi.Error(409, "INVALID_STATE", "已完成或取消的工单不能领料")
+		return httpapi.Error(409, "INVALID_STATE", "已完成或取消的工单不能出库")
 	}
-	if materialStatus != "active" {
-		return httpapi.Error(409, "INVALID_STATE", "物料已停用，不能领料")
+	/* 逐行校验物料并汇总同物料数量做库存校验 */
+	needByMaterial := map[string]decimal.Decimal{}
+	for i := range lines {
+		var materialUnit, materialName, materialStatus string
+		if err := tx.QueryRow(r.Context(), `SELECT unit,name,status FROM material WHERE tenant_id=$1 AND id=$2`, p.TenantID, lines[i].materialID).Scan(&materialUnit, &materialName, &materialStatus); err != nil {
+			if err == pgx.ErrNoRows {
+				return httpapi.Error(404, "NOT_FOUND", fmt.Sprintf("第 %d 行物料不存在", i+1))
+			}
+			return err
+		}
+		if materialStatus != "active" {
+			return httpapi.Error(409, "INVALID_STATE", fmt.Sprintf("物料 %s 已停用，不能出库", materialName))
+		}
+		lines[i].unit, lines[i].name = materialUnit, materialName
+		needByMaterial[lines[i].materialID] = needByMaterial[lines[i].materialID].Add(lines[i].qty)
 	}
-	var stockText string
-	if err := tx.QueryRow(r.Context(), `SELECT COALESCE(SUM(qty_delta),0)::text FROM inventory_ledger WHERE tenant_id=$1 AND inventory_type='material' AND material_id=$2 AND warehouse_id=$3`, p.TenantID, in.MaterialID, in.WarehouseID).Scan(&stockText); err != nil {
-		return err
-	}
-	stock, _ := decimal.NewFromString(stockText)
-	if stock.LessThan(qty) {
-		appErr := httpapi.Error(400, "STOCK_INSUFFICIENT", "物料库存不足")
-		appErr.Details = map[string]any{"material": materialName, "available": stock.StringFixed(6), "requested": qty.StringFixed(6)}
-		return appErr
+	for materialID, need := range needByMaterial {
+		var stockText string
+		if err := tx.QueryRow(r.Context(), `SELECT COALESCE(SUM(qty_delta),0)::text FROM inventory_ledger WHERE tenant_id=$1 AND inventory_type='material' AND material_id=$2 AND warehouse_id=$3`, p.TenantID, materialID, in.WarehouseID).Scan(&stockText); err != nil {
+			return err
+		}
+		stock, _ := decimal.NewFromString(stockText)
+		if stock.LessThan(need) {
+			var materialName string
+			for _, l := range lines {
+				if l.materialID == materialID {
+					materialName = l.name
+					break
+				}
+			}
+			appErr := httpapi.Error(400, "STOCK_INSUFFICIENT", fmt.Sprintf("物料 %s 库存不足", materialName))
+			appErr.Details = map[string]any{"material": materialName, "available": stock.StringFixed(6), "requested": need.StringFixed(6)}
+			return appErr
+		}
 	}
 	status, confirmStatus := "posted", "none"
 	if in.OperatorEmployeeID != nil && strings.TrimSpace(*in.OperatorEmployeeID) != "" {
@@ -166,20 +347,58 @@ func createMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Reques
 		receiverID = in.ReceiverEmployeeID
 		status, confirmStatus = "pending_confirm", "pending"
 	}
-	id, now := platform.ID(), platform.Now()
-	if _, err := tx.Exec(r.Context(), `INSERT INTO material_issue(tenant_id,id,issue_no,issue_date,work_order_id,project_id,warehouse_id,material_id,qty,unit,purpose,operator_employee_id,receiver_employee_id,status,confirm_status,remark,version,created_at,created_by,created_node,updated_at,updated_by,updated_node)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,1,$17,$18,$19,$17,$18,$19)`, p.TenantID, id, in.IssueNo, in.IssueDate, in.WorkOrderID, projectID, in.WarehouseID, in.MaterialID, qty.StringFixed(6), materialUnit, in.Purpose, in.OperatorEmployeeID, receiverID, status, confirmStatus, in.Remark, now, p.UserID, api.Config.NodeID); err != nil {
-		return httpapi.DBWriteError(err, "dualwrite")
-	}
-	if status == "posted" {
-		if _, err := tx.Exec(r.Context(), `INSERT INTO inventory_ledger(tenant_id,id,warehouse_id,inventory_type,source_type,source_id,material_id,qty_delta,occurred_at,created_at)
-			VALUES($1,$2,$3,'material','material_issue',$4,$5,$6,$7,$7)`, p.TenantID, platform.ID(), in.WarehouseID, id, in.MaterialID, qty.Neg().StringFixed(6), now); err != nil {
+	/* 出库单号留空自动生成：CKD-{yyyyMMdd}-{当天4位流水}，事务内取号保证不重复且当天连续 */
+	in.IssueNo = strings.TrimSpace(in.IssueNo)
+	if in.IssueNo == "" {
+		day := strings.ReplaceAll(strings.TrimSpace(in.IssueDate), "-", "")
+		if len(day) != 8 {
+			day = docDay(0)
+		}
+		in.IssueNo, err = nextDailyDocNoPgx(r.Context(), tx, p.TenantID, "CKD", "material_issue", "issue_no", day)
+		if err != nil {
 			return err
 		}
-	} else if err := notifyMaterialIssueReceiver(r.Context(), tx, api, p.TenantID, *receiverID, id, in.IssueNo, materialName, qty.StringFixed(6)); err != nil {
-		return err
 	}
-	response := map[string]any{"id": id, "issue_no": in.IssueNo, "status": status, "confirm_status": confirmStatus, "qty": qty.StringFixed(6), "version": 1}
+	id, now := platform.ID(), platform.Now()
+	if _, err := tx.Exec(r.Context(), `INSERT INTO material_issue(tenant_id,id,issue_no,issue_date,work_order_id,project_id,warehouse_id,material_id,qty,unit,purpose,operator_employee_id,receiver_employee_id,status,confirm_status,remark,version,created_at,created_by,created_node,updated_at,updated_by,updated_node)
+		VALUES($1,$2,$3,$4,$5,$6,$7,NULL,NULL,NULL,$8,$9,$10,$11,$12,$13,1,$14,$15,$16,$14,$15,$16)`, p.TenantID, id, in.IssueNo, in.IssueDate, in.WorkOrderID, projectID, in.WarehouseID, in.Purpose, in.OperatorEmployeeID, receiverID, status, confirmStatus, in.Remark, now, p.UserID, api.Config.NodeID); err != nil {
+		if isUniqueViolation(err) {
+			return httpapi.Error(409, "DUPLICATE_ISSUE_NO", "出库单号已存在")
+		}
+		return httpapi.DBWriteError(err, "dualwrite")
+	}
+	linePayload := []map[string]any{}
+	for _, l := range lines {
+		lineID := platform.ID()
+		if _, err := tx.Exec(r.Context(), `INSERT INTO material_issue_line(tenant_id,id,issue_id,material_id,qty,unit,remark,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+			p.TenantID, lineID, id, l.materialID, l.qty.StringFixed(6), l.unit, l.remark, now); err != nil {
+			return err
+		}
+		if status == "posted" {
+			if _, err := tx.Exec(r.Context(), `INSERT INTO inventory_ledger(tenant_id,id,warehouse_id,inventory_type,source_type,source_id,material_id,qty_delta,occurred_at,created_at)
+				VALUES($1,$2,$3,'material','material_issue_line',$4,$5,$6,$7,$7)`, p.TenantID, platform.ID(), in.WarehouseID, lineID, l.materialID, l.qty.Neg().StringFixed(6), now); err != nil {
+				return err
+			}
+		}
+		linePayload = append(linePayload, map[string]any{"id": lineID, "material_id": l.materialID, "material_name": l.name, "unit": l.unit, "qty": l.qty.StringFixed(6)})
+	}
+	materialSummary := ""
+	for i, l := range lines {
+		if i >= 3 {
+			materialSummary += fmt.Sprintf(" 等 %d 项物料", len(lines))
+			break
+		}
+		if i > 0 {
+			materialSummary += "、"
+		}
+		materialSummary += l.name
+	}
+	if status == "pending_confirm" && receiverID != nil {
+		if err := notifyMaterialIssueReceiver(r.Context(), tx, api, p.TenantID, *receiverID, id, in.IssueNo, materialSummary, fmt.Sprintf("%d 项", len(lines))); err != nil {
+			return err
+		}
+	}
+	response := map[string]any{"id": id, "issue_no": in.IssueNo, "status": status, "confirm_status": confirmStatus, "line_count": len(lines), "lines": linePayload, "version": 1}
 	if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "create", "material_issue", id, nil, response, ""); err != nil {
 		return err
 	}
@@ -212,7 +431,7 @@ func notifyMaterialIssueReceiver(ctx context.Context, tx pgx.Tx, api *httpapi.AP
 	for _, userID := range userIDs {
 		if _, err := tx.Exec(ctx, `INSERT INTO notification(tenant_id,id,user_id,notification_type,owner_type,owner_id,title,body,created_at)
 			VALUES($1,$2,$3,'material_issue_pending_confirm','material_issue',$4,'待确认领料',
-			'物料出库单 '||$5||' 待确认：'||$6||' '||$7||' 件。请在物料出库模块确认领取。',$8)`,
+			'物料出库单 '||$5||' 待确认：'||$6||'（'||$7||'）。请在物料出库模块确认领取。',$8)`,
 			tenantID, platform.ID(), userID, issueID, issueNo, materialName, qty, now); err != nil {
 			return err
 		}
@@ -236,33 +455,49 @@ func listPendingMaterialIssues(api *httpapi.API, w http.ResponseWriter, r *http.
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"count": count})
 	}
 	rows, err := api.DBW.Query(r.Context(), `SELECT mi.id,mi.issue_no,mi.issue_date,mi.work_order_id,w.work_order_code,mi.project_id,pj.project_code,
-		mi.warehouse_id,wh.name,mi.material_id,m.name,m.unit,mi.qty::text,COALESCE(mi.purpose,''),mi.version,COALESCE(re.name,''),mi.notified_at
+		mi.warehouse_id,wh.name,COALESCE(mi.purpose,''),mi.version,COALESCE(re.name,''),mi.notified_at
 		FROM material_issue mi
 		JOIN work_order w ON w.tenant_id=mi.tenant_id AND w.id=mi.work_order_id
 		JOIN project pj ON pj.tenant_id=mi.tenant_id AND pj.id=mi.project_id
 		JOIN warehouse wh ON wh.tenant_id=mi.tenant_id AND wh.id=mi.warehouse_id
-		JOIN material m ON m.tenant_id=mi.tenant_id AND m.id=mi.material_id
 		LEFT JOIN employee re ON re.tenant_id=mi.tenant_id AND re.id=mi.receiver_employee_id
 		WHERE `+where+` ORDER BY mi.issue_date DESC,mi.id DESC LIMIT 200`, args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	items := []map[string]any{}
+	type header struct {
+		id, issueNo, issueDate, workOrderID, workOrderCode, projectID, projectCode string
+		warehouseID, warehouseName, purpose, receiver                              string
+		version                                                                    int64
+		notifiedAt                                                                 *int64
+	}
+	headers := []header{}
+	ids := []string{}
 	for rows.Next() {
-		var id, issueNo, issueDate, workOrderID, workOrderCode, projectID, projectCode, warehouseID, warehouseName, materialID, materialName, unit, qty, purpose, receiver string
-		var version int64
-		var notifiedAt *int64
-		if err := rows.Scan(&id, &issueNo, &issueDate, &workOrderID, &workOrderCode, &projectID, &projectCode, &warehouseID, &warehouseName, &materialID, &materialName, &unit, &qty, &purpose, &version, &receiver, &notifiedAt); err != nil {
+		var h header
+		if err := rows.Scan(&h.id, &h.issueNo, &h.issueDate, &h.workOrderID, &h.workOrderCode, &h.projectID, &h.projectCode, &h.warehouseID, &h.warehouseName, &h.purpose, &h.version, &h.receiver, &h.notifiedAt); err != nil {
 			return err
 		}
-		items = append(items, map[string]any{"id": id, "issue_no": issueNo, "issue_date": issueDate,
-			"work_order_id": workOrderID, "work_order_code": workOrderCode, "project_id": projectID, "project_code": projectCode,
-			"warehouse_id": warehouseID, "warehouse_name": warehouseName, "material_id": materialID, "material_name": materialName,
-			"unit": unit, "qty": qty, "purpose": purpose, "version": version, "receiver_name": receiver, "notified_at": notifiedAt})
+		headers = append(headers, h)
+		ids = append(ids, h.id)
 	}
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	grouped, err := issueLinesJSON(r.Context(), api, p.TenantID, ids)
+	if err != nil {
+		return err
+	}
+	items := []map[string]any{}
+	for _, h := range headers {
+		lines := grouped[h.id]
+		names, qty, unit := issueLinesSummary(lines)
+		items = append(items, map[string]any{"id": h.id, "issue_no": h.issueNo, "issue_date": h.issueDate,
+			"work_order_id": h.workOrderID, "work_order_code": h.workOrderCode, "project_id": h.projectID, "project_code": h.projectCode,
+			"warehouse_id": h.warehouseID, "warehouse_name": h.warehouseName,
+			"material_name": names, "qty": qty, "unit": unit, "line_count": len(lines), "lines": lines,
+			"purpose": h.purpose, "version": h.version, "receiver_name": h.receiver, "notified_at": h.notifiedAt})
 	}
 	return httpapi.JSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -283,37 +518,55 @@ func confirmMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Reque
 		return err
 	}
 	defer tx.Rollback(r.Context())
-	var issueNo, status, receiverID, warehouseID, materialID, qty, createdBy string
+	var issueNo, status, receiverID, warehouseID, createdBy string
 	var version int64
-	if err := tx.QueryRow(r.Context(), `SELECT issue_no,status,COALESCE(receiver_employee_id,''),warehouse_id,material_id,qty::text,version,created_by
-		FROM material_issue WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, p.TenantID, r.PathValue("id")).Scan(&issueNo, &status, &receiverID, &warehouseID, &materialID, &qty, &version, &createdBy); err != nil {
+	if err := tx.QueryRow(r.Context(), `SELECT issue_no,status,COALESCE(receiver_employee_id,''),warehouse_id,version,created_by
+		FROM material_issue WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, p.TenantID, r.PathValue("id")).Scan(&issueNo, &status, &receiverID, &warehouseID, &version, &createdBy); err != nil {
 		if err == pgx.ErrNoRows {
-			return httpapi.Error(404, "NOT_FOUND", "领料单不存在")
+			return httpapi.Error(404, "NOT_FOUND", "出库单不存在")
 		}
 		return err
 	}
 	if status != "pending_confirm" {
-		return httpapi.Error(409, "INVALID_STATE", "该领料单不需要确认或已确认")
+		return httpapi.Error(409, "INVALID_STATE", "该出库单不需要确认或已确认")
 	}
 	if !p.Permissions["inventory:issue"] && receiverID != p.EmployeeID {
-		return httpapi.Error(403, "FORBIDDEN", "只能确认分配给自己的领料单")
+		return httpapi.Error(403, "FORBIDDEN", "只能确认分配给自己的出库单")
 	}
 	if version != in.Version {
-		return httpapi.Error(409, "VERSION_CONFLICT", "领料单已变更，请刷新后重试")
+		return httpapi.Error(409, "VERSION_CONFLICT", "出库单已变更，请刷新后重试")
 	}
-	var stockText string
-	if err := tx.QueryRow(r.Context(), `SELECT COALESCE(SUM(qty_delta),0)::text FROM inventory_ledger WHERE tenant_id=$1 AND inventory_type='material' AND material_id=$2 AND warehouse_id=$3`, p.TenantID, materialID, warehouseID).Scan(&stockText); err != nil {
+	lines, err := loadIssueLines(r.Context(), tx, p.TenantID, r.PathValue("id"))
+	if err != nil {
 		return err
 	}
-	stock, _ := decimal.NewFromString(stockText)
-	requested, _ := decimal.NewFromString(qty)
-	if stock.LessThan(requested) {
-		return httpapi.Error(400, "STOCK_INSUFFICIENT", "确认时物料库存不足，请联系仓管处理")
+	if len(lines) == 0 {
+		return httpapi.Error(409, "INVALID_STATE", "出库单没有物料明细")
+	}
+	/* 确认时逐物料校验库存充足后一次性扣减 */
+	needByMaterial := map[string]decimal.Decimal{}
+	nameByMaterial := map[string]string{}
+	for _, line := range lines {
+		qty, _ := decimal.NewFromString(line.Qty)
+		needByMaterial[line.MaterialID] = needByMaterial[line.MaterialID].Add(qty)
+		nameByMaterial[line.MaterialID] = line.MaterialName
+	}
+	for materialID, need := range needByMaterial {
+		var stockText string
+		if err := tx.QueryRow(r.Context(), `SELECT COALESCE(SUM(qty_delta),0)::text FROM inventory_ledger WHERE tenant_id=$1 AND inventory_type='material' AND material_id=$2 AND warehouse_id=$3`, p.TenantID, materialID, warehouseID).Scan(&stockText); err != nil {
+			return err
+		}
+		stock, _ := decimal.NewFromString(stockText)
+		if stock.LessThan(need) {
+			return httpapi.Error(400, "STOCK_INSUFFICIENT", fmt.Sprintf("确认时物料 %s 库存不足，请联系仓管处理", nameByMaterial[materialID]))
+		}
 	}
 	now := platform.Now()
-	if _, err := tx.Exec(r.Context(), `INSERT INTO inventory_ledger(tenant_id,id,warehouse_id,inventory_type,source_type,source_id,material_id,qty_delta,occurred_at,created_at)
-		VALUES($1,$2,$3,'material','material_issue',$4,$5,$6,$7,$7)`, p.TenantID, platform.ID(), warehouseID, r.PathValue("id"), materialID, requested.Neg().StringFixed(6), now); err != nil {
-		return err
+	for _, line := range lines {
+		if _, err := tx.Exec(r.Context(), `INSERT INTO inventory_ledger(tenant_id,id,warehouse_id,inventory_type,source_type,source_id,material_id,qty_delta,occurred_at,created_at)
+			VALUES($1,$2,$3,'material','material_issue_line',$4,$5,$6,$7,$7)`, p.TenantID, platform.ID(), warehouseID, line.ID, line.MaterialID, "-"+line.Qty, now); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(r.Context(), `UPDATE material_issue SET status='posted',confirm_status='confirmed',confirmed_at=$1,confirmed_by=$2,confirmed_node=$3,
 		version=version+1,updated_at=$1,updated_by=$2,updated_node=$3,remark=COALESCE(remark,'')||CASE WHEN $4='' THEN '' ELSE ' 确认说明：'||$4 END
@@ -335,6 +588,8 @@ func confirmMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Reque
 	return httpapi.JSON(w, http.StatusOK, response)
 }
 
+/* reverseMaterialIssue 作废出库单：待确认的直接把单据置为已作废；已出库的逐明细写反向库存流水回补。
+ * 单据保留不可删除。 */
 func reverseMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 	var in struct {
 		Reason string `json:"reason"`
@@ -343,34 +598,42 @@ func reverseMaterialIssue(api *httpapi.API, w http.ResponseWriter, r *http.Reque
 		return err
 	}
 	if in.Reason == "" {
-		return httpapi.Error(400, "REASON_REQUIRED", "冲销原因必填")
+		return httpapi.Error(400, "REASON_REQUIRED", "作废原因必填")
 	}
 	tx, err := api.DBW.Begin(r.Context())
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(r.Context())
-	var issueNo, status, warehouseID, materialID, qty string
+	var issueNo, status, warehouseID string
 	var version int64
-	if err := tx.QueryRow(r.Context(), `SELECT issue_no,status,warehouse_id,material_id,qty::text,version FROM material_issue WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, p.TenantID, r.PathValue("id")).Scan(&issueNo, &status, &warehouseID, &materialID, &qty, &version); err != nil {
+	if err := tx.QueryRow(r.Context(), `SELECT issue_no,status,warehouse_id,version FROM material_issue WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, p.TenantID, r.PathValue("id")).Scan(&issueNo, &status, &warehouseID, &version); err != nil {
 		if err == pgx.ErrNoRows {
-			return httpapi.Error(404, "NOT_FOUND", "领料单不存在")
+			return httpapi.Error(404, "NOT_FOUND", "出库单不存在")
 		}
 		return err
 	}
-	if status != "posted" {
-		return httpapi.Error(409, "INVALID_STATE", "只有已领料单可以冲销")
+	if status != "posted" && status != "pending_confirm" {
+		return httpapi.Error(409, "INVALID_STATE", "该出库单已作废，不能重复作废")
 	}
 	now := platform.Now()
-	if _, err := tx.Exec(r.Context(), `INSERT INTO inventory_ledger(tenant_id,id,warehouse_id,inventory_type,source_type,source_id,material_id,qty_delta,occurred_at,created_at)
-		VALUES($1,$2,$3,'material','material_issue_reversal',$4,$5,$6,$7,$7)`, p.TenantID, platform.ID(), warehouseID, r.PathValue("id"), materialID, qty, now); err != nil {
-		return err
+	if status == "posted" {
+		lines, err := loadIssueLines(r.Context(), tx, p.TenantID, r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		for _, line := range lines {
+			if _, err := tx.Exec(r.Context(), `INSERT INTO inventory_ledger(tenant_id,id,warehouse_id,inventory_type,source_type,source_id,material_id,qty_delta,occurred_at,created_at)
+				VALUES($1,$2,$3,'material','material_issue_reversal',$4,$5,$6,$7,$7)`, p.TenantID, platform.ID(), warehouseID, line.ID, line.MaterialID, line.Qty, now); err != nil {
+				return err
+			}
+		}
 	}
-	if _, err := tx.Exec(r.Context(), `UPDATE material_issue SET status='reversed',version=version+1,updated_at=$1,updated_by=$2,updated_node=$3,remark=COALESCE(remark,'')||' 冲销原因：'||$4 WHERE tenant_id=$5 AND id=$6`, now, p.UserID, api.Config.NodeID, in.Reason, p.TenantID, r.PathValue("id")); err != nil {
+	if _, err := tx.Exec(r.Context(), `UPDATE material_issue SET status='reversed',version=version+1,updated_at=$1,updated_by=$2,updated_node=$3,remark=COALESCE(remark,'')||' 作废原因：'||$4 WHERE tenant_id=$5 AND id=$6`, now, p.UserID, api.Config.NodeID, in.Reason, p.TenantID, r.PathValue("id")); err != nil {
 		return err
 	}
 	response := map[string]any{"id": r.PathValue("id"), "issue_no": issueNo, "status": "reversed", "version": version + 1}
-	if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "reverse", "material_issue", r.PathValue("id"), map[string]any{"status": status}, response, in.Reason); err != nil {
+	if err := httpapi.Audit(r.Context(), tx, p, api.Config.NodeID, "void", "material_issue", r.PathValue("id"), map[string]any{"status": status}, response, in.Reason); err != nil {
 		return err
 	}
 	if err := tx.Commit(r.Context()); err != nil {

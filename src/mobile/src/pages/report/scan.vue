@@ -763,7 +763,7 @@ function reset() {
   color: #2d3748;
 }
 .option:active {
-  border-color: #2b6cb0;
+  border-color: #2563eb;
   background: #ebf4ff;
 }
 .option-sub {
@@ -781,18 +781,18 @@ function reset() {
 }
 .bundle-title { font-size: 30rpx; font-weight: 600; color: #1e293b; }
 .bundle-badge { padding: 4rpx 12rpx; border-radius: 999rpx; background: #e0f2fe; color: #0369a1; font-size: 22rpx; }
-.bundle-badge.done { background: #dcfce7; color: #166534; }
+.bundle-badge.done { background: #dcfce7; color: #15803d; }
 .part-tools { display: flex; gap: 20rpx; margin-top: 12rpx; }
 .mini-link { color: #2563eb; font-size: 24rpx; }
 .part-list { display: flex; flex-direction: column; gap: 12rpx; margin-top: 10rpx; }
 .part-row { display: flex; justify-content: space-between; align-items: center; padding: 18rpx 24rpx; border: 1rpx solid #e2e8f0; border-radius: 12rpx; background: #fff; }
-.part-row.active { border-color: #2b6cb0; background: #ebf4ff; }
+.part-row.active { border-color: #2563eb; background: #ebf4ff; }
 .part-row.disabled { opacity: .5; background: #f1f5f9; }
 .part-row-name { font-size: 28rpx; color: #2d3748; }
-.part-row.active .part-row-name { color: #2b6cb0; font-weight: 600; }
+.part-row.active .part-row-name { color: #2563eb; font-weight: 600; }
 .part-row-qty { font-size: 24rpx; color: #718096; }
 .scan-btn {
-  background: #16a34a;
+  background: #2563eb;
   color: #fff;
   font-size: 36rpx;
   border-radius: 16rpx;
@@ -817,7 +817,7 @@ function reset() {
   margin-top: 20rpx;
 }
 .test-link {
-  color: #16a34a;
+  color: #2563eb;
 }
 .hint.warn { color: #c05621; }
 .card {
@@ -847,7 +847,7 @@ function reset() {
 .wo {
   font-size: 32rpx;
   font-weight: 700;
-  color: #2b6cb0;
+  color: #2563eb;
 }
 .mode {
   font-size: 24rpx;
@@ -882,7 +882,7 @@ function reset() {
 }
 .tab.active {
   background: #fff;
-  color: #2b6cb0;
+  color: #2563eb;
   font-weight: 600;
 }
 .process {
@@ -897,12 +897,12 @@ function reset() {
   color: #2d3748;
 }
 .process.active {
-  border-color: #2b6cb0;
+  border-color: #2563eb;
   background: #ebf4ff;
 }
 .process.locked { opacity: 0.55; }
 .process-lock { color: #c05621; font-size: 22rpx; margin-top: 4rpx; }
-.process-done { color: #16a34a; font-size: 22rpx; margin-top: 4rpx; }
+.process-done { color: #15803d; font-size: 22rpx; margin-top: 4rpx; }
 .process-main {
   display: flex;
   flex-direction: column;
@@ -912,14 +912,14 @@ function reset() {
   font-size: 22rpx;
   margin-top: 4rpx;
 }
-.process-sub .bundle-reported-num { color: #2b6cb0; font-weight: 700; }
+.process-sub .bundle-reported-num { color: #2563eb; font-weight: 700; }
 .task-tools { display: flex; gap: 20rpx; }
-.tool-link { color: #2b6cb0; font-size: 22rpx; padding: 4rpx 10rpx; border: 1rpx solid #bfdbfe; border-radius: 8rpx; background: #eff6ff; }
+.tool-link { color: #2563eb; font-size: 22rpx; padding: 4rpx 10rpx; border: 1rpx solid #bfdbfe; border-radius: 8rpx; background: #eff6ff; }
 .input-wrap { position: relative; }
 .input-wrap input { padding-right: 44rpx; }
 .clear-icon { position: absolute; right: 6rpx; top: 50%; transform: translateY(-50%); color: #94a3b8; font-size: 24rpx; padding: 2rpx 10rpx; }
 .check {
-  color: #2b6cb0;
+  color: #2563eb;
   font-weight: 700;
 }
 .qty-row {
@@ -944,7 +944,7 @@ function reset() {
   color: #2d3748;
 }
 .submit {
-  background: #2b6cb0;
+  background: #2563eb;
   color: #fff;
   border-radius: 12rpx;
   margin-top: 12rpx;

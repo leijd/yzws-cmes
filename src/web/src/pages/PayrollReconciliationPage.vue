@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, formatTime } from '../api'
 import { money as formatMoney } from '../money'
 import PageState from '../components/PageState.vue'
+import DatePicker from '../components/DatePicker.vue'
 
 type ColumnDef = { key: string; label: string; fixed: boolean }
 
@@ -17,6 +18,7 @@ const loading = ref(false)
 const tableLoading = ref(false)
 const exporting = ref(false)
 const savingLevels = ref(false)
+const groupSettingsOpen = ref(false)
 const error = ref('')
 const levels = ref<string[]>([])
 const levelLabels = ref<Record<string, string>>({})
@@ -79,9 +81,15 @@ const groupRows = computed(() => {
   return out
 })
 
-/* 树形表格滚动时，当前可见末级分组的上级行保持吸附显示 */
+/* 树形表格滚动时，当前可见末级分组的上级行以覆盖层形式吸附显示（不占布局） */
 const treeScrollRef = ref<HTMLElement | null>(null)
-const stickyTreeRows = ref<Record<string, number>>({})
+const stickyTreeRows = ref<any[]>([])
+const treeHeaderHeight = ref(0)
+const treeStackHeight = ref(0)
+const treeTableWidth = ref(0)
+const treeColWidths = ref<number[]>([])
+/* 分组明细账是否吸顶显示分组（用户偏好，默认开） */
+const stickyEnabled = ref(true)
 
 type TreeRowMetric = {
   id: string
@@ -97,14 +105,29 @@ function toggleGroup(row: any) {
   void nextTick().then(() => onTreeScroll())
 }
 
+/* 切换吸顶显示并保存偏好 */
+async function onStickyToggle() {
+  if (!stickyEnabled.value) {
+    stickyTreeRows.value = []
+    treeStackHeight.value = 0
+  } else {
+    void nextTick().then(() => onTreeScroll())
+  }
+  try {
+    await api<any>('/payroll-reconciliation/group-prefs', {
+      method: 'POST', body: JSON.stringify({ sticky: stickyEnabled.value }),
+    })
+  } catch (e) { error.value = (e as Error).message }
+}
+
 function onTreeScroll() {
   const container = treeScrollRef.value
-  if (!container) { stickyTreeRows.value = {}; return }
+  if (!container || !stickyEnabled.value) { stickyTreeRows.value = []; treeStackHeight.value = 0; return }
   const headerHeight = (container.querySelector('thead th') as HTMLElement | null)?.getBoundingClientRect().height || 0
   const containerRect = container.getBoundingClientRect()
   const viewportTop = container.scrollTop
   const viewportBottom = viewportTop + container.clientHeight
-  const metrics = Array.from(container.querySelectorAll<HTMLElement>('tbody tr[data-row-id]')).map(row => {
+  const metrics = Array.from(container.querySelectorAll<HTMLElement>('tbody.tree-body tr[data-row-id]')).map(row => {
     const rect = row.getBoundingClientRect()
     return {
       id: row.dataset.rowId || '',
@@ -115,75 +138,106 @@ function onTreeScroll() {
       height: rect.height || 32,
     }
   })
-  if (!metrics.length) { stickyTreeRows.value = {}; return }
+  if (!metrics.length) { stickyTreeRows.value = []; treeStackHeight.value = 0; return }
   const byId = new Map(metrics.map(m => [m.id, m]))
-  const leaves = metrics.filter(m => m.leaf && m.top + m.height > viewportTop + headerHeight && m.top < viewportBottom)
-  if (!leaves.length) { stickyTreeRows.value = {}; return }
-
-  /* 顶级父分组一直吸顶，直到其末级子孙完全离开视口；中间层级按剩余空间保留 */
-  const maxLeafHeight = Math.max(...leaves.map(m => m.height))
-  const maxStickyHeight = Math.max(0, container.clientHeight - headerHeight - maxLeafHeight)
-  const ancestors = new Map<string, TreeRowMetric>()
-  for (const leaf of leaves) {
-    let current = byId.get(leaf.parentId)
+  const rootOf = (row: TreeRowMetric): TreeRowMetric => {
+    let cur = row
     let guard = 0
-    while (current && guard++ < 20) {
-      ancestors.set(current.id, current)
-      current = byId.get(current.parentId)
+    while (cur.depth > 0 && guard++ < 20) {
+      const parent = byId.get(cur.parentId)
+      if (!parent) break
+      cur = parent
     }
+    return cur
   }
-  const allAncestors = [...ancestors.values()]
-  /* 顶级父分组始终吸顶；直接父分组滚出表头或已处于吸顶状态时也要保持 */
-  const forced = new Map<string, TreeRowMetric>()
-  for (const m of allAncestors) {
-    if (m.depth === 0) forced.set(m.id, m)
-  }
-  let forcedCovered = viewportTop + headerHeight
-  for (const m of forced.values()) forcedCovered += m.height
-  for (const leaf of leaves) {
-    const parent = byId.get(leaf.parentId)
-    if (!parent || forced.has(parent.id)) continue
-    if (parent.top <= forcedCovered + 1 || stickyTreeRows.value[parent.id] !== undefined) {
-      forced.set(parent.id, parent)
-      forcedCovered += parent.height
+  /* 吸附链最多 4 层祖先；用固定预算判断当前顶级，避免吸附层高度变化导致锚点来回跳 */
+  const maxRowHeight = Math.max(...metrics.map(m => m.height), 32)
+  /* 多加半行容差：末级只露出覆盖层底边几像素时，视为已离开当前视口 */
+  const anchorThreshold = viewportTop + headerHeight + Math.min(4 * maxRowHeight + maxRowHeight / 2, Math.max(0, container.clientHeight - headerHeight - maxRowHeight / 2))
+  const rowsBelow = metrics.filter(m => m.top + m.height > anchorThreshold && m.top < viewportBottom)
+  if (!rowsBelow.length) { stickyTreeRows.value = []; treeStackHeight.value = 0; return }
+  const activeRow = rowsBelow[0]
+  const activeRoot = rootOf(activeRow)
+  /* 用于约束吸附区高度的末级行：当前顶级下、仍在视口内的末级 */
+  const visibleLeaves = metrics.filter(m => m.leaf && m.top + m.height > viewportTop && m.top < viewportBottom && rootOf(m).id === activeRoot.id)
+
+  /* 吸附链：取吸附区下方第一条行所在的子组；末级从直接父组开始，分组行从自身开始 */
+  let chainBottom: TreeRowMetric | undefined = activeRow.leaf ? byId.get(activeRow.parentId) : activeRow
+  if (!chainBottom) chainBottom = activeRow
+  const overlayHeight = treeStackHeight.value || Math.min(4 * maxRowHeight, Math.max(0, container.clientHeight - headerHeight - maxRowHeight))
+  const overlayBottom = viewportTop + headerHeight + overlayHeight
+  /* 下一子组尚未完全滚入吸附区时，先保留同层上一条记录；没有上一条则只保留父级链，让该子组自然显示 */
+  if (chainBottom && chainBottom.top + chainBottom.height > overlayBottom) {
+    const currentBottom = chainBottom
+    const idx = metrics.findIndex(m => m.id === currentBottom.id)
+    let prevSibling: TreeRowMetric | undefined
+    for (let i = idx - 1; i >= 0; i--) {
+      const prev = metrics[i]
+      if (!prev.leaf && prev.depth === currentBottom.depth && prev.parentId === currentBottom.parentId) {
+        prevSibling = prev
+        break
+      }
     }
+    chainBottom = prevSibling || byId.get(currentBottom.parentId)
   }
-  const forcedIds = new Set(forced.keys())
-  const candidates = allAncestors.filter(m => !forcedIds.has(m.id))
-    .sort((a, b) => b.depth - a.depth || Number(a.id) - Number(b.id))
-  const evaluate = (ids: Set<string>) => {
+  const chain: TreeRowMetric[] = []
+  let current: TreeRowMetric | undefined = chainBottom
+  let guard = 0
+  while (current && guard++ < 20) {
+    chain.unshift(current)
+    current = byId.get(current.parentId)
+  }
+  if (!chain.length) { stickyTreeRows.value = []; treeStackHeight.value = 0; return }
+
+  /* 只吸附自然位置已滚到槽位以上的行；仍在表格中可见的下一行保持自然显示 */
+  const build = (ids: TreeRowMetric[]) => {
     let offset = headerHeight
-    const effective: Array<TreeRowMetric & { stickyTop: number }> = []
-    const ordered = [...ids].map(id => byId.get(id)).filter((m): m is TreeRowMetric => !!m)
-      .sort((a, b) => a.depth - b.depth || Number(a.id) - Number(b.id))
+    const effective: TreeRowMetric[] = []
+    const ordered = [...ids].sort((a, b) => a.depth - b.depth || Number(a.id) - Number(b.id))
     for (const m of ordered) {
-      effective.push({ ...m, stickyTop: offset })
+      if (m.top > viewportTop + offset + 1) continue
+      effective.push(m)
       offset += m.height
     }
-    const coveredBottom = viewportTop + offset
-    const visibleLeaves = leaves.filter(m => m.top >= coveredBottom - 1 && m.top < viewportBottom).length
-    return { effective, stickyHeight: offset - headerHeight, visibleLeaves }
+    return { effective, stickyHeight: offset - headerHeight }
   }
-  const fits = (res: ReturnType<typeof evaluate>) => res.stickyHeight <= maxStickyHeight + 1 && res.visibleLeaves >= 1
+  const built = build(chain)
+  const effective = built.effective
+  let stickyHeight = built.stickyHeight
 
-  const selected = new Set(forcedIds)
-  let result = evaluate(selected)
-  for (const candidate of candidates) {
-    const trial = new Set(selected)
-    trial.add(candidate.id)
-    const next = evaluate(trial)
-    if (fits(next)) { selected.add(candidate.id); result = next }
+  /* 保证吸附区下方至少还有 1 行末级分组可见；优先撤掉根与直接父级之间的中间祖父级，保住直接父级 */
+  if (visibleLeaves.length) {
+    const leavesBelow = (bottom: number) => visibleLeaves.filter(m => m.top + m.height > bottom + 1 && m.top < viewportBottom).length
+    let bottom = viewportTop + headerHeight + stickyHeight
+    while (effective.length > 1 && leavesBelow(bottom) < 1 && effective.some(m => m.depth > 0)) {
+      let idx = -1
+      for (let i = effective.length - 2; i >= 1; i--) {
+        if (effective[i].depth > 0) { idx = i; break }
+      }
+      if (idx < 0) {
+        for (let i = effective.length - 1; i >= 0; i--) {
+          if (effective[i].depth > 0) { idx = i; break }
+        }
+      }
+      if (idx < 0) break
+      effective.splice(idx, 1)
+      stickyHeight = effective.reduce((s, m) => s + m.height, 0)
+      bottom = viewportTop + headerHeight + stickyHeight
+    }
   }
-  const sticky = result.effective
-  stickyTreeRows.value = sticky.reduce<Record<string, number>>((acc, m) => {
-    acc[m.id] = m.stickyTop
-    return acc
-  }, {})
-}
 
-function stickyRowStyle(row: any): Record<string, string> {
-  const top = stickyTreeRows.value[row.rowId]
-  return top === undefined ? {} : { top: `${top}px` }
+  /* 覆盖层：不占布局，列宽与主表对齐，随横向滚动 */
+  const rowDataById = new Map<string, any>(groupRows.value.map(r => [r.rowId, r]))
+  stickyTreeRows.value = effective
+    .map(m => {
+      const row = rowDataById.get(m.id)
+      return row ? { ...row, __h: m.height } : null
+    })
+    .filter((r): r is any => !!r)
+  treeHeaderHeight.value = headerHeight
+  treeStackHeight.value = stickyHeight
+  treeTableWidth.value = (container.querySelector('table.tree-main-table') as HTMLElement | null)?.scrollWidth || container.scrollWidth
+  treeColWidths.value = Array.from(container.querySelectorAll('thead th')).map(th => (th as HTMLElement).getBoundingClientRect().width)
 }
 
 const fixedColumnCount = computed(() => allColumns.value.filter(c => c.fixed).length)
@@ -219,6 +273,7 @@ async function loadPrefs() {
     levels.value = res.levels || []
     levelLabels.value = res.labels || {}
     availableLevels.value = res.available || []
+    stickyEnabled.value = res.sticky !== false
   } catch (e) { error.value = (e as Error).message }
   try {
     const res = await api<any>('/payroll-reconciliation/column-prefs')
@@ -311,6 +366,11 @@ async function saveLevels() {
   } catch (e) { error.value = (e as Error).message } finally { savingLevels.value = false }
 }
 
+async function saveGroupSettings() {
+  await saveLevels()
+  if (!error.value) groupSettingsOpen.value = false
+}
+
 function resetLevels() {
   levels.value = [...availableLevels.value]
   saveLevels()
@@ -375,17 +435,19 @@ async function exportXlsx() {
 <template>
   <div class="page">
     <header class="page-head">
-      <div><h2>工作与薪酬对账</h2><p class="sub">同一份计件流水，按账期或任意时间段核对 · 工资可按任意日期发放</p></div>
+      <div class="page-title"><h2>工作与薪酬对账</h2><p class="sub">同一份计件流水，按账期或任意时间段核对 · 工资可按任意日期发放</p></div>
       <div class="head-actions">
         <input v-model="period" placeholder="账期 YYYY-MM" class="search">
-        <input v-model="startDate" type="date" class="search" title="起始日期，与结束日期同时填写时按时间段查询">
-        <input v-model="endDate" type="date" class="search" title="结束日期，与起始日期同时填写时按时间段查询">
+        <DatePicker v-model="startDate" class="search-date" placeholder="起始日期" title="起始日期，与结束日期同时填写时按时间段查询"/>
+        <DatePicker v-model="endDate" class="search-date" placeholder="结束日期" title="结束日期，与起始日期同时填写时按时间段查询"/>
         <input v-model="employeeID" placeholder="员工ID（可选）" class="search">
         <select v-model="dimension" class="filter">
           <option v-for="d in dimensions" :key="d.value" :value="d.value">{{ d.label }}</option>
         </select>
-        <button type="button" class="btn-primary" @click="reloadFromStart">查询</button>
-        <button type="button" class="button secondary" :disabled="exporting" @click="exportXlsx">{{ exporting ? '导出中…' : '导出 XLSX（总账+明细账）' }}</button>
+        <div class="filter-actions">
+          <button type="button" class="button" @click="reloadFromStart">查询</button>
+          <button type="button" class="button secondary" :disabled="exporting" @click="exportXlsx">{{ exporting ? '导出中…' : '导出 XLSX（总账+明细账）' }}</button>
+        </div>
       </div>
     </header>
 
@@ -393,30 +455,6 @@ async function exportXlsx() {
     <PageState :loading="loading"/>
 
     <template v-if="!loading && data">
-      <section class="panel">
-        <div class="panel-header"><h3>明细账分组层次</h3><span class="muted">按住拖动调整顺序，保存后按人员生效</span></div>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px">
-          <div
-            v-for="(lv, i) in levels"
-            :key="lv"
-            class="level-chip"
-            :class="{ dragging: draggingLevelIndex === i, 'drag-over': dragOverLevelIndex === i && draggingLevelIndex !== i }"
-            draggable="true"
-            @dragstart="onLevelDragStart(i)"
-            @dragover.prevent="onLevelDragOver(i)"
-            @drop.prevent="onLevelDrop(i)"
-            @dragend="onLevelDragEnd"
-          >
-            <span class="drag-handle" title="按住拖动">⋮⋮</span>
-            <span class="muted">{{ i + 1 }}</span><b>{{ levelLabels[lv] || lv }}</b>
-          </div>
-        </div>
-        <div class="form-actions" style="padding:0 16px 12px">
-          <button type="button" class="button secondary" @click="resetLevels">恢复默认</button>
-          <button type="button" class="button" :disabled="savingLevels" @click="saveLevels">{{ savingLevels ? '保存中…' : '保存分组层次' }}</button>
-        </div>
-      </section>
-
       <div class="kpi-grid">
         <div class="kpi"><span>计件流水合计</span><b>{{ money(data.summary.piecework_amount) }}</b></div>
         <div class="kpi"><span>工资单计件项</span><b>{{ money(data.summary.sheet_piecework_amount) }}</b></div>
@@ -437,45 +475,61 @@ async function exportXlsx() {
       </div>
 
       <div class="view-tabs">
-        <button type="button" :class="{ active: activeTab === 'groups' }" @click="activeTab = 'groups'">分组明细账</button>
-        <button type="button" :class="{ active: activeTab === 'lines' }" @click="activeTab = 'lines'">计件明细（{{ data.lines_total }}）</button>
+        <div class="view-tabs-main">
+          <button type="button" :class="{ active: activeTab === 'groups' }" @click="activeTab = 'groups'">分组明细账</button>
+          <button type="button" :class="{ active: activeTab === 'lines' }" @click="activeTab = 'lines'">计件明细（{{ data.lines_total }}）</button>
+        </div>
+        <button type="button" class="button secondary group-settings-button" @click="groupSettingsOpen = true">分组设置</button>
       </div>
 
       <template v-if="activeTab === 'groups'">
         <section class="panel">
-          <div class="panel-header"><h3>口径分组小计</h3><span class="muted">{{ dimensions.find(d => d.value === data.dimension)?.label }}</span></div>
-          <div class="table-wrap"><table>
-            <thead><tr><th>分组</th><th>人数</th><th>计件数</th><th>完成数</th><th>合格数</th><th>次品数</th><th>金额</th></tr></thead>
-            <tbody><tr v-for="g in data.groups" :key="g.key">
-              <td>{{ g.label }}</td><td>{{ g.employee_count }}</td><td>{{ g.piecework_qty }}</td>
-              <td>{{ g.completed_qty }}</td><td>{{ g.good_qty }}</td><td>{{ g.defect_qty }}</td>
-              <td class="money">{{ money(g.amount) }}</td>
-            </tr></tbody>
-          </table></div>
-          <PageState :empty="!data.groups.length"/>
-        </section>
-
-        <section class="panel">
-          <div class="panel-header"><h3>分组明细账</h3><span class="muted">按当前分组层次展开 · 点击分组可折叠 / 展开下一层</span></div>
-          <div ref="treeScrollRef" class="table-wrap tree-table-wrap" @scroll.passive="onTreeScroll"><table>
+          <div class="panel-header">
+            <h3>分组明细账</h3>
+            <div style="display:flex;align-items:center;gap:14px">
+              <label class="muted sticky-toggle"><input type="checkbox" v-model="stickyEnabled" @change="onStickyToggle">吸顶显示分组</label>
+            </div>
+          </div>
+          <div ref="treeScrollRef" class="table-wrap tree-table-wrap" @scroll.passive="onTreeScroll">
+            <div
+              v-if="stickyEnabled && stickyTreeRows.length"
+              class="tree-sticky-overlay"
+              :style="{ top: treeHeaderHeight + 'px', height: treeStackHeight + 'px', marginBottom: -treeStackHeight + 'px', width: treeTableWidth + 'px' }"
+            >
+              <table class="tree-sticky-table" :style="{ width: treeTableWidth + 'px' }">
+                <colgroup><col v-for="(w, i) in treeColWidths" :key="i" :style="{ width: w + 'px' }"></colgroup>
+                <tbody>
+                  <tr v-for="r in stickyTreeRows" :key="r.rowId" :style="{ height: r.__h + 'px' }">
+                    <td :style="{ paddingLeft: (12 + r.depth * 30) + 'px' }">
+                      <button v-if="r.hasChildren" type="button" class="tree-toggle" @click="toggleGroup(r)">{{ r.isCollapsed ? '▸' : '▾' }}</button>
+                      <span v-else class="tree-toggle tree-placeholder"></span>
+                      {{ r.label }}
+                    </td>
+                    <td>{{ r.piecework_qty }}</td><td>{{ r.good_qty }}</td>
+                    <td>{{ r.report_date || '—' }}</td><td>{{ r.inspection_date || '—' }}</td>
+                    <td>{{ r.unit_price ? money(r.unit_price) : '—' }}</td><td class="money">{{ money(r.amount) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <table class="tree-main-table">
             <thead><tr><th>分组</th><th>计件数</th><th>合格数</th><th>报工日期</th><th>总检日期</th><th>单价</th><th>金额</th></tr></thead>
-            <tbody><tr
+            <tbody class="tree-body"><tr
               v-for="n in groupRows"
               :key="n.path"
               :data-row-id="n.rowId"
               :data-parent-row-id="n.parentId"
               :data-leaf="n.hasChildren ? '0' : '1'"
               :data-depth="n.depth"
-              :data-sticky="stickyTreeRows[n.rowId] !== undefined ? '1' : undefined"
             >
-              <td :style="{ paddingLeft: (12 + n.depth * 30) + 'px', ...stickyRowStyle(n) }">
+              <td :style="{ paddingLeft: (12 + n.depth * 30) + 'px' }">
                 <button v-if="n.hasChildren" type="button" class="tree-toggle" @click="toggleGroup(n)">{{ n.isCollapsed ? '▸' : '▾' }}</button>
                 <span v-else class="tree-toggle tree-placeholder"></span>
                 {{ n.label }}
               </td>
-              <td :style="stickyRowStyle(n)">{{ n.piecework_qty }}</td><td :style="stickyRowStyle(n)">{{ n.good_qty }}</td>
-              <td :style="stickyRowStyle(n)">{{ n.report_date || '—' }}</td><td :style="stickyRowStyle(n)">{{ n.inspection_date || '—' }}</td>
-              <td :style="stickyRowStyle(n)">{{ n.unit_price ? money(n.unit_price) : '—' }}</td><td class="money" :style="stickyRowStyle(n)">{{ money(n.amount) }}</td>
+              <td>{{ n.piecework_qty }}</td><td>{{ n.good_qty }}</td>
+              <td>{{ n.report_date || '—' }}</td><td>{{ n.inspection_date || '—' }}</td>
+              <td>{{ n.unit_price ? money(n.unit_price) : '—' }}</td><td class="money">{{ money(n.amount) }}</td>
             </tr></tbody>
           </table></div>
           <PageState :empty="!groupRows.length"/>
@@ -551,19 +605,87 @@ async function exportXlsx() {
         </div>
       </section>
     </template>
+
+    <Teleport to="body">
+      <div v-if="groupSettingsOpen" class="modal-backdrop" @click.self="groupSettingsOpen = false">
+        <div class="modal group-settings-modal" v-drag-window="{ handle: '.modal-header' }">
+          <div class="modal-header">
+            <h2>分组设置</h2>
+            <button type="button" class="icon-button" aria-label="关闭" @click="groupSettingsOpen = false">✕</button>
+          </div>
+          <div class="modal-body">
+            <p class="group-settings-note">按住拖动调整顺序，保存后按人员生效</p>
+            <div v-if="error" class="notice error group-settings-error">{{ error }}</div>
+            <div class="level-list modal-level-list">
+              <div
+                v-for="(lv, i) in levels"
+                :key="lv"
+                class="level-chip"
+                :class="{ dragging: draggingLevelIndex === i, 'drag-over': dragOverLevelIndex === i && draggingLevelIndex !== i }"
+                draggable="true"
+                @dragstart="onLevelDragStart(i)"
+                @dragover.prevent="onLevelDragOver(i)"
+                @drop.prevent="onLevelDrop(i)"
+                @dragend="onLevelDragEnd"
+              >
+                <span class="drag-handle" title="按住拖动">⋮⋮</span>
+                <span class="muted">{{ i + 1 }}</span><b>{{ levelLabels[lv] || lv }}</b>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="button secondary" @click="resetLevels">恢复默认</button>
+            <button type="button" class="button" :disabled="savingLevels" @click="saveGroupSettings">{{ savingLevels ? '保存中…' : '保存分组层次' }}</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
-.view-tabs { display: flex; gap: 8px; margin: 16px 0 12px; border-bottom: 1px solid var(--border, #d9e2ec); }
-.view-tabs button { border: 0; background: transparent; padding: 10px 18px; cursor: pointer; color: #64748b; font-weight: 600; }
-.view-tabs button.active { color: #1d4ed8; border-bottom: 2px solid #1d4ed8; }
+.page { display: flex; flex-direction: column; gap: 16px; }
+.page-head { display: flex; flex-direction: column; gap: 14px; }
+.page-title h2 { margin: 0 0 6px; font-size: 24px; letter-spacing: -.02em; }
+.page-title .sub { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.page-head .head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid rgba(227,236,251,.95); border-radius: 14px; background: rgba(255,255,255,.72); box-shadow: 0 6px 20px rgba(23,37,95,.05); }
+.page-head .head-actions .search,
+.page-head .head-actions .filter { height: 36px; border: 1px solid #d9e2ec; border-radius: 8px; background: #fff; color: var(--ink); padding: 0 10px; font-size: 13px; outline: none; }
+.page-head .head-actions .search { flex: 1 1 130px; max-width: 160px; }
+.page-head .head-actions .search-date { flex: 1 1 150px; max-width: 170px; min-width: 0; }
+.page-head .head-actions .search-date :deep(input) { width: 100%; height: 36px; border: 1px solid #d9e2ec; border-radius: 8px; background: #fff; color: var(--ink); padding: 0 10px; font-size: 13px; outline: none; }
+.page-head .head-actions .search-date :deep(input:focus) { border-color: #93c5fd; box-shadow: 0 0 0 3px rgba(37,99,235,.1); }
+.page-head .head-actions .filter { flex: 0 0 104px; }
+.page-head .head-actions .search:focus,
+.page-head .head-actions .filter:focus { border-color: #93c5fd; box-shadow: 0 0 0 3px rgba(37,99,235,.1); }
+.page-head .head-actions .filter-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.page-head .head-actions .button { height: 36px; padding: 0 14px; }
+.kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.kpi { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 13px 15px; border: 1px solid #e3ecfb; border-radius: 12px; background: rgba(255,255,255,.78); box-shadow: 0 6px 18px rgba(23,37,95,.04); }
+.kpi span { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpi b { color: var(--ink); font-size: 18px; line-height: 1.25; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.kpi b.warn { color: #d92d20; }
+.level-list { display: flex; flex-wrap: wrap; gap: 10px; }
+.page > .notice { margin-bottom: 0; line-height: 1.7; }
+.page .view-tabs { margin: 0; }
+.view-tabs { display: flex; align-items: stretch; gap: 8px; margin: 16px 0 12px; border-bottom: 1px solid var(--border, #d9e2ec); }
+.view-tabs-main { display: flex; gap: 8px; }
+.view-tabs-main button { border: 0; background: transparent; padding: 10px 18px; cursor: pointer; color: #64748b; font-weight: 600; }
+.view-tabs-main button.active { color: #1d4ed8; border-bottom: 2px solid #1d4ed8; }
+.group-settings-button { margin-left: auto; align-self: center; height: 32px; padding: 0 12px; font-size: 13px; }
+.group-settings-modal { width: min(560px, 100%); }
+.group-settings-note { margin: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.group-settings-error { margin-bottom: 12px; }
+.modal-level-list { flex-direction: column; flex-wrap: nowrap; padding: 0; }
+.modal-level-list .level-chip { width: 100%; padding: 8px 12px; }
 .level-chip { display: flex; align-items: center; gap: 6px; border: 1px solid #d9e2ec; border-radius: 6px; padding: 6px 10px; cursor: grab; user-select: none; background: #fff; }
 .level-chip:active { cursor: grabbing; }
 .level-chip.dragging { opacity: .45; }
 .level-chip.drag-over { border-color: #1d4ed8; background: #eff6ff; }
 .drag-handle { color: #94a3b8; letter-spacing: -2px; }
 .tree-toggle { display: inline-block; width: 18px; border: 0; background: transparent; color: #2563eb; cursor: pointer; font-size: 13px; padding: 0; }
+.sticky-toggle { display: flex; align-items: center; gap: 4px; cursor: pointer; font-size: 13px; }
+.sticky-toggle input { cursor: pointer; }
 .tree-placeholder { cursor: default; }
 .wrap { white-space: normal; word-break: break-all; min-width: 220px; }
 .column-panel { margin: 0 16px 12px; padding: 12px; border: 1px solid #d9e2ec; border-radius: 8px; background: #f8fafc; }
@@ -578,12 +700,27 @@ async function exportXlsx() {
 .tree-table-wrap { max-height: 58vh; scrollbar-gutter: stable; }
 .tree-table-wrap thead th { position: sticky; top: 0; z-index: 4; background: #eaf3ff; }
 .tree-table-wrap thead th:first-child { z-index: 6; }
-.tree-table-wrap tbody td:first-child,
+.tree-table-wrap tbody.tree-body td:first-child,
 .tree-table-wrap thead th:first-child { position: sticky; left: 0; }
-.tree-table-wrap tbody td:first-child { z-index: 3; background: #fff; }
-.tree-table-wrap tbody tr:hover td:first-child { background: #f9fbff; }
-.tree-table-wrap tbody tr[data-sticky='1'] td { position: sticky; z-index: 3; background: #f8fbff; box-shadow: inset 0 -1px #dbeafe; }
-.tree-table-wrap tbody tr[data-sticky='1'] td:first-child { position: sticky; left: 0; z-index: 5; }
-.tree-table-wrap tbody tr[data-sticky='1']:hover td,
-.tree-table-wrap tbody tr[data-sticky='1']:hover td:first-child { background: #eff6ff; }
+.tree-table-wrap tbody.tree-body td:first-child { z-index: 3; background: #fff; }
+.tree-table-wrap tbody.tree-body tr:hover td:first-child { background: #f9fbff; }
+/* 祖先分组吸顶覆盖层：不占布局，列宽与主表对齐，随横向滚动 */
+.tree-sticky-overlay { position: sticky; z-index: 5; overflow: hidden; background: #fff; }
+.tree-sticky-table { table-layout: fixed; }
+.tree-sticky-table td { background: #fff; box-shadow: inset 0 -1px #eef2f7; }
+@media (max-width: 960px) {
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .page-title h2 { font-size: 21px; }
+  .page-head .head-actions { padding: 10px; }
+  .page-head .head-actions .search,
+  .page-head .head-actions .search-date,
+  .page-head .head-actions .filter { flex: 1 1 calc(50% - 5px); max-width: none; }
+  .page-head .head-actions .filter-actions { flex: 1 1 100%; margin-left: 0; }
+  .page-head .head-actions .filter-actions .button { flex: 1 1 0; }
+  .level-list { gap: 8px; }
+  .group-settings-button { height: 30px; padding: 0 10px; }
+  .group-settings-modal .modal-footer .button { flex: 1 1 0; }
+}
 </style>

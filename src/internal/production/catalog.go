@@ -23,6 +23,8 @@ func Register(api *httpapi.API) {
 	registerReports(api)
 	registerQuality(api)
 	registerPayroll(api)
+	registerPayrollReconciliation(api)
+	registerPayrollReconciliationGroups(api)
 	registerIdentity(api)
 	registerQueries(api)
 	registerMarkers(api)
@@ -673,7 +675,20 @@ func registerProcessDefinitions(api *httpapi.API) {
 		return httpapi.JSON(w, 201, map[string]any{"id": id, "version": 1, "status": "active"})
 	})
 	api.Handle("GET /api/v1/process-definitions", "process:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DB.Query(r.Context(), `SELECT id,process_code,name,default_unit_price::text,default_report_ratio::text,default_department_id,standard_work_seconds,status,version FROM process_definition WHERE tenant_id=$1 ORDER BY process_code`, p.TenantID)
+		/* 可选筛选：product_id=按产品（类型）过滤其已配置工序；style=按款式（项目款号/款式名）过滤在用工序 */
+		productID := strings.TrimSpace(r.URL.Query().Get("product_id"))
+		style := strings.TrimSpace(r.URL.Query().Get("style"))
+		where := "tenant_id=$1"
+		args := []any{p.TenantID}
+		if productID != "" {
+			args = append(args, productID)
+			where += fmt.Sprintf(" AND EXISTS(SELECT 1 FROM product_process pp WHERE pp.tenant_id=process_definition.tenant_id AND pp.process_id=process_definition.id AND pp.product_id=$%d)", len(args))
+		}
+		if style != "" {
+			args = append(args, style)
+			where += fmt.Sprintf(" AND EXISTS(SELECT 1 FROM product_process pp JOIN project pj ON pj.tenant_id=pp.tenant_id AND pj.product_id=pp.product_id WHERE pp.tenant_id=process_definition.tenant_id AND pp.process_id=process_definition.id AND (pj.style_no=$%d OR pj.style_name=$%d))", len(args), len(args))
+		}
+		rows, err := api.DB.Query(r.Context(), `SELECT id,process_code,name,default_unit_price::text,default_report_ratio::text,default_department_id,standard_work_seconds,status,version FROM process_definition WHERE `+where+` ORDER BY process_code`, args...)
 		if err != nil {
 			return err
 		}

@@ -416,8 +416,8 @@ onShow(() => {
   color: #1d4ed8;
 }
 .expedited {
-  background: #fef3c7;
-  color: #b45309;
+  background: #ffedd5;
+  color: #c2410c;
   font-size: 24rpx;
   font-weight: 600;
   border-radius: 999rpx;
@@ -448,8 +448,8 @@ onShow(() => {
 }
 .btn.ghost {
   background: #fff;
-  color: #475569;
-  border: 1px solid #cbd5e1;
+  color: #1d4ed8;
+  border: 1px solid #2563eb;
 }
 .info-card {
   text-align: left;

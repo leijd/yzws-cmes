@@ -21,6 +21,8 @@ var tenantShortCodePattern = regexp.MustCompile(`^[A-Za-z0-9]{5}$`)
 var settingKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_.-]{1,100}$`)
 
 func Register(api *httpapi.API) {
+	registerPlatformBackup(api)
+	registerPlatformRestore(api)
 	api.Public("POST /api/v1/platform/auth/login", func(w http.ResponseWriter, r *http.Request) error {
 		var input auth.PlatformLoginInput
 		if err := httpapi.Decode(r, &input); err != nil {

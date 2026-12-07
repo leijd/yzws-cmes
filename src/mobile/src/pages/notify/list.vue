@@ -257,7 +257,7 @@ onShow(() => {
 }
 .unread {
   font-size: 26rpx;
-  color: #d69e2e;
+  color: #c2410c;
 }
 .empty {
   text-align: center;

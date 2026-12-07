@@ -853,19 +853,12 @@ func ensureImportedProcess(ctx context.Context, tx pgx.Tx, api *httpapi.API, p a
 		return id, false, nil
 	}
 	sourceKey := processNameHash(name)
-	code := "IMP-" + sourceKey[:12]
-	for suffix := 1; ; suffix++ {
-		var exists bool
-		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM process_definition WHERE tenant_id=$1 AND process_code=$2)", p.TenantID, code).Scan(&exists); err != nil {
-			return "", false, err
-		}
-		if !exists {
-			break
-		}
-		code = fmt.Sprintf("IMP-%s-%d", sourceKey[:10], suffix)
+	code, err := nextImportProcessCode(ctx, tx, p.TenantID)
+	if err != nil {
+		return "", false, err
 	}
 	id, now := platform.ID(), platform.Now()
-	_, err := tx.Exec(ctx, `INSERT INTO process_definition(tenant_id,id,process_code,name,normalized_name,default_unit_price,default_report_ratio,standard_work_seconds,defect_config,work_instruction,remark,status,source_type,source_key,created_at,created_by,created_node,updated_at,updated_by,updated_node)
+	_, err = tx.Exec(ctx, `INSERT INTO process_definition(tenant_id,id,process_code,name,normalized_name,default_unit_price,default_report_ratio,standard_work_seconds,defect_config,work_instruction,remark,status,source_type,source_key,created_at,created_by,created_node,updated_at,updated_by,updated_node)
 		VALUES($1,$2,$3,$4,$5,$6,1,0,'[]',$7,$8,'active','xlsx_import',$9,$10,$11,$12,$10,$11,$12)`,
 		p.TenantID, id, code, strings.TrimSpace(name), key, price, nullableString(instruction), "产品工序表导入", sourceKey, now, p.UserID, api.Config.NodeID)
 	if err != nil {
@@ -873,6 +866,27 @@ func ensureImportedProcess(ctx context.Context, tx pgx.Tx, api *httpapi.API, p a
 	}
 	processByKey[key] = id
 	return id, true, nil
+}
+
+/* nextImportProcessCode 导入自动建工序的编号：IMP-{10位纯数字流水}（如 IMP-0000000031），
+ * 取代旧的 IMP-{12位Hex}。只统计纯数字后缀编号，历史 Hex 编号不参与流水；
+ * 事务内查询可见本事务已插入的编号，同一次导入内流水连续。 */
+func nextImportProcessCode(ctx context.Context, tx pgx.Tx, tenantID string) (string, error) {
+	var maxSeq int64
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX((regexp_match(process_code,'^IMP-([0-9]{1,10})$'))[1]::bigint),0) FROM process_definition WHERE tenant_id=$1`, tenantID).Scan(&maxSeq); err != nil {
+		return "", err
+	}
+	for next := maxSeq + 1; next <= 9999999999; next++ {
+		code := fmt.Sprintf("IMP-%010d", next)
+		var exists bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM process_definition WHERE tenant_id=$1 AND process_code=$2)", tenantID, code).Scan(&exists); err != nil {
+			return "", err
+		}
+		if !exists {
+			return code, nil
+		}
+	}
+	return "", httpapi.Error(409, "PROCESS_CODE_EXHAUSTED", "导入工序编号流水已用尽")
 }
 
 func nullableString(value string) any {

@@ -143,7 +143,7 @@ onBeforeUnmount(stopPolling)
 
   <Teleport to="body">
     <div v-if="showModal" class="qr-overlay" @click.self="closeModal">
-      <div class="qr-dialog" role="dialog" aria-modal="true" :aria-label="`扫码登录 ${appName}`">
+      <div class="qr-dialog" v-drag-window="{ handle: '.qr-head' }" role="dialog" aria-modal="true" :aria-label="`扫码登录 ${appName}`">
         <button class="qr-close" type="button" aria-label="关闭" @click="closeModal">✕</button>
         <div class="qr-head">
           <span class="qr-mark" :style="{ background: color }">扫</span>

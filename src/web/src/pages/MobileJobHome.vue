@@ -33,7 +33,7 @@ const ROLE_ENTRIES: Record<string, { key: string; label: string; route: string; 
   ],
   warehouse_keeper: [
     { key: 'receipt', label: '物料入库', route: '/materials/receipts', icon: '▥', permission: 'work_order:read' },
-    { key: 'issue', label: '生产领料', route: '/materials/receipts', icon: '▦', permission: 'work_order:read' },
+    { key: 'issue', label: '生产领料', route: '/materials/outbound', icon: '▦', permission: 'work_order:read' },
   ],
   final_inspector: [
     { key: 'inspection', label: '总检记录', route: '/quality/E01', icon: '▣', permission: 'work_order:read' },

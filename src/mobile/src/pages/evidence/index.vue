@@ -211,12 +211,12 @@ onMounted(load);
 .muted { display: block; color: #718096; font-size: 23rpx; margin-top: 6rpx; }
 .empty { text-align: center; color: #94a3b8; padding: 60rpx 0; font-size: 26rpx; }
 .tag { font-size: 22rpx; padding: 4rpx 16rpx; border-radius: 999rpx; }
-.tag-green { background: #dcfce7; color: #166534; }
-.tag-orange { background: #fef3c7; color: #b45309; }
+.tag-green { background: #dcfce7; color: #15803d; }
+.tag-orange { background: #ffedd5; color: #c2410c; }
 .actions { margin-top: 12rpx; display: flex; gap: 16rpx; }
 .btn { border-radius: 12rpx; padding: 12rpx 24rpx; font-size: 26rpx; }
-.btn-solid { background: #2b6cb0; color: #fff; }
-.btn-outline { background: #fff; color: #475569; border: 1rpx solid #cbd5e0; }
+.btn-solid { background: #2563eb; color: #fff; }
+.btn-outline { background: #fff; color: #1d4ed8; border: 1rpx solid #2563eb; }
 .btn-block { width: 100%; padding: 16rpx 0; font-size: 29rpx; margin-top: 8rpx; }
 .btn-sm { font-size: 24rpx; padding: 8rpx 20rpx; }
 .sheet-mask { position: fixed; inset: 0; background: rgba(15,23,42,0.45); z-index: 50; display: flex; align-items: flex-end; }

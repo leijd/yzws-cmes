@@ -6,8 +6,8 @@
       class="camera"
       :autostart="true"
       :filters="[0]"
-      frameColor="#16a34a"
-      scanbarColor="#16a34a"
+      frameColor="#2563eb"
+      scanbarColor="#2563eb"
       @marked="onMarked"
       @error="onError"
     ></barcode>
@@ -175,7 +175,7 @@ startWindow();
   width: 64rpx;
   height: 64rpx;
   border-radius: 32rpx;
-  background-color: #16a34a;
+  background-color: #2563eb;
   justify-content: center;
   align-items: center;
 }

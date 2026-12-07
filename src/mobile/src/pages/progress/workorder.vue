@@ -153,13 +153,13 @@ onLoad((options) => {
 <style scoped>
 .page { min-height: 100vh; background: #f5f7fa; padding: 20rpx 28rpx; box-sizing: border-box; }
 .chips { display: flex; gap: 14rpx; margin-bottom: 20rpx; }
-.chip { padding: 12rpx 26rpx; border-radius: 999rpx; background: #e6effc; color: #2b6cb0; font-size: 26rpx; }
-.chip.on { background: #2b6cb0; color: #fff; }
+.chip { padding: 12rpx 26rpx; border-radius: 999rpx; background: #e6effc; color: #2563eb; font-size: 26rpx; }
+.chip.on { background: #2563eb; color: #fff; }
 .card { background: #fff; border-radius: 14rpx; padding: 22rpx 26rpx; margin-bottom: 16rpx; }
 .row { display: flex; padding: 4rpx 0; }
 .between { justify-content: space-between; align-items: center; }
 .title { font-size: 30rpx; font-weight: 600; color: #2d3748; }
-.pct { font-size: 32rpx; font-weight: 700; color: #2b6cb0; }
+.pct { font-size: 32rpx; font-weight: 700; color: #2563eb; }
 .progress-bar { height: 14rpx; background: #e6effc; border-radius: 8rpx; overflow: hidden; margin: 12rpx 0; }
 .progress-fill { height: 100%; background: linear-gradient(90deg, #2563eb, #06b6d4); border-radius: 8rpx; }
 .meta { font-size: 24rpx; color: #718096; }

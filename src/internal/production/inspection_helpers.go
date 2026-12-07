@@ -60,7 +60,7 @@ func remainingInspectionQty(ctx context.Context, q interface {
 	if processSnapshotID != "" {
 		err = q.QueryRow(ctx, `SELECT COALESCE(SUM(inspected_qty),0) FROM process_inspection WHERE tenant_id=$1 AND bundle_id=$2 AND process_snapshot_id=$3 AND status<>'reversed'`, tenantID, bundleID, processSnapshotID).Scan(&used)
 	} else {
-		err = q.QueryRow(ctx, `SELECT COALESCE(SUM(inspected_qty),0) FROM final_inspection WHERE tenant_id=$1 AND bundle_id=$2 AND status<>'reversed'`, tenantID, bundleID).Scan(&used)
+		err = q.QueryRow(ctx, `SELECT COALESCE(SUM(inspected_qty),0) FROM final_inspection WHERE tenant_id=$1 AND bundle_id=$2 AND status NOT IN ('reversed','voided')`, tenantID, bundleID).Scan(&used)
 	}
 	if err != nil {
 		return 0, err
@@ -79,6 +79,18 @@ type finalInspectionDefect struct {
 	SequenceNo        int
 	DefectQty         int64
 	ScrappedQty       int64
+}
+
+/* inspectionPieceRow 总检问题件明细行（写库用） */
+type inspectionPieceRow struct {
+	PieceNo            string
+	Disposal           string
+	ProcessSnapshotID  string
+	ProcessCode        string
+	ProcessName        string
+	Reason             *string
+	OperatorEmployeeID string
+	OperatorName       string
 }
 
 func loadBundleReportedProcesses(ctx context.Context, api *httpapi.API, tenantID, bundleID string) ([]finalInspectionDefect, error) {
@@ -109,7 +121,7 @@ func insertAutoRework(ctx context.Context, tx *dualwrite.Tx, api *httpapi.API, p
 		return nil
 	}
 	now := platform.Now()
-	no := "RW-" + platform.ID()[:12]
+	no := "RW-" + platform.ShortID()
 	_, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO rework_order(tenant_id,id,rework_no,inspection_id,process_inspection_id,work_order_id,bundle_id,process_snapshot_id,process_code,process_name,employee_id,qty,due_at,status,reason,created_at,version,updated_at,source_type,kind,origin_type,origin_id)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NULL,'assigned',$13,$14,1,$14,$15,'rework',$15,$16)`,
 		tenantID, platform.ID(), no, inspectionText(inspectionID), inspectionText(processInspectionID), inspectionText(workOrderID), inspectionText(bundleID), inspectionText(processSnapshotID),
@@ -157,9 +169,56 @@ func autoReworkProcessInspection(ctx context.Context, tx *dualwrite.Tx, api *htt
 	return insertAutoRework(ctx, tx, api, p, p.TenantID, "", inspectionID, workOrderID, bundleID, processSnapshotID, processCode, processName, employeeID, "线检不合格自动返工", qty)
 }
 
-/* 总检确认后按逐工序不合格数返回给相关车工及相关审核报工人 */
+/* 总检确认后按逐工序不合格数返回给相关车工及相关审核报工人；
+ * 若总检单按「问题件」新设计录入，则优先按问题件行生成：每行一件，
+ * 返工给行内填写的原工序报工人，未填时回退该扎该工序最近已审批报工人，原因取行内返工原因。 */
 func autoReworkFinalInspection(ctx context.Context, tx *dualwrite.Tx, api *httpapi.API, p auth.Principal, inspectionID, bundleID string, qty int64) error {
 	if qty <= 0 {
+		return nil
+	}
+	pieceRows, err := dwQ(tx).Query(ctx, `SELECT COALESCE(process_snapshot_id,''),process_code,process_name,reason,COALESCE(operator_employee_id,'') FROM final_inspection_piece WHERE tenant_id=$1 AND final_inspection_id=$2 AND disposal='rework' ORDER BY created_at,id`, p.TenantID, inspectionID)
+	if err != nil {
+		return err
+	}
+	type pieceRow struct {
+		snapshotID, code, name string
+		reason                 *string
+		operatorID             string
+	}
+	pieces := []pieceRow{}
+	for pieceRows.Next() {
+		var row pieceRow
+		if err := pieceRows.Scan(&row.snapshotID, &row.code, &row.name, &row.reason, &row.operatorID); err != nil {
+			pieceRows.Close()
+			return err
+		}
+		pieces = append(pieces, row)
+	}
+	pieceErr := pieceRows.Err()
+	pieceRows.Close()
+	if pieceErr != nil {
+		return pieceErr
+	}
+	if len(pieces) > 0 {
+		for _, piece := range pieces {
+			employeeID := piece.operatorID
+			if employeeID == "" && piece.snapshotID != "" {
+				workerErr := dwQ(tx).QueryRow(ctx, `SELECT wr.employee_id FROM work_report wr
+					WHERE wr.tenant_id=$1 AND wr.bundle_id=$2 AND wr.process_snapshot_id=$3 AND wr.review_status='approved' AND wr.report_kind<>'reversal'
+					AND NOT EXISTS (SELECT 1 FROM work_report rv WHERE rv.tenant_id=wr.tenant_id AND rv.original_report_id=wr.id AND rv.report_kind='reversal')
+					ORDER BY wr.created_at DESC LIMIT 1`, p.TenantID, bundleID, piece.snapshotID).Scan(&employeeID)
+				if workerErr != nil && workerErr != pgx.ErrNoRows {
+					return workerErr
+				}
+			}
+			reason := "总检不合格自动返工"
+			if piece.reason != nil && strings.TrimSpace(*piece.reason) != "" {
+				reason = strings.TrimSpace(*piece.reason)
+			}
+			if err := insertAutoRework(ctx, tx, api, p, p.TenantID, inspectionID, "", "", bundleID, piece.snapshotID, piece.code, piece.name, employeeID, reason, 1); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	rows, err := dwQ(tx).Query(ctx, `SELECT process_snapshot_id,process_code,process_name,defect_qty FROM final_inspection_defect WHERE tenant_id=$1 AND final_inspection_id=$2 AND defect_qty>0 ORDER BY created_at,id`, p.TenantID, inspectionID)

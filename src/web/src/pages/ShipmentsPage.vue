@@ -40,11 +40,23 @@ const stateCounts = computed(() => ({
 }))
 function blankLine() { return { work_order_id: '', bundle_id: '', color: '', size: '', qty: 1 } }
 
+/* 历史发货单查询：关键字（发货单号/项目编号/客户）+ 发货日期范围 */
+const query = reactive({ keyword: '', date_from: '', date_to: '' })
+function toMicros(date: string, endOfDay: boolean) {
+  if (!date) return 0
+  const d = new Date(`${date}T${endOfDay ? '23:59:59' : '00:00:00'}`)
+  return Number.isNaN(d.getTime()) ? 0 : d.getTime() * 1000
+}
 async function load() {
   loading.value = true; error.value = ''
   try {
+    const qs = new URLSearchParams()
+    if (query.keyword.trim()) qs.set('keyword', query.keyword.trim())
+    const from = toMicros(query.date_from, false); if (from) qs.set('date_from', String(from))
+    const to = toMicros(query.date_to, true); if (to) qs.set('date_to', String(to))
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
     const [s, p, b] = await Promise.all([
-      api<{ items: any[] }>('/scene/shipments'),
+      api<{ items: any[] }>(`/scene/shipments${suffix}`),
       api<{ items: any[] }>('/projects', {}, { silent: true }),
       api<{ items: any[] }>('/bundles', {}, { silent: true }),
     ])
@@ -88,6 +100,12 @@ onMounted(load)
     </header>
     <p v-if="error" class="alert-error">{{ error }}</p>
     <p v-if="notice" class="alert-ok">{{ notice }}</p>
+    <div class="query-bar">
+      <input v-model.trim="query.keyword" placeholder="搜索发货单号/项目编号/客户" @keyup.enter="load">
+      <DatePicker v-model="query.date_from" placeholder="开始日期"/>
+      <DatePicker v-model="query.date_to" placeholder="结束日期"/>
+      <button type="button" class="btn-outline" @click="load">查询</button>
+    </div>
     <PageState :loading="loading" />
     <div v-if="!loading" class="table-wrap">
       <table>
@@ -166,6 +184,8 @@ h4 { font-size: 13px; margin: 16px 0 8px; }
 .btn-outline { padding: 6px 12px; border: 1px solid #DDE3EE; border-radius: 7px; background: #fff; font-size: 12px; cursor: pointer; }
 .btn-mini { padding: 3px 8px; border: 1px solid #E5E8EF; border-radius: 6px; background: #fff; font-size: 12px; cursor: pointer; margin-right: 4px; }
 .btn-mini.danger { color: #DC2626; }
+.query-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.query-bar input { padding: 6px 8px; border: 1px solid #DDE3EE; border-radius: 6px; font-size: 12px; min-width: 180px; }
 .alert-error { color: #DC2626; background: #FEF2F2; border: 1px solid #FECACA; padding: 8px 12px; border-radius: 7px; font-size: 12px; }
 .alert-ok { color: #16A34A; background: #F0FDF4; border: 1px solid #BBF7D0; padding: 8px 12px; border-radius: 7px; font-size: 12px; }
 .status { padding: 2px 8px; border-radius: 9px; font-size: 12px; background: #F1F3F7; }

@@ -89,7 +89,7 @@ onMounted(load)
     </div>
 
     <div v-if="modal === 'create'" class="modal-mask" @click.self="modal = ''">
-      <div class="modal-box">
+      <div class="modal-box" v-drag-window="{ handle: 'h3' }">
         <h3>新建标准工序表</h3>
         <div class="form-grid">
           <label>名称<input v-model="form.name"></label>
@@ -107,7 +107,7 @@ onMounted(load)
     </div>
 
     <div v-if="modal === 'detail' && current" class="modal-mask" @click.self="modal = ''">
-      <div class="modal-box">
+      <div class="modal-box" v-drag-window="{ handle: 'h3' }">
         <h3>{{ current.name || '标准工序表' }}</h3>
         <pre class="json">{{ JSON.stringify(current, null, 2) }}</pre>
         <div class="modal-actions"><button type="button" class="btn-outline" @click="modal = ''">关闭</button></div>

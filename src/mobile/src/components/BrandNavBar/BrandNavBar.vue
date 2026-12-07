@@ -233,6 +233,6 @@ onMounted(() => {
 .nav-sheet-item { display: flex; align-items: center; justify-content: space-between; padding: 24rpx 8rpx; border-bottom: 1rpx solid #eef1f5; }
 .nav-sheet-item.current { opacity: 0.55; }
 .nav-sheet-name { font-size: 28rpx; }
-.nav-sheet-current { font-size: 22rpx; color: #1a9e5c; background: #e6f7ee; border-radius: 20rpx; padding: 4rpx 16rpx; }
-.nav-sheet-cancel { margin-top: 24rpx; width: 100%; background: #f1f5f9; color: #475569; border: none; border-radius: 12rpx; padding: 20rpx 0; font-size: 28rpx; }
+.nav-sheet-current { font-size: 22rpx; color: #1d4ed8; background: rgba(37, 99, 235, 0.08); border-radius: 20rpx; padding: 4rpx 16rpx; }
+.nav-sheet-cancel { margin-top: 24rpx; width: 100%; background: #fff; color: #1d4ed8; border: 1rpx solid #2563eb; border-radius: 12rpx; padding: 20rpx 0; font-size: 28rpx; }
 </style>

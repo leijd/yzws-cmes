@@ -19,7 +19,7 @@ import (
 
 var tables = []string{
 	"org_unit", "role", "permission", "role_permission", "mgmt_level", "feature_setting",
-	"material", "material_receipt", "material_receipt_line", "material_issue", "inventory_ledger",
+	"material", "material_receipt", "material_receipt_line", "material_issue", "material_issue_line", "inventory_ledger",
 	"product", "process_definition", "product_process", "product_process_edge",
 	"cutting_order", "cutting_sheet", "cutting_bundle_detail", "bundle_part", "ticket", "bundle_quality_split",
 	"task_bundle_assignment", "task_transfer",

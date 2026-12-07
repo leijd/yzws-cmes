@@ -1222,6 +1222,46 @@ standard 在新厂开通时生成；厂管理员保存 custom 后，新建/编�
 
 报工、审批、计件和工资接口须防重复提交；历史追加表由 reject_mutation 触发器禁止 UPDATE/DELETE，更正使用 reversal 或新审批记录。
 
+### 4.20.1 工作与薪酬对账设计（2026-12-07 增补）
+
+**目标与边界。** 解决"工人、车间、财务、厂长各自拿到的数不一样"的问题。本期只做**只读对账**：不新增工资台账、不改动发钱主流程、不把发放状态写到流水上。按款/订单/工单/裁床的汇总只作为查看与对账口径；正式发薪仍以 `员工 × payroll_period` 为唯一主线，避免同一批活按多个口径重复发放。
+
+**对账四要素（缺一不可）。**
+
+| 要素 | 明细必须携带的字段 | 说明 |
+|---|---|---|
+| 溯源键 | `piecework_entry.id`、`report_id`、`source_entry_id`、`payroll_sheet.id`、`payment.id` | 每笔金额能点回原报工单、冲销原单、所属工资单与付款流水 |
+| 数量口径 | 完成数 `good_qty + defect_qty`、合格数 `good_qty`、次品数 `defect_qty`、计件数 `qty` | 冲红记录的数量取负；`qty` 来源于审批通过的 `good_qty`，必须能解释"工资计件数 ≠ 报工完成数" |
+| 时间口径 | `occurred_at`（扫码报工）、`report_review.created_at`（审核）、`payroll_period`（入账账期）、`piecework_entry.created_at`（流水创建） | 四列并列展示；账期固定取报工日期，审核只决定流水是否进入待结算池 |
+| 金额勾稽 | `amount = qty × unit_price × coefficient`；明细合计 = 工资单"计件工资"项；应发 = 各工资项 + 调整；实发 = 应发 − 社保 − 个税；未发 = 实发 − 有效付款 | 有效付款 = 正向 `payment` − `reversal_of_id` 非空冲正付款 |
+
+**维度归属。** 从 `work_report` 取 `product_code`（款）、`project_id`（订单/项目）、`work_order_id`（工单）、`bundle_no`（扎号）；床次与裁床单经 `bundle → cutting_detail → cutting_order` 取得，分组键为 `cutting_no / bed_no` 复合键。维度字段允许为空，空值统一归为"未归属"分组；任何维度分组在同一时间窗内合计必须等于月度计件总额。
+
+**各方视角。**
+
+| 角色 | 核对内容 | 依赖字段 |
+|---|---|---|
+| 工人 | 我做了多少、合格多少、按什么单价、该拿多少、已发多少 | 明细四要素 + 付款流水 |
+| 车间/组长 | 报工产量 ↔ 工资计件数、各款/单/工单/床小计 | 完成数、合格数、次品数、维度小计 |
+| 财务 | 工资单 ↔ 付款流水 ↔ 银行回单、调整与冲正依据 | 工资单快照哈希、调整原因、付款 `external_reference` |
+| 厂长 | 按款/订单/工单/床的成本 ↔ 月度总额 | 多维小计 + 合计勾稽 |
+
+**API。**
+
+- `GET /api/v1/payroll-reconciliation`，权限 `payroll:read`。时间条件二选一：`period`（YYYY-MM，账期模式）或 `start_date` + `end_date`（YYYY-MM-DD，时间段模式，含首尾，按 Asia/Shanghai 解释）；另有 `employee_id`（可选）、`dimension`（`month` / `product` / `project` / `work_order` / `cutting_bed`，默认 `month`）。
+- 时间段模式：计件流水与分组按 `wr.occurred_at`（扫码报工日期）筛选；发放按 `payment.paid_at`（实际付款日期）统计，薪水可在任意日期发放、不受工资单账期限制；工资单汇总取区间内确认（`confirmed_at`）的最高版本。
+- 时间段模式 `summary` 另含 `cumulative_earned_amount` / `cumulative_paid_amount`；`outstanding_amount = 累计计件 - 累计付款`（均截至结束日），避免按月账期与任意发放日期错位。账期模式下仍按工资单 `outstanding_amount`。
+- 返回 `summary`：计件流水合计、工资单计件项合计、差额、应发、实发、已发、未发、有效付款；`groups`：分组键、人数、计件数、完成数、合格数、次品数、金额；`lines`：带四要素的计件明细（按流水创建时间倒序，默认上限 500 条）。
+- 明细账支持可配置分组层次：默认 `employee（员工）→ product（产品名称/款号）→ order（产品订单号）→ cutting_bundle（裁床单/床次/扎号）→ process（工序+报工日期+总检日期+合格数+单价）`。`group_levels` 参数可调整顺序，末级按相同工序/报工日期/总检日期/合格数/单价汇总金额。
+- `GET/POST /api/v1/payroll-reconciliation/group-prefs` 读写人员分组层次偏好，存 `user_ui_preference(pref_key='payroll_reconciliation_groups')`；返回 `levels` 与 `tree`，树节点含层次标签、计件数、合格数、金额及末级明细字段。
+- 产品名称取 `project.product_name / product.name`，订单号取 `project.project_code`，总检日期取该扎号最新有效 `final_inspection.inspection_date`（排除 reversed/voided/void_pending）。
+- 工资单金额按最高 `version` 取，避免多版本重复计入；付款合计按 `reversal_of_id` 取负。
+- `GET /api/v1/payroll-sheets/{id}/calculation` 继续提供单张工资单的公式说明，与新接口口径保持一致。
+
+**导出与页面。** 新增导出类型 `wage_reconciliation`，按 `period` 或 `start_date`/`end_date` 导出；`format=xlsx` 时生成含三个工作表的 XLSX：**总账**（勾稽汇总、口径分组小计、员工汇总，合计行使用 Excel 公式）、**分组明细**（按当前分组层次展开的树形层级，末级含工序/报工日期/总检日期/合格数/单价/金额）与**明细账**（逐笔计件流水，含溯源键、数量三列、时间四列、维度归属、金额与状态）；`format=csv` 时仅导出明细账。"导入导出"页、"工资单管理"页及对账页提供入口。新增只读页面 `/payroll/reconciliation`：顶部勾稽卡片、维度切换、分组小计表、可下钻明细表与"导出 XLSX"按钮。
+
+**实施边界。** 部分付款暂不拆分到计件明细行，只在工资单级展示；跨期冲红仍落在冲销当月，对账页同时显示原单账期与冲销账期以便人工核对。后续若需按口径提前发钱，再引入"结算单—流水"关联表，不在本期实现。
+
 ### 4.21 技术支撑、附件、通知与离线同步表组
 
 | 表 | 关键字段与规则 |
@@ -2014,7 +2054,7 @@ type AccessPolicy struct {
 | 人员组织 | `/people`、`/workshops`、`/lines`、`/teams` | 人员建档、组织归属与三级组织 CRUD，均受权限点与数据范围约束 |
 | 主数据 | `/org-units`、`/customers`、`/suppliers`、`/warehouses`、`/materials`、`/products`、`/processes`、`/dictionaries` | 通用 CRUD 受 masterdata 等权限点与新数据范围共同约束 |
 | 订单生产 | `/projects`、`/work-orders`、`/cutting-orders`、`/bundles`、`/tickets`、`/production-tasks` | 订单、发布、裁床、扎号、菲票、派工和进度 |
-| 报工工资 | `/work-reports`、`/report-reviews`、`/piecework-entries`、`/payroll` | 报工幂等、审批、计件与工资确认 |
+| 报工工资 | `/work-reports`、`/report-reviews`、`/piecework-entries`、`/payroll`、`/payroll-reconciliation` | 报工幂等、审批、计件与工资确认；工作与薪酬对账见 4.20.1 |
 | 质量仓储 | `/iqc`、`/final-inspections`、`/rework-orders`、`/material-receipts`、`/material-issues`、`/finished-receipts` | 质量、返工、物料与成品 |
 | 出货附件 | `/shipments`、`/attachments` | 出货/退货、附件上传下载；均校验 tenant_id 与对象权限 |
 | 个人与设置 | `/me`、`/my/profile`、`/features/settings`、`/tenant/branding` | 本人资料、厂内业务参数、工作页品牌 |
@@ -2337,6 +2377,7 @@ TrialHomePage/ManagerPortalPage 包含：
 | 基本资料 | 标准工序 | 标准工序表维护页 | B07（新） | 规划新建；API 已具备（5.13 `/process-standards`，两确认+授权） |
 | 基本资料 | 数据字典 | DictionaryPage `/settings/dictionaries` | B08（新） | 已实现 |
 | 分析中心 | 工资单管理 | PayrollPage `/payroll/F09` | F09 | 已实现 |
+| 分析中心 | 工作与薪酬对账 | PayrollReconciliationPage `/payroll/reconciliation` | F09（复用） | 本期新增，见 4.20.1 |
 | 分析中心 | 进度与统计 | ProgressPage `/progress/F01` | F01 | 已实现；目标按 scene_type 扩展场景统计视图 |
 | 分析中心 | 员工薪水分析 | 员工薪水分析页 `/analysis/salary` | F02（新） | 规划新建；含薪水情况、工作量情况，按 5.7 数据范围过滤 |
 | 系统管理 | 子菜单与原来一致 | 本厂信息 `/tenant/profile`、门户内容 `/portal/settings`、用户角色权限 `/identity/G05`、敏感信息授权审批、功能设置 `/settings/G01`、导入导出 `/import-export/G09`、备份与同步 `/backup/G10`、明文备份导出 `/tenant/backups`、审计与字段 `/audit/G08` | 原编码 | 已实现，不调整 |

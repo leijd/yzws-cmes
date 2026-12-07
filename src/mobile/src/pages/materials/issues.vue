@@ -40,7 +40,7 @@
           <text class="muted">{{ i.issue_date }}</text>
         </view>
         <view class="actions" v-if="i.status === 'posted' && canIssue">
-          <button class="btn btn-danger btn-sm" @click="reverse(i)">冲销</button>
+          <button class="btn btn-danger btn-sm" @click="reverse(i)">作废</button>
         </view>
       </view>
     </template>
@@ -76,8 +76,8 @@
       <view class="sheet" @click.stop>
         <view class="title" style="margin-bottom: 24rpx">新建出库单</view>
         <view class="field">
-          <text class="field-label required">出库单号</text>
-          <input class="input" v-model.trim="form.issue_no" placeholder="如 MO-0001" />
+          <text class="field-label">出库单号</text>
+          <input class="input" v-model.trim="form.issue_no" placeholder="留空自动生成（CKD-日期-流水）" />
         </view>
         <view class="field">
           <text class="field-label required">出库日期</text>
@@ -182,7 +182,7 @@ const formError = ref("");
 const form = ref({ issue_no: "", issue_date: "", qty: "", purpose: "", remark: "" });
 
 function issueStatusText(status: string) {
-  return { posted: "已出库", pending_confirm: "待领取确认", reversed: "已冲销" }[status] || status || "--";
+  return { posted: "已出库", pending_confirm: "待领取确认", reversed: "已作废" }[status] || status || "--";
 }
 function issueStatusCls(status: string) {
   return status === "posted" ? "tag-green" : status === "pending_confirm" ? "tag-orange" : "tag-gray";
@@ -235,7 +235,7 @@ async function loadOptions() {
 }
 
 function openCreate() {
-  form.value = { issue_no: `MO${Date.now()}`, issue_date: new Date().toISOString().slice(0, 10), qty: "", purpose: "", remark: "" };
+  form.value = { issue_no: "", issue_date: new Date().toISOString().slice(0, 10), qty: "", purpose: "", remark: "" };
   woIndex.value = 0;
   warehouseIndex.value = 0;
   materialIndex.value = 0;
@@ -251,7 +251,6 @@ async function saveCreate() {
   const wo = workOrders.value[woIndex.value];
   const wh = warehouses.value[warehouseIndex.value];
   const m = materials.value[materialIndex.value];
-  if (!f.issue_no) { formError.value = "请填写出库单号"; return; }
   if (!wo || !wh || !m) { formError.value = "请选择工单、仓库与物料"; return; }
   if (!Number(f.qty) || Number(f.qty) <= 0) { formError.value = "出库数量必须大于 0"; return; }
   saving.value = true;
@@ -296,23 +295,23 @@ async function confirmIssue(i: PendingItem) {
 
 function reverse(i: IssueItem) {
   uni.showModal({
-    title: "冲销出库单",
+    title: "作废出库单",
     editable: true,
-    placeholderText: "请填写冲销原因",
+    placeholderText: "请填写作废原因（已出库的库存将回补）",
     content: "",
     success: async (res) => {
       if (!res.confirm) return;
       const reason = res.content || "";
       if (!reason) {
-        uni.showToast({ title: "请填写冲销原因", icon: "none" });
+        uni.showToast({ title: "请填写作废原因", icon: "none" });
         return;
       }
       try {
         await request(`/material-issues/${i.id}/reverse`, { method: "POST", data: { reason } });
-        uni.showToast({ title: "已冲销", icon: "none" });
+        uni.showToast({ title: "已作废", icon: "none" });
         load();
       } catch (e) {
-        uni.showToast({ title: (e as Error).message || "冲销失败", icon: "none" });
+        uni.showToast({ title: (e as Error).message || "作废失败", icon: "none" });
       }
     },
   });

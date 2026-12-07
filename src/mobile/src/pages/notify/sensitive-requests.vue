@@ -162,7 +162,7 @@ onPullDownRefresh(async () => {
 .who { font-size: 30rpx; font-weight: 600; color: #2d3748; }
 .status { font-size: 24rpx; padding: 2rpx 14rpx; border-radius: 20rpx; }
 .status.pending { background: #fff7ed; color: #c2410c; }
-.status.approved { background: #ecfdf5; color: #047857; }
+.status.approved { background: #dcfce7; color: #15803d; }
 .status.rejected { background: #fef2f2; color: #b91c1c; }
 .label { color: #718096; width: 150rpx; }
 .value { flex: 1; color: #2d3748; word-break: break-all; }

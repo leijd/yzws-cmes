@@ -18,14 +18,19 @@
           <view class="col grow">
             <view class="row gap8">
               <text class="title" style="font-size: 28rpx">{{ f.inspection_no }}</text>
-              <text class="tag" :class="f.status === 'confirmed' ? 'tag-green' : 'tag-orange'">{{ f.status === "confirmed" ? "已确认" : "待确认" }}</text>
+              <text class="tag" :class="finalStatusCls(f.status)">{{ finalStatusText(f.status) }}</text>
               <text class="muted">裁床单 {{ f.cutting_no || "—" }}</text>
             </view>
             <text class="muted">检 {{ f.inspected_qty }} · 合格 {{ f.passed_qty }} · 返工 {{ f.rework_qty }} · 报废 {{ f.scrapped_qty }}</text>
+            <text v-if="f.status === 'void_pending'" class="muted" style="color: #c2410c">作废待确认：{{ voidConfirmText(f) }}</text>
           </view>
         </view>
-        <view class="actions" v-if="f.status === 'pending'">
-          <button class="btn btn-solid btn-sm" @click="confirmFinal(f)">确认</button>
+        <view class="actions" v-if="f.status === 'pending' || f.status === 'confirmed' || f.status === 'void_pending'">
+          <button v-if="f.status === 'pending' || f.status === 'confirmed'" class="btn btn-outline btn-sm" @click="openEditFinal(f)">编辑</button>
+          <button v-if="f.status === 'pending'" class="btn btn-solid btn-sm" @click="confirmFinal(f)">确认</button>
+          <button v-if="f.status === 'pending' || f.status === 'confirmed'" class="btn btn-danger btn-sm" @click="voidFinal(f)">作废</button>
+          <button v-if="f.status === 'void_pending' && f.can_void_confirm" class="btn btn-solid btn-sm" @click="confirmVoidFinal(f)">确认作废</button>
+          <button v-if="f.status === 'void_pending'" class="btn btn-outline btn-sm" @click="cancelVoidFinal(f)">取消作废</button>
         </view>
       </view>
     </template>
@@ -155,44 +160,62 @@
     <!-- 新建总检弹层 -->
     <view v-if="finalSheet" class="sheet-mask" @click="finalSheet = false">
       <view class="sheet" @click.stop>
-        <view class="title" style="margin-bottom: 24rpx">新建总检</view>
+        <view class="title" style="margin-bottom: 24rpx">{{ editingFinalId ? "编辑总检" : "新建总检" }}</view>
         <view class="field">
-          <text class="field-label required">尾检单号</text>
-          <input class="input" v-model.trim="finalForm.inspection_no" placeholder="如 FI-0001" />
+          <text class="field-label">尾检单号</text>
+          <input class="input" v-model.trim="finalForm.inspection_no" placeholder="留空自动生成" />
         </view>
         <view class="field">
           <text class="field-label required">工单</text>
-          <picker :range="workOrderLabels" :value="finalWoIndex" @change="finalWoIndex = $event.detail.value">
+          <picker :range="workOrderLabels" :value="finalWoIndex" @change="onFinalWoChange">
             <view class="picker-box">{{ workOrderLabels[finalWoIndex] || "选择工单" }}</view>
           </picker>
         </view>
         <view class="field">
           <text class="field-label required">扎</text>
-          <picker :range="bundleLabelsOfWo" :value="finalBundleIndex" @change="finalBundleIndex = $event.detail.value">
+          <picker :range="bundleLabelsOfWo" :value="finalBundleIndex" @change="onFinalBundleChange">
             <view class="picker-box">{{ bundleLabelsOfWo[finalBundleIndex] || "选择扎" }}</view>
           </picker>
         </view>
         <view class="field">
           <text class="field-label required">实际件数（最后工序已审）</text>
-          <input class="input" :value="finalActualQty" disabled />
+          <input class="input" :value="finalDisplayQty" disabled />
         </view>
         <view class="field">
           <text class="field-label required">合格数（自动计算）</text>
           <input class="input" :value="finalPassedQty" disabled />
         </view>
         <view class="field">
-          <text class="field-label">该扎所有工序不合格 / 报废</text>
+          <view class="row between" style="margin-bottom: 12rpx">
+            <text class="field-label" style="margin: 0">问题件登记（合格件不录入）</text>
+            <button class="btn btn-outline btn-sm" @click="addPiece">＋ 添加问题件</button>
+          </view>
           <scroll-view scroll-y class="defect-table">
-            <view v-for="row in finalDefectRows" :key="row.process_snapshot_id" class="defect-row">
-              <view class="defect-name">{{ row.sequence_no }}. {{ row.process_name }}<text class="defect-reported">已报 {{ row.reported_qty }}</text></view>
-              <view class="defect-inputs">
-                <input class="input" v-model="row.defect_qty" type="number" placeholder="不合格" />
-                <input class="input" v-model="row.scrapped_qty" type="number" placeholder="报废" />
+            <view v-for="(row, i) in finalPieces" :key="i" class="piece-card">
+              <view class="row between" style="gap: 12rpx">
+                <input class="input piece-no" v-model.trim="row.piece_no" placeholder="问题件 N" />
+                <picker :range="['返工', '报废']" :value="row.disposal === 'scrapped' ? 1 : 0" @change="row.disposal = Number($event.detail.value) === 1 ? 'scrapped' : 'rework'">
+                  <view class="picker-box piece-disposal">{{ row.disposal === "scrapped" ? "报废" : "返工" }}</view>
+                </picker>
+                <text class="piece-del" @click="finalPieces.splice(i, 1)">删除</text>
               </view>
+              <picker :range="processLabels" :value="processIndexOf(row)" @change="onPieceProcess(row, $event.detail.value)">
+                <view class="picker-box" style="margin-top: 12rpx">{{ processLabelOf(row) || "问题工序（报废可空）" }}</view>
+              </picker>
+              <input class="input" style="margin-top: 12rpx" v-model.trim="row.reason" placeholder="返工原因（非必填，如 打折/浮线/破洞）" />
+              <picker :range="employeeLabels" :value="employeeIndexOf(row.operator_employee_id)" @change="row.operator_employee_id = employees[Number($event.detail.value)]?.id || ''; row.operator_name = employees[Number($event.detail.value)]?.name || ''">
+                <view class="picker-box" style="margin-top: 12rpx">{{ operatorLabelOf(row) || "原工序报工人（自动带出，可手选）" }}</view>
+              </picker>
             </view>
-            <view v-if="!finalDefectRows.length" class="text-muted">该扎暂无已报工工序</view>
+            <view v-if="!finalPieces.length" class="text-muted">暂无问题件；同一件衣服多个部位返工时，添加多行、填同一个问题件号</view>
           </scroll-view>
-          <view class="defect-total">不合格合计 {{ finalDefectTotal }} · 报废合计 {{ finalScrapTotal }}</view>
+          <view class="defect-total">返工件数 {{ reworkPieceCount }} · 报废件数 {{ scrapPieceCount }} · 合格 {{ finalPassedQty }}</view>
+        </view>
+        <view class="field">
+          <text class="field-label">返工责任人（返修人）</text>
+          <picker :range="employeeLabels" :value="employeeIndexOf(finalForm.rework_employee_id)" @change="finalForm.rework_employee_id = employees[Number($event.detail.value)]?.id || ''">
+            <view class="picker-box">{{ employees.find((e) => e.id === finalForm.rework_employee_id)?.name || "非必填" }}</view>
+          </picker>
         </view>
         <view class="field">
           <text class="field-label">总检人</text>
@@ -352,6 +375,10 @@ interface FinalItem {
   id: string; inspection_no: string; work_order_id: string; bundle_id: string; cutting_no?: string;
   inspected_qty: number; passed_qty: number; rework_qty: number; scrapped_qty: number;
   status: string; version: number;
+  remark?: string; rework_employee_id?: string; pieces?: any[];
+  void_reason?: string; void_requested_by?: string;
+  void_confirms?: { confirm_type: string; employee_id: string; employee_name: string; status: string }[];
+  can_void_confirm?: boolean;
 }
 interface ReceiptItem { id: string; receipt_no: string; status: string; version: number; qty: number }
 interface ShipmentItem { id: string; shipment_no: string; status: string; version: number; qty: number }
@@ -449,27 +476,51 @@ const filteredBundles = computed(() => {
 
 const finalSheet = ref(false);
 const finalError = ref("");
-const finalForm = ref({ inspection_no: "", inspected_qty: "", passed_qty: "", rework_qty: "0", scrapped_qty: "0", remark: "" });
+const finalForm = ref({ inspection_no: "", inspected_qty: "", passed_qty: "", rework_qty: "0", scrapped_qty: "0", rework_employee_id: "", remark: "" });
 const finalActualQty = ref(0);
 const finalDefectRows = ref<any[]>([]);
-const finalDefectTotal = computed(() => finalDefectRows.value.reduce((sum, row) => sum + Number(row.defect_qty || 0), 0));
-const finalScrapTotal = computed(() => finalDefectRows.value.reduce((sum, row) => sum + Number(row.scrapped_qty || 0), 0));
-const finalPassedQty = computed(() => Math.max(0, Number(finalActualQty.value || 0) - finalDefectTotal.value - finalScrapTotal.value));
+/* 问题件明细（总检表新设计）：一行一个部位问题，同一问题件号多行为同一件多部位；返工/报废件数按件号去重 */
+const finalPieces = ref<any[]>([]);
+const finalProcesses = ref<any[]>([]);
+const processLabels = computed(() => finalProcesses.value.map((p) => `${p.sequence_no ? p.sequence_no + ". " : ""}${p.process_name}`));
+const employees = ref<any[]>([]);
+const employeeLabels = computed(() => employees.value.map((e) => `${e.employee_no || ""} ${e.name}`.trim()));
+/* 件号归一化：去除所有空格（含全角），避免「问题件 1」与「问题件1」被误判为两件 */
+const normPieceNo = (s: any) => String(s || "").trim().replace(/[\s　]+/g, "");
+const reworkPieceCount = computed(() => new Set(finalPieces.value.filter((r) => r.disposal !== "scrapped" && normPieceNo(r.piece_no)).map((r) => normPieceNo(r.piece_no))).size);
+const scrapPieceCount = computed(() => new Set(finalPieces.value.filter((r) => r.disposal === "scrapped" && normPieceNo(r.piece_no)).map((r) => normPieceNo(r.piece_no))).size);
+/* 编辑中的总检单 id；为空表示新增 */
+const editingFinalId = ref("");
+/* 编辑时该扎其它总检单已占用的件数（剩余可检 = 实际件数 - 其它单占用） */
+const finalOtherUsedQty = computed(() => {
+  if (!editingFinalId.value) return 0;
+  const bundle = currentBundle();
+  if (!bundle) return 0;
+  return finalItems.value
+    .filter((i: any) => i.bundle_id === bundle.id && i.id !== editingFinalId.value && i.status !== "reversed")
+    .reduce((sum: number, i: any) => sum + Number(i.inspected_qty || 0), 0);
+});
+const finalDisplayQty = computed(() => Math.max(0, Number(finalActualQty.value || 0) - finalOtherUsedQty.value));
+const finalPassedQty = computed(() => Math.max(0, Number(finalDisplayQty.value || 0) - reworkPieceCount.value - scrapPieceCount.value));
 const currentFinalInspector = ref("当前登录用户");
+function currentBundle() {
+  const wo = workOrders.value[finalWoIndex.value];
+  return bundles.value.filter((b) => b.work_order_id === wo?.id)[finalBundleIndex.value];
+}
 async function loadFinalDefectRows(bundleId: string) {
   finalDefectRows.value = [];
+  finalProcesses.value = [];
   try {
     const res = await request<{ items: any[] }>(`/process-inspections/reported-processes?bundle_id=${bundleId}`, { silent: true });
-    finalDefectRows.value = (res.items || []).map((p) => ({ ...p, defect_qty: 0, scrapped_qty: 0 }));
+    finalProcesses.value = res.items || [];
   } catch {
-    finalDefectRows.value = [];
+    finalProcesses.value = [];
   }
 }
 async function loadFinalActualQty() {
   finalActualQty.value = 0;
   finalForm.value.inspected_qty = "";
-  const wo = workOrders.value[finalWoIndex.value];
-  const bundle = bundles.value.filter((b) => b.work_order_id === wo?.id)[finalBundleIndex.value];
+  const bundle = currentBundle();
   if (!bundle) return;
   void loadFinalDefectRows(bundle.id);
   try {
@@ -482,12 +533,83 @@ async function loadFinalActualQty() {
   }
 }
 watch([finalWoIndex, finalBundleIndex], () => void loadFinalActualQty());
+function blankPiece() {
+  const used = finalPieces.value.map((r) => {
+    const m = /(\d+)\s*$/.exec(normPieceNo(r.piece_no));
+    return m ? Number(m[1]) : 0;
+  });
+  const next = (used.length ? Math.max(...used) : 0) + 1;
+  return { piece_no: `问题件${next}`, disposal: "rework", process_snapshot_id: "", reason: "", operator_employee_id: "", operator_name: "" };
+}
+function addPiece() {
+  finalPieces.value.push(blankPiece());
+}
+function processIndexOf(row: any) {
+  const idx = finalProcesses.value.findIndex((p) => p.process_snapshot_id === row.process_snapshot_id);
+  return idx < 0 ? 0 : idx;
+}
+function processLabelOf(row: any) {
+  const p = finalProcesses.value.find((x) => x.process_snapshot_id === row.process_snapshot_id);
+  return p ? `${p.sequence_no ? p.sequence_no + ". " : ""}${p.process_name}` : "";
+}
+/* 选问题工序后按扎号+工序反查报工人自动带出；查不到留空可手选 */
+async function onPieceProcess(row: any, index: number) {
+  const p = finalProcesses.value[Number(index)];
+  row.process_snapshot_id = p?.process_snapshot_id || "";
+  row.operator_employee_id = "";
+  row.operator_name = "";
+  const bundle = currentBundle();
+  if (!p || !bundle) return;
+  try {
+    const res = await request<{ employee_id: string; employee_name: string }>(`/bundles/${bundle.id}/process-operator?process_snapshot_id=${p.process_snapshot_id}`, { silent: true });
+    if (res.employee_id) {
+      row.operator_employee_id = res.employee_id;
+      row.operator_name = res.employee_name || "";
+      if (!employees.value.some((e) => e.id === res.employee_id)) {
+        employees.value = [...employees.value, { id: res.employee_id, name: res.employee_name, employee_no: "" }];
+      }
+    }
+  } catch { /* 查不到允许手选 */ }
+}
+function employeeIndexOf(id: string) {
+  const idx = employees.value.findIndex((e) => e.id === id);
+  return idx < 0 ? 0 : idx;
+}
+function operatorLabelOf(row: any) {
+  const e = employees.value.find((x) => x.id === row.operator_employee_id);
+  return e ? `${e.employee_no || ""} ${e.name}`.trim() : row.operator_name || "";
+}
+function onFinalWoChange(e: any) {
+  finalWoIndex.value = Number(e.detail.value);
+  finalBundleIndex.value = 0;
+  finalPieces.value = [];
+}
+function onFinalBundleChange(e: any) {
+  finalBundleIndex.value = Number(e.detail.value);
+  finalPieces.value = [];
+}
 function openFinalSheet() {
-  finalForm.value = { inspection_no: "", inspected_qty: "", passed_qty: "", rework_qty: "0", scrapped_qty: "0", remark: "" };
+  editingFinalId.value = "";
+  finalForm.value = { inspection_no: "", inspected_qty: "", passed_qty: "", rework_qty: "0", scrapped_qty: "0", rework_employee_id: "", remark: "" };
   finalActualQty.value = 0;
   finalDefectRows.value = [];
+  finalProcesses.value = [];
+  finalPieces.value = [];
   finalWoIndex.value = 0;
   finalBundleIndex.value = 0;
+  finalError.value = "";
+  finalSheet.value = true;
+}
+/* 编辑待确认的总检单：回显单号/扎/返工责任人/备注/问题件明细 */
+function openEditFinal(f: any) {
+  editingFinalId.value = f.id;
+  finalForm.value = { inspection_no: f.inspection_no || "", inspected_qty: "", passed_qty: "", rework_qty: "0", scrapped_qty: "0", rework_employee_id: f.rework_employee_id || "", remark: f.remark || "" };
+  const woIdx = workOrders.value.findIndex((w) => w.id === f.work_order_id);
+  finalWoIndex.value = woIdx < 0 ? 0 : woIdx;
+  const wo = workOrders.value[finalWoIndex.value];
+  const bIdx = bundles.value.filter((b) => b.work_order_id === wo?.id).findIndex((b) => b.id === f.bundle_id);
+  finalBundleIndex.value = bIdx < 0 ? 0 : bIdx;
+  finalPieces.value = (f.pieces || []).map((x: any) => ({ piece_no: x.piece_no, disposal: x.disposal || "rework", process_snapshot_id: x.process_snapshot_id || "", reason: x.reason || "", operator_employee_id: x.operator_employee_id || "", operator_name: x.operator_name || "" }));
   finalError.value = "";
   finalSheet.value = true;
 }
@@ -536,6 +658,76 @@ async function load() {
 }
 
 function filterBundles() { /* 触发 computed 重新计算 */ }
+
+/* 总检状态显示与作废二次确认 */
+function finalStatusText(s: string) {
+  return ({ pending: "待确认", confirmed: "已确认", void_pending: "作废待确认", voided: "已作废", reversed: "已冲销" } as Record<string, string>)[s] || s || "--";
+}
+function finalStatusCls(s: string) {
+  return s === "confirmed" ? "tag-green" : s === "voided" || s === "reversed" ? "tag-gray" : s === "void_pending" ? "tag-red" : "tag-orange";
+}
+function voidConfirmText(f: FinalItem) {
+  const pending = (f.void_confirms || []).filter((c) => c.status === "pending");
+  if (!pending.length) return "—";
+  return pending.map((c) => (c.confirm_type === "manager" ? "经理/厂长" : c.employee_name || "工人")).join("、");
+}
+/* 作废：待确认直接作废；已确认需二次确认（涉及工人逐一确认 / 经理厂长确认） */
+function voidFinal(f: FinalItem) {
+  uni.showModal({
+    title: "作废总检单",
+    editable: true,
+    placeholderText: "请填写作废原因",
+    content: "",
+    success: async (res) => {
+      if (!res.confirm) return;
+      const reason = (res.content || "").trim();
+      if (!reason) { uni.showToast({ title: "请填写作废原因", icon: "none" }); return; }
+      try {
+        const r = await request<{ status: string; need?: string; workers?: string[] }>(`/final-inspections/${f.id}/void`, { method: "POST", data: { reason } });
+        if (r.status === "void_pending") {
+          uni.showToast({ title: r.need === "workers" ? `待涉及工人（${(r.workers || []).length} 人）确认` : "待经理/厂长确认", icon: "none" });
+        } else {
+          uni.showToast({ title: "已作废", icon: "none" });
+        }
+        load();
+      } catch (e) {
+        uni.showToast({ title: (e as Error).message || "作废失败", icon: "none" });
+      }
+    },
+  });
+}
+function confirmVoidFinal(f: FinalItem) {
+  uni.showModal({
+    title: "确认作废",
+    content: `确认作废总检单 ${f.inspection_no}？`,
+    success: async (res) => {
+      if (!res.confirm) return;
+      try {
+        const r = await request<{ status: string; remaining_confirms: number }>(`/final-inspections/${f.id}/void-confirm`, { method: "POST", data: {} });
+        uni.showToast({ title: r.status === "voided" ? "已作废" : `已确认，待其余 ${r.remaining_confirms} 人确认`, icon: "none" });
+        load();
+      } catch (e) {
+        uni.showToast({ title: (e as Error).message || "确认失败", icon: "none" });
+      }
+    },
+  });
+}
+function cancelVoidFinal(f: FinalItem) {
+  uni.showModal({
+    title: "取消作废",
+    content: "取消作废申请，恢复为已确认？",
+    success: async (res) => {
+      if (!res.confirm) return;
+      try {
+        await request(`/final-inspections/${f.id}/void-cancel`, { method: "POST", data: {} });
+        uni.showToast({ title: "已取消作废申请", icon: "none" });
+        load();
+      } catch (e) {
+        uni.showToast({ title: (e as Error).message || "取消失败", icon: "none" });
+      }
+    },
+  });
+}
 
 async function confirmFinal(f: FinalItem) {
   /* 流转到下一步（尾检生效，可进入入库/返工）：弹窗确认 */
@@ -594,38 +786,52 @@ function confirmShipment(s: ShipmentItem) {
 async function saveFinal() {
   finalError.value = "";
   const f = finalForm.value;
-  if (!f.inspection_no) { finalError.value = "请填写尾检单号"; return; }
   const wo = workOrders.value[finalWoIndex.value];
-  const bundle = bundles.value.filter((b) => b.work_order_id === wo?.id)[finalBundleIndex.value];
+  const bundle = currentBundle();
   if (!wo || !bundle) { finalError.value = "请选择工单与扎"; return; }
-  const rework = finalDefectTotal.value;
-  const scrapped = finalScrapTotal.value;
-  if (finalActualQty.value <= 0) { finalError.value = "该扎没有审核后实际件数"; return; }
-  if (rework + scrapped > finalActualQty.value) { finalError.value = "不合格数+报废数不能大于实际件数"; return; }
+  const rows = finalPieces.value.filter((r) => normPieceNo(r.piece_no) || r.process_snapshot_id || String(r.reason || "").trim() || r.operator_employee_id);
+  if (rows.some((r) => !normPieceNo(r.piece_no))) { finalError.value = "问题件号必填"; return; }
+  const disposalMap = new Map<string, string>();
+  for (const r of rows) {
+    const no = normPieceNo(r.piece_no);
+    const prev = disposalMap.get(no);
+    if (prev && prev !== r.disposal) { finalError.value = `问题件 ${no} 的处置方式只能取其一（不能既返工又报废）`; return; }
+    disposalMap.set(no, r.disposal);
+  }
+  if (finalDisplayQty.value <= 0) { finalError.value = "该扎没有审核后实际件数"; return; }
+  if (reworkPieceCount.value + scrapPieceCount.value > finalDisplayQty.value) { finalError.value = "返工件数+报废件数不能大于实际件数"; return; }
   saving.value = true;
   try {
-    await request("/final-inspections", {
-      method: "POST",
-      data: {
-        inspection_no: f.inspection_no,
-        work_order_id: wo.id,
-        bundle_id: bundle.id,
-        inspected_qty: finalActualQty.value,
-        passed_qty: finalPassedQty.value,
-        rework_qty: rework,
-        scrapped_qty: scrapped,
-        defects: finalDefectRows.value
-          .map((r) => ({ process_snapshot_id: r.process_snapshot_id, defect_qty: Number(r.defect_qty || 0), scrapped_qty: Number(r.scrapped_qty || 0) }))
-          .filter((r) => r.defect_qty > 0 || r.scrapped_qty > 0),
-        remark: f.remark || undefined,
-      },
-      idempotency: true,
-    });
-    uni.showToast({ title: "尾检已创建", icon: "none" });
+    const payload = {
+      inspection_no: f.inspection_no,
+      work_order_id: wo.id,
+      bundle_id: bundle.id,
+      inspected_qty: finalDisplayQty.value,
+      passed_qty: finalPassedQty.value,
+      rework_qty: reworkPieceCount.value,
+      scrapped_qty: scrapPieceCount.value,
+      rework_employee_id: f.rework_employee_id || undefined,
+      pieces: rows.map((r) => ({
+        piece_no: normPieceNo(r.piece_no),
+        disposal: r.disposal,
+        process_snapshot_id: r.process_snapshot_id || "",
+        reason: String(r.reason || "").trim() || undefined,
+        operator_employee_id: r.operator_employee_id || undefined,
+      })),
+      remark: f.remark || undefined,
+    };
+    if (editingFinalId.value) {
+      await request(`/final-inspections/${editingFinalId.value}`, { method: "PATCH", data: payload });
+      uni.showToast({ title: "总检单已更新", icon: "none" });
+    } else {
+      await request("/final-inspections", { method: "POST", data: payload, idempotency: true });
+      uni.showToast({ title: "尾检已创建", icon: "none" });
+    }
     finalSheet.value = false;
+    editingFinalId.value = "";
     load();
   } catch (e) {
-    finalError.value = (e as Error).message || "创建失败";
+    finalError.value = (e as Error).message || "保存失败";
   } finally {
     saving.value = false;
   }
@@ -641,6 +847,7 @@ onLoad((query) => {
     request<{ items: WarehouseOption[] }>("/warehouses", { silent: true }).then((r) => (warehouses.value = r.items || [])),
     request<{ items: ProjectOption[] }>("/projects", { silent: true }).then((r) => (projects.value = r.items || [])),
     request<{ items: FinalItem[] }>("/final-inspections", { silent: true }).then((r) => (finalItems.value = r.items || [])),
+    request<{ items: any[] }>("/employees", { silent: true }).then((r) => (employees.value = r.items || [])).catch(() => {}),
   ]).catch(() => {});
 });
 /* ===== 退货 ===== */
@@ -829,11 +1036,11 @@ onShow(() => { /* 返回时刷新 */ });
 .sheet { background: #fff; border-radius: 24rpx 24rpx 0 0; padding: 32rpx; width: 100%; max-height: 86vh; overflow-y: auto; box-sizing: border-box; }
 .error-text { color: #d92d20; font-size: 24rpx; margin-top: 12rpx; }
 .text-red { color: #b91c1c !important; }
-.defect-table { max-height: 420rpx; border: 1rpx solid #e2e8f0; border-radius: 12rpx; }
-.defect-row { padding: 16rpx; border-bottom: 1rpx solid #eef2f7; }
-.defect-name { font-size: 26rpx; margin-bottom: 10rpx; }
-.defect-reported { color: #64748b; margin-left: 12rpx; }
-.defect-inputs { display: flex; gap: 12rpx; }
-.defect-inputs .input { flex: 1; min-width: 0; }
-.defect-total { font-size: 26rpx; color: #0f766e; margin-top: 12rpx; }
+.defect-table { max-height: 560rpx; border: 1rpx solid #e2e8f0; border-radius: 12rpx; padding: 8rpx; box-sizing: border-box; }
+.piece-card { padding: 16rpx; border-bottom: 1rpx solid #eef2f7; }
+.piece-card:last-child { border-bottom: none; }
+.piece-no { flex: 1; min-width: 0; }
+.piece-disposal { width: 150rpx; text-align: center; padding: 18rpx 12rpx; }
+.piece-del { color: #b91c1c; font-size: 24rpx; padding: 12rpx 4rpx; flex-shrink: 0; }
+.defect-total { font-size: 26rpx; color: #1d4ed8; margin-top: 12rpx; }
 </style>

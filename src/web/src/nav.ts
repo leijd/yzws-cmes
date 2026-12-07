@@ -32,6 +32,7 @@ export const nav: NavItem[] = [
   { path: '/quality/process-inspections', label: '线检', icon: '◉', group: '生产管理', permission: 'work_order:read' },
   { path: '/quality/E01', label: '总检', icon: '▣', group: '生产管理', permission: 'work_order:read' },
   { path: '/finished-receipts', label: '成品入库', icon: '▦', group: '生产管理', permission: 'work_order:read' },
+  { path: '/inventory', label: '库存台账', icon: '▨', group: '生产管理', permission: 'inventory:read' },
   { path: '/shipments/E04', label: '发货', icon: '⇧', group: '生产管理', permission: 'shipment:read' },
   { path: '/rework/E03', label: '返工复检', icon: '⟳', group: '生产管理', permission: 'work_order:read' },
   { path: '/outsource/orders', label: '外协管理', icon: '⇄', group: '生产管理', permission: 'outsource:read' },
@@ -51,18 +52,21 @@ export const nav: NavItem[] = [
   /* 分析中心 */
   { path: '/progress/F01', label: '进度与统计', icon: '◫', group: '分析中心', permission: 'progress:read' },
   { path: '/payroll/F09', label: '工资单管理', icon: '¥', group: '分析中心', permission: 'payroll:read' },
+  { path: '/payroll/reconciliation', label: '工作与薪酬对账', icon: '≡', group: '分析中心', permission: 'payroll:read' },
   { path: '/analysis/salary', label: '员工薪水分析', icon: '¥', group: '分析中心', permission: 'salary:read' },
   { path: '/mywage/H02', label: '我的工资', icon: '¥', group: '分析中心', permission: '' },
 
   /* 系统管理 */
   { path: '/tenant/profile', label: '本厂信息', icon: '⌂', group: '系统管理', permission: '' },
   { path: '/portal/settings', label: '门户内容', icon: '▤', group: '系统管理', permission: '' },
+  /* 系统设置：本厂界面外观（弹出窗口边框透明度），仅租户管理员（identity:write 为管理员专属权限）可改 */
+  { path: '/settings/system', label: '系统设置', icon: '◑', group: '系统管理', permission: 'identity:write' },
   { path: '/identity/G05', label: '用户角色权限', icon: '⚷', group: '系统管理', permission: 'identity:read' },
   { path: '/identity/sensitive-requests', label: '敏感信息授权审批', icon: '✉', group: '系统管理', permission: 'identity:write' },
   { path: '/settings/G01', label: '功能设置', icon: '⚙', group: '系统管理', permission: 'settings:read' },
   { path: '/import-export/G09', label: '导入导出', icon: '⇅', group: '系统管理', permission: 'settings:read' },
   { path: '/backup/G10', label: '备份与同步', icon: '⛁', group: '系统管理', permission: 'settings:read' },
-  { path: '/tenant/backups', label: '明文备份导出', icon: '⚿', group: '系统管理', permission: 'backup:export' },
+  { path: '/tenant/backups', label: '数据库备份与恢复', icon: '⚿', group: '系统管理', permission: 'backup:export' },
   { path: '/audit/G08', label: '审计与字段', icon: '⌘', group: '系统管理', permission: 'settings:read' },
 ]
 

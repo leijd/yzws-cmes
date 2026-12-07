@@ -160,7 +160,7 @@ onBeforeUnmount(() => codeTimer && clearInterval(codeTimer))
 
     <!-- 微信扫码登录弹层 -->
     <div v-if="showWechat" class="ch-overlay" @click.self="showWechat = false">
-      <div class="ch-qrbox">
+      <div class="ch-qrbox" v-drag-window="{ handle: 'h3' }">
         <button type="button" class="ch-qr-close" aria-label="关闭" @click="showWechat = false">✕</button>
         <h3>微信扫码登录</h3>
         <div class="ch-qr">

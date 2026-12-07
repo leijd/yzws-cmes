@@ -2,21 +2,18 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, statusText } from '../api'
 import { usePermissions } from '../permissions'
-import { todayISO } from '../date'
-import DatePicker from '../components/DatePicker.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageState from '../components/PageState.vue'
 import FilterSelect from '../components/FilterSelect.vue'
 
 const { has } = usePermissions()
 const canWrite = computed(() => has('warehouse:write'))
-const canIssue = computed(() => has('inventory:issue'))
-const tab = ref<'materials' | 'suppliers' | 'warehouses' | 'stock' | 'issues'>('materials')
+const tab = ref<'materials' | 'suppliers' | 'warehouses' | 'stock'>('materials')
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const notice = ref('')
-const modal = ref<'' | 'material' | 'supplier' | 'warehouse' | 'issue'>('')
+const modal = ref<'' | 'material' | 'supplier' | 'warehouse'>('')
 const editing = ref<any>(null)
 
 const materials = ref<any[]>([])
@@ -24,8 +21,6 @@ const suppliers = ref<any[]>([])
 const warehouses = ref<any[]>([])
 const employees = ref<any[]>([])
 const stock = ref<any[]>([])
-const issues = ref<any[]>([])
-const workOrders = ref<any[]>([])
 
 const categoryOptions = [
   { value: 'fabric', label: '面料' },
@@ -39,10 +34,8 @@ const warehouseTypeOptions = [
 ]
 const supplierOptions = computed(() => suppliers.value.map(s => ({ value: s.id, label: `${s.code} · ${s.name}` })))
 const employeeOptions = computed(() => employees.value.map(e => ({ value: e.id, label: `${e.code} · ${e.name}` })))
-const workOrderOptions = computed(() => workOrders.value.map(w => ({ value: w.id, label: `${w.work_order_code} · ${w.product_name}` })))
 const categoryText: Record<string, string> = { fabric: '面料', accessory: '辅料', packaging: '包装', other: '其他' }
 const warehouseTypeText: Record<string, string> = { raw: '原料仓', finished: '成品仓' }
-const issueStatusText: Record<string, string> = { posted: '已领料', reversed: '已冲销' }
 const alertText: Record<string, string> = { normal: '正常', low: '低于安全库存', out_of_stock: '缺料' }
 const stockAlerts = computed(() => stock.value.filter(r => r.alert_status && r.alert_status !== 'normal'))
 const supplierName = (id: string) => suppliers.value.find(s => s.id === id)?.name || '—'
@@ -51,12 +44,6 @@ const employeeName = (id: string) => employees.value.find(e => e.id === id)?.nam
 const materialForm = reactive({ code: '', name: '', category: 'fabric', specification: '', unit: '米', default_supplier_id: '', safety_stock: '0', version: 0 })
 const supplierForm = reactive({ code: '', name: '', contact_name: '', phone: '', address: '', remark: '', version: 0 })
 const warehouseForm = reactive({ code: '', name: '', warehouse_type: 'raw', manager_employee_id: '', version: 0 })
-const issueForm = reactive({ issue_no: '', issue_date: '', work_order_id: '', warehouse_id: '', material_id: '', qty: '', purpose: '', operator_employee_id: '', remark: '' })
-const currentStock = computed(() => {
-  if (!issueForm.material_id || !issueForm.warehouse_id) return '—'
-  const row = stock.value.find(r => r.material_id === issueForm.material_id && r.warehouse_id === issueForm.warehouse_id)
-  return row ? `${row.qty} ${row.unit}` : '0'
-})
 
 async function load() {
   loading.value = true; error.value = ''
@@ -74,30 +61,6 @@ async function load() {
     loading.value = false
   }
   try { stock.value = (await api<{ items: any[] }>('/inventory/summary')).items } catch { stock.value = [] }
-  try { issues.value = (await api<{ items: any[] }>('/material-issues')).items } catch { issues.value = [] }
-  try { workOrders.value = (await api<{ items: any[] }>('/work-orders')).items } catch { workOrders.value = [] }
-}
-
-function openIssue() {
-  error.value = ''
-  Object.assign(issueForm, { issue_no: '', issue_date: todayISO(), work_order_id: '', warehouse_id: '', material_id: '', qty: '', purpose: '', operator_employee_id: '', remark: '' })
-  modal.value = 'issue'
-}
-
-async function createIssue() {
-  if (!issueForm.issue_no.trim() || !issueForm.work_order_id || !issueForm.warehouse_id || !issueForm.material_id || !issueForm.qty) { error.value = '领料单号、工单、仓库、物料和数量必填'; return }
-  saving.value = true; error.value = ''
-  try {
-    await api('/material-issues', { method: 'POST', body: JSON.stringify({ ...issueForm, issue_no: issueForm.issue_no.trim(), purpose: issueForm.purpose || null, operator_employee_id: issueForm.operator_employee_id || null, remark: issueForm.remark || null }) })
-    modal.value = ''; notice.value = '生产领料已提交并扣减物料库存'; await load()
-  } catch (e) { error.value = (e as Error).message } finally { saving.value = false }
-}
-
-async function reverseIssue(item: any) {
-  const reason = window.prompt(`请输入冲销领料单 ${item.issue_no} 的原因`)
-  if (!reason) return
-  error.value = ''
-  try { await api(`/material-issues/${item.id}/reverse`, { method: 'POST', body: JSON.stringify({ reason }) }); notice.value = '领料单已冲销，库存已回补'; await load() } catch (e) { error.value = (e as Error).message }
 }
 
 function openCreate(type: 'material' | 'supplier' | 'warehouse') {
@@ -165,7 +128,6 @@ onMounted(load)
       <button v-if="canWrite && tab === 'materials'" class="button" @click="openCreate('material')">+ 新增物料</button>
       <button v-if="canWrite && tab === 'suppliers'" class="button" @click="openCreate('supplier')">+ 新增供应商</button>
       <button v-if="canWrite && tab === 'warehouses'" class="button" @click="openCreate('warehouse')">+ 新增仓库</button>
-      <button v-if="canIssue && tab === 'issues'" class="button" @click="openIssue">+ 新增领料</button>
       <button class="button secondary" @click="load">刷新</button>
     </div>
   </div>
@@ -178,7 +140,6 @@ onMounted(load)
       <button :class="{ active: tab === 'suppliers' }" @click="tab = 'suppliers'">供应商</button>
       <button :class="{ active: tab === 'warehouses' }" @click="tab = 'warehouses'">仓库</button>
       <button :class="{ active: tab === 'stock' }" @click="tab = 'stock'">物料库存</button>
-      <button :class="{ active: tab === 'issues' }" @click="tab = 'issues'">生产领料</button>
     </div>
     <PageState :loading="loading" />
 
@@ -205,10 +166,6 @@ onMounted(load)
       </table><PageState :empty="!stock.length" /></div>
     </div>
 
-    <div v-if="!loading && tab === 'issues'" class="table-wrap"><table>
-      <thead><tr><th>领料单号</th><th>日期</th><th>生产工单</th><th>项目</th><th>物料</th><th>仓库</th><th>数量</th><th>用途</th><th>领料人</th><th>状态</th><th>操作</th></tr></thead>
-      <tbody><tr v-for="item in issues" :key="item.id"><td><strong>{{ item.issue_no }}</strong></td><td>{{ item.issue_date }}</td><td>{{ item.work_order_code }}</td><td>{{ item.project_code }}</td><td>{{ item.material_code }} · {{ item.material_name }}</td><td>{{ item.warehouse_code }} · {{ item.warehouse_name }}</td><td>{{ item.qty }} {{ item.unit }}</td><td>{{ item.purpose || '—' }}</td><td>{{ item.operator_name || '—' }}</td><td><span class="status" :class="item.status">{{ issueStatusText[item.status] || item.status }}</span></td><td><button v-if="canIssue && item.status === 'posted'" class="button link text-danger" @click="reverseIssue(item)">冲销</button></td></tr></tbody>
-    </table><PageState :empty="!issues.length" /></div>
   </section>
 
   <ModalDialog v-if="modal === 'material'" :title="editing ? '编辑物料' : '新增物料'" @close="modal = ''">
@@ -249,22 +206,6 @@ onMounted(load)
     <template #footer><button class="button secondary" @click="modal = ''">取消</button><button class="button" :disabled="saving || !warehouseForm.name || (editing && !warehouseForm.code)" @click="save('warehouse')">保存</button></template>
   </ModalDialog>
 
-  <ModalDialog v-if="modal === 'issue'" title="新增生产领料" @close="modal = ''">
-    <div v-if="error" class="notice error">{{ error }}</div>
-    <div class="form-grid">
-      <div class="field"><label class="required">领料单号</label><input v-model.trim="issueForm.issue_no" placeholder="如 MI-20261103-01"></div>
-      <div class="field"><label>领料日期</label><DatePicker v-model="issueForm.issue_date"/></div>
-      <div class="field full"><label class="required">生产工单</label><FilterSelect v-model="issueForm.work_order_id" :options="workOrderOptions" placeholder="选择工单" /></div>
-      <div class="field"><label class="required">仓库</label><FilterSelect v-model="issueForm.warehouse_id" :options="warehouses.map(w => ({ value: w.id, label: `${w.code} · ${w.name}` }))" placeholder="选择仓库" /></div>
-      <div class="field"><label class="required">物料</label><FilterSelect v-model="issueForm.material_id" :options="materials.map(m => ({ value: m.id, label: `${m.code} · ${m.name}` }))" placeholder="选择物料" /></div>
-      <div class="field"><label class="required">领料数量</label><input v-model.trim="issueForm.qty" inputmode="decimal" placeholder="0.000000"></div>
-      <div class="field"><label>用途</label><input v-model.trim="issueForm.purpose" placeholder="如 裁剪领料"></div>
-      <div class="field"><label>领料人</label><FilterSelect v-model="issueForm.operator_employee_id" :options="employeeOptions" placeholder="选择员工" /></div>
-      <div class="field full"><label>备注</label><input v-model.trim="issueForm.remark"></div>
-    </div>
-    <div class="notice">当前物料/仓库库存：{{ currentStock }}。领料提交后写入负向库存流水，库存不足会被拒绝。</div>
-    <template #footer><button class="button secondary" @click="modal = ''">取消</button><button class="button" :disabled="saving || !issueForm.issue_no || !issueForm.work_order_id || !issueForm.warehouse_id || !issueForm.material_id || !issueForm.qty" @click="createIssue">提交领料</button></template>
-  </ModalDialog>
 </template>
 <style scoped>
 .status.low { background: #fff4e5; color: #b54708; }

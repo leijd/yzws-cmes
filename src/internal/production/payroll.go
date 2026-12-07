@@ -43,7 +43,9 @@ func registerPayroll(api *httpapi.API) {
 				return err
 			}
 			amt, _ := decimal.NewFromString(amount)
-			total = total.Add(amt)
+			if kind == "confirmed" || kind == "reversal" || kind == "quality_adjustment" || kind == "manual_adjustment" {
+				total = total.Add(amt)
+			}
 			entries = append(entries, map[string]any{"created_at": createdAt, "process_name": processName, "qty": qty, "unit_price": unitPrice, "amount": amount, "entry_kind": kind})
 		}
 		rows.Close()

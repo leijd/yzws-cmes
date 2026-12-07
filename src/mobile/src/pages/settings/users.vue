@@ -429,9 +429,9 @@ onLoad(() => {
 .empty { text-align: center; color: #8a94a6; padding: 60rpx 0; font-size: 26rpx; }
 .card { background: #fff; border-radius: 16rpx; padding: 20rpx 24rpx; margin-bottom: 16rpx; }
 .tag { font-size: 22rpx; padding: 4rpx 16rpx; border-radius: 20rpx; }
-.tag-green { background: #e6f7ee; color: #1a9e5c; }
+.tag-green { background: #dcfce7; color: #15803d; }
 .tag-gray { background: #f1f5f9; color: #94a3b8; }
-.tag-purple { background: #f3e8ff; color: #7c3aed; }
+.tag-purple { background: #ede9fe; color: #6d28d9; }
 .actions { display: flex; gap: 12rpx; margin-top: 16rpx; flex-wrap: wrap; }
 .actions.wrap { flex-wrap: wrap; }
 .sheet-mask { position: fixed; inset: 0; background: rgba(15,23,42,0.45); z-index: 50; display: flex; align-items: flex-end; }

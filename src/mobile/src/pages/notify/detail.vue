@@ -136,10 +136,10 @@ onLoad((options: any) => {
 .v { flex: 1; color: #2d3748; }
 .empty { text-align: center; color: #a0aec0; font-size: 28rpx; padding: 80rpx 0; }
 .error { color: #b91c1c; }
-.notice-card { background: #ecfdf5; color: #047857; font-size: 26rpx; line-height: 1.7; }
+.notice-card { background: #dcfce7; color: #15803d; font-size: 26rpx; line-height: 1.7; }
 .code { display: block; font-size: 40rpx; font-weight: 700; letter-spacing: 4rpx; margin-top: 12rpx; color: #065f46; }
 .actions { display: flex; gap: 20rpx; margin-top: 12rpx; }
 .actions .btn { flex: 1; height: 80rpx; line-height: 80rpx; border-radius: 12rpx; font-size: 28rpx; }
 .btn-solid { background: #2563eb; color: #fff; }
-.btn-outline { background: #fff; color: #475569; border: 1px solid #e2e8f0; }
+.btn-outline { background: #fff; color: #1d4ed8; border: 1px solid #2563eb; }
 </style>

@@ -134,33 +134,66 @@ func registerPayrollReconciliationGroups(api *httpapi.API) {
 		var raw []byte
 		err := api.DBW.QueryRow(r.Context(), "SELECT pref_value::text FROM user_ui_preference WHERE tenant_id=$1 AND user_id=$2 AND pref_key='payroll_reconciliation_groups'", p.TenantID, p.UserID).Scan(&raw)
 		levels := append([]string{}, reconciliationLevelOrder...)
+		sticky := true
 		if err == nil {
 			var pref struct {
 				Levels []string `json:"levels"`
+				Sticky *bool    `json:"sticky"`
 			}
 			if json.Unmarshal(raw, &pref) == nil {
 				if parsed, parseErr := normalizeReconciliationLevels(pref.Levels); parseErr == nil {
 					levels = parsed
 				}
+				if pref.Sticky != nil {
+					sticky = *pref.Sticky
+				}
 			}
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		return httpapi.JSON(w, 200, map[string]any{"levels": levels, "available": reconciliationLevelOrder, "labels": reconciliationLevelLabels})
+		return httpapi.JSON(w, 200, map[string]any{"levels": levels, "available": reconciliationLevelOrder, "labels": reconciliationLevelLabels, "sticky": sticky})
 	})
 
 	api.Handle("POST /api/v1/payroll-reconciliation/group-prefs", "payroll:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var in struct {
 			Levels []string `json:"levels"`
+			Sticky *bool    `json:"sticky"`
 		}
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		levels, err := normalizeReconciliationLevels(in.Levels)
-		if err != nil {
-			return err
+		/* 读-改-写：levels 与 sticky 可分别更新，互不影响 */
+		var raw []byte
+		readErr := api.DBW.QueryRow(r.Context(), "SELECT pref_value::text FROM user_ui_preference WHERE tenant_id=$1 AND user_id=$2 AND pref_key='payroll_reconciliation_groups'", p.TenantID, p.UserID).Scan(&raw)
+		levels := append([]string{}, reconciliationLevelOrder...)
+		sticky := true
+		if readErr == nil {
+			var pref struct {
+				Levels []string `json:"levels"`
+				Sticky *bool    `json:"sticky"`
+			}
+			if json.Unmarshal(raw, &pref) == nil {
+				if parsed, parseErr := normalizeReconciliationLevels(pref.Levels); parseErr == nil {
+					levels = parsed
+				}
+				if pref.Sticky != nil {
+					sticky = *pref.Sticky
+				}
+			}
+		} else if !errors.Is(readErr, pgx.ErrNoRows) {
+			return readErr
 		}
-		value, err := json.Marshal(map[string]any{"levels": levels})
+		if in.Levels != nil {
+			parsed, parseErr := normalizeReconciliationLevels(in.Levels)
+			if parseErr != nil {
+				return parseErr
+			}
+			levels = parsed
+		}
+		if in.Sticky != nil {
+			sticky = *in.Sticky
+		}
+		value, err := json.Marshal(map[string]any{"levels": levels, "sticky": sticky})
 		if err != nil {
 			return err
 		}
@@ -169,7 +202,7 @@ func registerPayrollReconciliationGroups(api *httpapi.API) {
 		if err != nil {
 			return err
 		}
-		return httpapi.JSON(w, 200, map[string]any{"levels": levels})
+		return httpapi.JSON(w, 200, map[string]any{"levels": levels, "sticky": sticky})
 	})
 
 	api.Handle("GET /api/v1/payroll-reconciliation/column-prefs", "payroll:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {

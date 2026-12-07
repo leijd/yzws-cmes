@@ -167,7 +167,7 @@ onLoad((options) => {
   margin-bottom: 20rpx;
 }
 .head {
-  background: linear-gradient(135deg, #2b6cb0, #2c5282);
+  background: linear-gradient(135deg, #2563eb, #2c5282);
 }
 .head .code {
   color: #fff;
@@ -193,7 +193,7 @@ onLoad((options) => {
 .code {
   font-size: 32rpx;
   font-weight: 700;
-  color: #2b6cb0;
+  color: #2563eb;
 }
 .warning {
   font-size: 22rpx;
@@ -258,7 +258,7 @@ onLoad((options) => {
   font-weight: 600;
 }
 .value.overdue {
-  color: #e53e3e;
+  color: #b91c1c;
 }
 .none {
   color: #a0aec0;
@@ -270,7 +270,7 @@ onLoad((options) => {
 }
 .wo-code {
   font-size: 28rpx;
-  color: #2b6cb0;
+  color: #2563eb;
   font-weight: 600;
 }
 .wo-pct {

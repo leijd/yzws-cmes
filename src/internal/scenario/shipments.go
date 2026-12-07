@@ -2,6 +2,8 @@ package scenario
 
 import (
 	"net/http"
+	"strconv"
+	"strings"
 
 	"clothp/internal/auth"
 	"clothp/internal/httpapi"
@@ -13,6 +15,10 @@ import (
 
 func registerShipments(api *httpapi.API) {
 	api.Handle("GET /api/v1/scene/shipments", "shipment:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		/* 历史发货单查询：关键字（发货单号/项目编号/客户）+ 发货日期范围 */
+		keyword := strings.TrimSpace(r.URL.Query().Get("keyword"))
+		dateFrom, _ := strconv.ParseInt(r.URL.Query().Get("date_from"), 10, 64)
+		dateTo, _ := strconv.ParseInt(r.URL.Query().Get("date_to"), 10, 64)
 		rows, err := api.DB.Query(r.Context(), `SELECT s.id,s.shipment_no,s.project_id,s.status,s.version,s.shipment_date,
 			COALESCE(pr.project_code,''),COALESCE(c.name,''),COALESCE(pr.scene_type,'A'),COALESCE(pr.scene_sub,'A1'),
 			COALESCE(w.source_order_ref,''),COALESCE(SUM(l.qty),0)
@@ -21,8 +27,12 @@ func registerShipments(api *httpapi.API) {
 			LEFT JOIN customer c ON c.tenant_id=s.tenant_id AND c.id=s.customer_id
 			LEFT JOIN LATERAL (SELECT wo.source_order_ref FROM work_order wo WHERE wo.tenant_id=s.tenant_id AND wo.project_id=pr.id ORDER BY wo.id LIMIT 1) w ON TRUE
 			LEFT JOIN shipment_line l ON l.tenant_id=s.tenant_id AND l.shipment_id=s.id
-			WHERE s.tenant_id=$1 GROUP BY s.tenant_id,s.id,pr.project_code,c.name,pr.scene_type,pr.scene_sub,w.source_order_ref
-			ORDER BY s.created_at DESC LIMIT 200`, p.TenantID)
+			WHERE s.tenant_id=$1
+			AND ($2='' OR s.shipment_no ILIKE '%'||$2||'%' OR pr.project_code ILIKE '%'||$2||'%' OR c.name ILIKE '%'||$2||'%')
+			AND ($3=0 OR s.shipment_date>=$3)
+			AND ($4=0 OR s.shipment_date<=$4)
+			GROUP BY s.tenant_id,s.id,pr.project_code,c.name,pr.scene_type,pr.scene_sub,w.source_order_ref
+			ORDER BY s.created_at DESC LIMIT 500`, p.TenantID, keyword, dateFrom, dateTo)
 		if err != nil {
 			return err
 		}
