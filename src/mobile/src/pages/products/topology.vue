@@ -62,7 +62,7 @@
             @click="togglePick(p.id)"
           >
             <text class="pick-name">{{ p.process_code }} {{ p.name }}</text>
-            <text class="muted">工价 {{ p.default_unit_price }} · 配比 {{ p.default_report_ratio }}</text>
+            <text class="muted">工价 {{ $money(p.default_unit_price) }} · 配比 {{ p.default_report_ratio }}</text>
           </view>
           <view v-if="!pickerItems.length" class="empty">{{ defsError || (processDefs.length ? "全部工序已添加到拓扑中" : "没有可添加的工序") }}</view>
         </scroll-view>
@@ -121,6 +121,7 @@ import TopoCanvas, { type TopoNodeData } from "../../components/TopoCanvas/TopoC
 import { request } from "../../utils/request";
 import { auth } from "../../store/auth";
 import { computeLayers, hasCycle } from "../../utils/topoEdge";
+import { money } from "../../utils/money";
 
 interface Product {
   id: string;
@@ -205,7 +206,7 @@ const canvasNodes = computed<TopoNodeData[]>(() =>
     y: n.node_y,
     code: n.code,
     name: n.name,
-    meta: `件数比 ${n.report_ratio} · ¥${n.unit_price}`,
+    meta: `件数比 ${n.report_ratio} · ${money(n.unit_price)}`,
     parallel: isParallel(n),
     critical: n.is_critical,
   }))
@@ -510,8 +511,8 @@ onLoad((query) => {
   margin-bottom: 16rpx;
 }
 .link-notice {
-  background: #ecfdf3;
-  color: #027a48;
+  background: #dcfce7;
+  color: #15803d;
 }
 .warn-notice {
   background: #fffaeb;

@@ -1,5 +1,6 @@
 import { reactive } from "vue";
 import { request, getToken, setToken, clearToken } from "../utils/request";
+import { setMoneyRegion } from "../utils/money";
 
 export interface UserInfo {
   id: string;
@@ -44,8 +45,9 @@ export const auth = reactive({
   },
 
   async fetchMe(): Promise<void> {
-    const res = await request<{ user: UserInfo }>("/me", { silent: true });
+    const res = await request<{ user: UserInfo; tenant?: { region?: string | null } }>("/me", { silent: true });
     this.user = res.user;
+    setMoneyRegion(res.tenant?.region);
   },
 
   async fetchPermissions(): Promise<void> {

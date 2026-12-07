@@ -7,7 +7,7 @@
         <text class="cap">计件笔数</text>
       </view>
       <view class="summary-item">
-        <text class="num amount">¥ {{ totalAmount }}</text>
+        <text class="num amount">{{ $money(totalAmount) }}</text>
         <text class="cap">累计金额（已确认-冲销）</text>
       </view>
     </view>
@@ -17,13 +17,13 @@
     <view v-for="item in items" :key="item.id" class="card">
       <view class="row between">
         <text class="amount" :class="{ reversal: item.entry_kind === 'reversal' }">
-          ¥ {{ item.amount }}
+          {{ $money(item.amount) }}
         </text>
         <text class="kind">{{ item.entry_kind === "reversal" ? "冲销" : "确认" }}</text>
       </view>
       <view class="row">
         <text class="label">数量</text>
-        <text class="value">{{ item.qty }} × ¥{{ item.unit_price }}</text>
+        <text class="value">{{ item.qty }} × {{ $money(item.unit_price) }}</text>
       </view>
       <view class="row">
         <text class="label">工资周期</text>
@@ -101,13 +101,13 @@ onShow(() => {
 .num {
   font-size: 36rpx;
   font-weight: 700;
-  color: #2b6cb0;
+  color: #2563eb;
 }
 .amount {
-  color: #38a169;
+  color: #15803d;
 }
 .amount.reversal {
-  color: #e53e3e;
+  color: #b91c1c;
 }
 .cap {
   font-size: 22rpx;

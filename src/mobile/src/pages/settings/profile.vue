@@ -70,6 +70,7 @@
 import { ref } from "vue";
 import { onLoad } from "@dcloudio/uni-app";
 import { request } from "../../utils/request";
+import { setMoneyRegion } from "../../utils/money";
 
 interface Profile {
   code: string; name: string; short_code: string; customer_type: string;
@@ -120,6 +121,7 @@ async function save() {
       method: "PUT",
       data: { ...form.value, version: profile.value.version },
     });
+    setMoneyRegion(form.value.region);
     uni.showToast({ title: "已保存", icon: "none" });
     load();
   } catch (e) {

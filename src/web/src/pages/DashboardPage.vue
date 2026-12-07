@@ -47,7 +47,7 @@ onMounted(load)
         <RouterLink v-if="card[0] === 'pending_material_issue'" to="/materials/outbound?tab=confirm" class="metric">
           <div class="metric-label">{{ card[1] }}<span>↗</span></div><div class="metric-value">{{ metrics[card[0]] ?? 0 }}</div><div class="metric-foot">{{ card[2] }}</div>
         </RouterLink>
-        <article v-else class="metric"><div class="metric-label">{{ card[1] }}<span>↗</span></div><div class="metric-value">{{ metrics[card[0]] ?? 0 }}</div><div class="metric-foot">{{ card[2] }}</div></article>
+        <article v-else class="metric"><div class="metric-label">{{ card[1] }}<span>↗</span></div><div class="metric-value">{{ card[0] === 'today_wages' ? $money(metrics[card[0]]) : (metrics[card[0]] ?? 0) }}</div><div class="metric-foot">{{ card[2] }}</div></article>
       </template>
     </section>
     <div class="dashboard-grid">

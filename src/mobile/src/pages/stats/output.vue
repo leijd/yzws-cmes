@@ -43,6 +43,7 @@
 import { ref, computed } from "vue";
 import { onShow } from "@dcloudio/uni-app";
 import { request } from "../../utils/request";
+import { money } from "../../utils/money";
 
 interface StatRow {
   name: string;
@@ -53,7 +54,7 @@ interface StatRow {
 const metrics = [
   { label: "产量（件）", value: "output" },
   { label: "工时（秒）", value: "worktime" },
-  { label: "工资（元）", value: "wages" },
+  { label: "工资", value: "wages" },
 ];
 const metric = ref("output");
 const metricLabel = computed(() => metrics.find((m) => m.value === metric.value)?.label || "");
@@ -74,7 +75,7 @@ function fmtValue(n: number, compact = false): string {
   if (metric.value === "worktime") {
     return n >= 3600 ? (n / 3600).toFixed(1) + "h" : compact ? `${n}s` : `${n} 秒`;
   }
-  if (metric.value === "wages") return n.toFixed(2);
+  if (metric.value === "wages") return money(n);
   return String(n);
 }
 
@@ -98,7 +99,7 @@ async function load() {
     rows.value = (res.rows || [])
       .map((item) => {
         const days = Object.entries(item.values || {})
-          .map(([date, qty]) => ({ date, qty: Math.round(Number(qty) || 0) }))
+          .map(([date, qty]) => ({ date, qty: Number(qty) || 0 }))
           .sort((a, b) => (a.date < b.date ? -1 : 1));
         return { name: item.name, days, total: days.reduce((s, d) => s + d.qty, 0) };
       })

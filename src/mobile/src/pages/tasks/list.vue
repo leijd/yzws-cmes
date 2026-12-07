@@ -29,7 +29,7 @@
       </view>
       <view class="row between" style="margin-top: 16rpx">
         <text class="muted">计划 {{ t.planned_qty }} · 已报 {{ t.reported_qty }} · 良品 {{ t.approved_good_qty }} · 余 {{ t.remaining_qty }}</text>
-        <text class="muted">单价 {{ t.unit_price }}</text>
+        <text class="muted">单价 {{ $money(t.unit_price) }}</text>
       </view>
       <view class="actions">
         <button v-if="!t.parent_task_id && t.status !== 'completed' && canAssign" class="btn btn-solid btn-sm" @click="openAssign(t)">派工</button>

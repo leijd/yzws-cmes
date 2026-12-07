@@ -15,7 +15,7 @@
           </view>
         </view>
         <view class="row between" style="margin-top: 16rpx">
-          <text class="muted">售价 {{ product.sale_price || "--" }} · 理论工价 {{ theoreticalPrice }}</text>
+          <text class="muted">售价 {{ product.sale_price ? $money(product.sale_price) : "--" }} · 理论工价 {{ $money(theoreticalPrice) }}</text>
         </view>
       </view>
 
@@ -31,7 +31,7 @@
         <view class="row between">
           <view class="grow">
             <text class="title" style="font-size: 28rpx">{{ p.sequence_no }}. {{ p.name }}</text>
-            <text class="muted">{{ p.process_code }} · 工价 {{ p.unit_price }} · 配比 {{ p.report_ratio }}{{ p.is_critical ? " · 关键工序" : "" }}</text>
+            <text class="muted">{{ p.process_code }} · 工价 {{ $money(p.unit_price) }} · 配比 {{ p.report_ratio }}{{ p.is_critical ? " · 关键工序" : "" }}</text>
           </view>
         </view>
       </view>

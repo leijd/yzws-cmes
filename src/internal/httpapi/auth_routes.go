@@ -81,6 +81,9 @@ func (a *API) RegisterAuthRoutes() {
 			/* person_type 一并返回：手机岗位首页据此选择固定入口模板，避免再拉全厂人员列表 */
 			_ = a.DBW.QueryRow(r.Context(), "SELECT name,person_type FROM employee WHERE tenant_id=$1 AND id=$2", p.TenantID, p.EmployeeID).Scan(&employeeName, &personType)
 		}
+		/* 本厂所在地区：前端据此选择金额前缀的货币符号 */
+		var tenantRegion string
+		_ = a.DBW.QueryRow(r.Context(), "SELECT COALESCE(region,'') FROM tenant WHERE id=$1", p.TenantID).Scan(&tenantRegion)
 		/* 岗位模板按角色编码选择（设计 6.6）：person_type 只有 manager/worker，
 		 * 组长/仓管/总检等岗位需用有效角色区分，故一并返回。 */
 		roleCodes := []string{}
@@ -96,7 +99,7 @@ func (a *API) RegisterAuthRoutes() {
 				}
 			}
 		}
-		return JSON(w, http.StatusOK, map[string]any{"user": map[string]any{"id": p.UserID, "tenant_id": p.TenantID, "employee_id": p.EmployeeID, "login_name": p.LoginName, "employee_name": employeeName, "person_type": personType, "role_codes": roleCodes, "client_type": p.ClientType, "client_scope": p.ClientScope}, "offline_policy": map[string]any{"read_only_after_expiry": true}})
+		return JSON(w, http.StatusOK, map[string]any{"user": map[string]any{"id": p.UserID, "tenant_id": p.TenantID, "employee_id": p.EmployeeID, "login_name": p.LoginName, "employee_name": employeeName, "person_type": personType, "role_codes": roleCodes, "client_type": p.ClientType, "client_scope": p.ClientScope}, "tenant": map[string]any{"region": tenantRegion}, "offline_policy": map[string]any{"read_only_after_expiry": true}})
 	})
 	a.Handle("POST /api/v1/auth/password/change", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var input struct {

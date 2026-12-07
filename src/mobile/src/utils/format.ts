@@ -1,13 +1,14 @@
+import { money } from "./money";
+
 /** 展示格式化工具 */
 export function fmtNum(v: unknown): string {
   const n = Number(v);
   return Number.isFinite(n) ? String(n) : "0";
 }
 
-export function fmtMoney(v: unknown, unit = "元"): string {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return `-- ${unit}`;
-  return `${n.toFixed(2)} ${unit}`;
+/** 兼容旧调用：统一走金额格式化（两位小数 + 地区货币前缀） */
+export function fmtMoney(v: unknown, _unit = "元"): string {
+  return money(v);
 }
 
 /* 报工审核状态文案（旧页面使用） */

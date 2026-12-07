@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, formatTime } from '../api'
 import { usePermissions } from '../permissions'
+import { setMoneyRegion } from '../money'
 import PageState from '../components/PageState.vue'
 
 const { has } = usePermissions()
@@ -53,6 +54,7 @@ async function save() {
   saving.value = true; error.value = ''; notice.value = ''
   try {
     await api('/tenant/profile', { method: 'PUT', body: JSON.stringify({ ...form, version: profile.value?.version ?? 0 }) })
+    setMoneyRegion(form.region)
     editing.value = false
     notice.value = '厂资料已保存'
     await load()

@@ -12,12 +12,12 @@
       </view>
       <view class="row between total">
         <text>实发工资</text>
-        <text class="net">¥ {{ money(sheet.net_amount) }}</text>
+        <text class="net">{{ $money(sheet.net_amount) }}</text>
       </view>
       <view class="row between">
-        <text class="sub">应发 ¥{{ money(sheet.gross_amount) }}</text>
-        <text class="sub" v-if="Number(money(sheet.outstanding_amount)) > 0">
-          未发 ¥{{ money(sheet.outstanding_amount) }}
+        <text class="sub">应发 {{ $money(sheet.gross_amount) }}</text>
+        <text class="sub" v-if="Number(sheet.outstanding_amount) > 0">
+          未发 {{ $money(sheet.outstanding_amount) }}
         </text>
       </view>
     </view>
@@ -28,9 +28,7 @@
       <view v-for="(item, idx) in items" :key="idx" class="row between item">
         <text class="item-name">{{ item.item_name || item.item_code }}</text>
         <text class="item-amount" :class="{ minus: Number(item.amount) < 0 }">
-          {{ Number(item.amount) < 0 ? "-" : "" }}¥{{
-            money(Math.abs(Number(item.amount)))
-          }}
+          {{ $money(item.amount) }}
           <text v-if="item.qty" class="qty">（{{ item.qty }}）</text>
         </text>
       </view>
@@ -44,7 +42,7 @@
           <text class="item-name">{{ p.payment_method }}</text>
           <text class="pay-time">{{ formatDateTime(p.paid_at) }}</text>
         </view>
-        <text class="item-amount">¥ {{ money(p.amount) }}</text>
+        <text class="item-amount">{{ $money(p.amount) }}</text>
       </view>
     </view>
   </view>
@@ -96,11 +94,6 @@ const sheetStatusText: Record<string, string> = {
   locked: "已锁定",
 };
 
-function money(v: number | string | undefined | null): string {
-  const n = Number(v ?? 0);
-  return Number.isFinite(n) ? n.toFixed(2) : String(v ?? "0");
-}
-
 let sheetId = "";
 
 onLoad((options) => {
@@ -149,7 +142,7 @@ async function load() {
   margin-bottom: 20rpx;
 }
 .head {
-  background: linear-gradient(135deg, #2b6cb0, #2c5282);
+  background: linear-gradient(135deg, #2563eb, #2c5282);
 }
 .head .name,
 .head .label,
@@ -229,7 +222,7 @@ async function load() {
   color: #2d3748;
 }
 .item-amount.minus {
-  color: #e53e3e;
+  color: #b91c1c;
 }
 .qty {
   font-size: 22rpx;

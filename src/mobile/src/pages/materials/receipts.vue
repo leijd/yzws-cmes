@@ -20,7 +20,7 @@
         </view>
       </view>
       <view class="row between" style="margin-top: 14rpx">
-        <text class="muted">来料 {{ fmtQty(r.received_total) }} · 合格 {{ fmtQty(r.pass_total) }} · 金额 {{ fmtMoney(r.amount_total) }}</text>
+        <text class="muted">来料 {{ fmtQty(r.received_total) }} · 合格 {{ fmtQty(r.pass_total) }} · 金额 {{ $money(r.amount_total) }}</text>
         <text class="muted">{{ r.supplier_name || "未指定供应商" }}</text>
       </view>
       <view class="actions">
@@ -48,7 +48,7 @@
             <view class="grow">
               <text class="title" style="font-size: 28rpx">{{ l.material_name || l.material_id }}</text>
               <text class="muted">{{ l.material_code || l.material_id }} · {{ l.specification || "无规格" }} · {{ l.unit }}</text>
-              <text class="muted">来料 {{ fmtQty(l.received_qty) }} · 合格 {{ fmtQty(l.pass_qty) }} · 实收 {{ fmtQty(l.accepted_qty) }} · 单价 {{ fmtMoney(l.unit_price) }}</text>
+              <text class="muted">来料 {{ fmtQty(l.received_qty) }} · 合格 {{ fmtQty(l.pass_qty) }} · 实收 {{ fmtQty(l.accepted_qty) }} · 单价 {{ $money(l.unit_price) }}</text>
               <text v-if="l.iqc_result" class="muted">IQC：{{ iqcText(l.iqc_result) }}{{ l.inspector_name ? `（${l.inspector_name}）` : "" }}</text>
             </view>
             <button v-if="!l.iqc_result" class="btn btn-outline btn-sm" @click="openIqc(l)">IQC</button>
@@ -466,11 +466,6 @@ function fmtQty(v: any) {
   const n = Number(v);
   return Number.isFinite(n) ? String(Math.round(n)) : String(v);
 }
-function fmtMoney(v: any) {
-  if (v === "" || v === null || v === undefined) return "";
-  const n = Number(v);
-  return Number.isFinite(n) ? String(Number(n.toFixed(2))) : String(v);
-}
 function linePass(line: LineForm) {
   const value = Number(line.received_qty || 0) - Number(line.reject_qty || 0);
   return value > 0 ? value : 0;
@@ -701,8 +696,8 @@ onLoad(() => {
 .error-text { color: #d92d20; font-size: 24rpx; margin-top: 12rpx; }
 .line-card { background: #f8fafc; border-radius: 12rpx; padding: 20rpx; margin-bottom: 16rpx; }
 .remove { color: #b91c1c; font-size: 24rpx; }
-.accept-all { flex: none; color: #2b6cb0; font-size: 24rpx; padding: 10rpx 18rpx; border: 1rpx solid #bfdbfe; border-radius: 10rpx; background: #eff6ff; }
-.mini-btn { flex: none; color: #2b6cb0; font-size: 24rpx; padding: 12rpx 20rpx; border: 1rpx solid #bfdbfe; border-radius: 10rpx; background: #eff6ff; }
+.accept-all { flex: none; color: #2563eb; font-size: 24rpx; padding: 10rpx 18rpx; border: 1rpx solid #bfdbfe; border-radius: 10rpx; background: #eff6ff; }
+.mini-btn { flex: none; color: #2563eb; font-size: 24rpx; padding: 12rpx 20rpx; border: 1rpx solid #bfdbfe; border-radius: 10rpx; background: #eff6ff; }
 .group-title { display: block; font-size: 24rpx; font-weight: 600; color: #475569; padding: 10rpx 0; }
 .pick-row { display: flex; align-items: center; gap: 16rpx; padding: 18rpx 8rpx; border-bottom: 1rpx solid #f1f5f9; font-size: 27rpx; color: #2d3748; }
 .computed-box { min-height: 80rpx; line-height: 80rpx; padding: 0 24rpx; border: 1px solid #e2e8f0; border-radius: 12rpx; background: #f8fafc; color: #1e293b; font-size: 28rpx; box-sizing: border-box; }

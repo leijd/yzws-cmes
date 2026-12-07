@@ -32,11 +32,6 @@ const reportColumnDefs = [
 const visibleReportColumns = reactive<Record<string, boolean>>(Object.fromEntries(reportColumnDefs.map(col => [col.key, true])))
 const reportColumnPanel = ref(false)
 const optionalReportColumns = computed(() => reportColumnDefs.filter(col => visibleReportColumns[col.key]))
-function fixed2(value: unknown) {
-  const n = Number(value)
-  return Number.isFinite(n) ? n.toFixed(2) : '0.00'
-}
-
 const tab = ref<'pending' | 'all' | 'create'>(route.query.tab === 'report' ? 'all' : route.query.tab === 'create' ? 'create' : 'pending')
 const reports = ref<any[]>([])
 const reportKeyword = ref('')
@@ -51,6 +46,7 @@ async function load() {
   if (tab.value === 'create') return
   loading.value = true; error.value = ''
   try { reports.value = (await api<{ items: any[] }>(tab.value === 'pending' ? '/report-reviews' : '/work-reports')).items } catch (e) { error.value = (e as Error).message } finally { loading.value = false }
+  selectedIds.value = selectedIds.value.filter(id => reports.value.some(item => item.id === id && item.review_status === 'pending'))
 }
 /* 页头刷新：发起报工 Tab 下重新拉取当前扎的工序上下文，其他 Tab 刷新报工列表 */
 async function refreshPage() {
@@ -75,6 +71,30 @@ async function approve(item: any) {
   if (!window.confirm(`确认通过 ${item.employee_name} 的报工（${item.process_name}，良品 ${item.good_qty}）？\n通过后计入有效产量与计件工资，流程流转到下一步节点。`)) return
   error.value = ''
   try { await api(`/report-reviews/${item.id}/approve`, { method: 'POST', body: JSON.stringify({ version: 0, reason: '' }) }); notice.value = '报工已审批，有效产量和计件工资已更新'; await load() } catch (e) { error.value = (e as Error).message }
+}
+/* ---- 批量审批：多选待审批报工一次通过；可审批口径与单行“通过”按钮一致 ---- */
+const selectedIds = ref<string[]>([])
+const batchSaving = ref(false)
+const reviewableReports = computed(() => filteredReports.value.filter(item => item.review_status === 'pending' && (item.can_review || canApprove.value)))
+const allReviewableSelected = computed(() => reviewableReports.value.length > 0 && reviewableReports.value.every(item => selectedIds.value.includes(item.id)))
+function toggleSelectAll(checked: boolean) {
+  selectedIds.value = checked ? reviewableReports.value.map(item => item.id) : []
+}
+function toggleSelect(id: string, checked: boolean) {
+  if (checked && !selectedIds.value.includes(id)) selectedIds.value.push(id)
+  if (!checked) selectedIds.value = selectedIds.value.filter(v => v !== id)
+}
+async function batchApprove() {
+  const ids = selectedIds.value.filter(id => reviewableReports.value.some(item => item.id === id))
+  if (!ids.length) { error.value = '请先勾选要批量通过的报工'; return }
+  if (!window.confirm(`确认批量通过选中的 ${ids.length} 条报工？\n通过后计入有效产量与计件工资，流程流转到下一步节点。`)) return
+  batchSaving.value = true; error.value = ''
+  try {
+    const res = await api<{ total: number; succeeded: number; failed: number; results: { id: string; ok: boolean; message?: string }[] }>('/report-reviews/batch-approve', { method: 'POST', body: JSON.stringify({ ids }) })
+    notice.value = res.failed ? `批量审批完成：成功 ${res.succeeded} 条，失败 ${res.failed} 条（${(res.results || []).filter(r => !r.ok).map(r => r.message).filter(Boolean).slice(0, 3).join('；')}）` : `批量审批完成：${res.succeeded} 条报工已全部通过`
+    selectedIds.value = []
+    await load()
+  } catch (e) { error.value = (e as Error).message } finally { batchSaving.value = false }
 }
 async function reject(item: any) {
   const reason = window.prompt('请输入驳回原因（驳回将释放任务占用）')
@@ -367,6 +387,10 @@ onMounted(load)
       <input v-model.trim="reportKeyword" placeholder="搜索人员 / 工序 / 报工单号 / 裁床单 / 款号">
       <select v-model="reportStatus"><option value="">全部状态</option><option value="pending">待审批</option><option value="approved">已通过</option><option value="rejected">已驳回</option><option value="withdrawn">已撤销</option></select>
       <span class="text-muted">共 {{ filteredReports.length }} 条</span>
+      <template v-if="tab === 'pending'">
+        <button class="button" :disabled="batchSaving || !selectedIds.length" @click="batchApprove">{{ batchSaving ? '批量通过中…' : `批量通过${selectedIds.length ? `(${selectedIds.length})` : ''}` }}</button>
+        <span v-if="selectedIds.length" class="text-muted">已选 {{ selectedIds.length }} 条</span>
+      </template>
       <div class="column-picker">
         <button class="button secondary" @click="reportColumnPanel = !reportColumnPanel">列显示</button>
         <div v-if="reportColumnPanel" class="column-panel">
@@ -377,8 +401,9 @@ onMounted(load)
     </div>
     <PageState :loading="loading" />
     <div v-if="!loading && tab !== 'create'" class="table-wrap report-list-wrap">
-      <table class="report-list-table">
+      <table class="report-list-table" :class="{ 'with-check': tab === 'pending' }">
         <thead><tr>
+          <th v-if="tab === 'pending'" class="fixed-col fixed-check"><input type="checkbox" :checked="allReviewableSelected" :disabled="!reviewableReports.length" title="全选可审批报工" @change="toggleSelectAll(($event.target as HTMLInputElement).checked)"></th>
           <th class="fixed-col fixed-time">报工时间</th>
           <th class="fixed-col fixed-person">人员/工序</th>
           <th class="fixed-col fixed-good">良品</th>
@@ -389,6 +414,7 @@ onMounted(load)
         </tr></thead>
         <tbody>
           <tr v-for="item in filteredReports" :key="item.id">
+            <td v-if="tab === 'pending'" class="fixed-col fixed-check"><input v-if="item.review_status === 'pending' && (item.can_review || canApprove)" type="checkbox" :checked="selectedIds.includes(item.id)" @change="toggleSelect(item.id, ($event.target as HTMLInputElement).checked)"></td>
             <td class="fixed-col fixed-time">{{ formatTime(item.occurred_at) }}</td>
             <td class="fixed-col fixed-person"><strong>{{ item.employee_name }}</strong><small class="text-muted" style="display:block">{{ item.process_name }}</small></td>
             <td class="fixed-col fixed-good">{{ item.good_qty }}</td>
@@ -399,8 +425,8 @@ onMounted(load)
               <template v-else-if="col.key === 'bundle_no'">{{ item.bundle_no || '—' }}</template>
               <template v-else-if="col.key === 'product'"><strong>{{ item.style_no || '—' }}</strong><small class="text-muted" style="display:block">{{ item.product_name || '—' }}</small></template>
               <template v-else-if="col.key === 'spec_color'">{{ [item.spec, item.color].filter(Boolean).join(' / ') || '—' }}<small v-if="item.size" class="text-muted" style="display:block">尺码 {{ item.size }}</small></template>
-              <template v-else-if="col.key === 'unit_price'">{{ fixed2(item.unit_price) }}</template>
-              <template v-else-if="col.key === 'amount'">{{ fixed2(item.piecework_amount) }}<small v-if="item.review_status === 'pending'" class="text-muted" style="display:block">预估，审批后生效</small></template>
+              <template v-else-if="col.key === 'unit_price'">{{ $money(item.unit_price) }}</template>
+              <template v-else-if="col.key === 'amount'">{{ $money(item.piecework_amount) }}<small v-if="item.review_status === 'pending'" class="text-muted" style="display:block">预估，审批后生效</small></template>
             </td>
             <td class="fixed-col fixed-action">
               <template v-if="item.review_status === 'pending'">
@@ -533,7 +559,7 @@ onMounted(load)
       <div class="notice">同一扎可分多次报工；每行合格数默认本扎剩余件数，累计不超过本扎件数。</div>
     </div>
   </div></section>
-  <ModalDialog v-if="current" wide title="审批纠错 · 原值 / 新值对照" @close="current = null"><div class="quantity-summary"><span>原良品<strong>{{ current.good_qty }}</strong></span><span>原不良<strong>{{ current.defect_qty }}</strong></span><span>原工价<strong>{{ current.unit_price }}</strong></span><span>新计件预览<strong>{{ (Number(correction.good_qty || 0) * Number(correction.unit_price || 0)).toFixed(6) }}</strong></span></div><div v-if="error" class="notice error">{{ error }}</div><div class="form-grid"><div class="field"><label>新良品数量</label><input v-model.number="correction.good_qty" type="number" min="0"></div><div class="field"><label>新不良数量</label><input v-model.number="correction.defect_qty" type="number" min="0"></div><div class="field"><label>新生效工价</label><input v-model="correction.unit_price" inputmode="decimal"></div><div class="field"><label>实际总工时（秒）</label><input v-model.number="correction.actual_work_seconds" type="number" min="0"></div><div class="field full"><label class="required">纠错原因</label><textarea v-model="correction.reason" rows="3" placeholder="改人、改价、增量必须填写具体原因"></textarea></div></div><div class="notice">仅当前报工的生效快照会改变，不回写产品工序或其他员工报工。</div><template #footer><button class="button secondary" @click="current = null">取消</button><button v-if="canCorrect" class="button" :disabled="saving || !correction.reason" @click="saveCorrection">保存并审批</button></template></ModalDialog>
+  <ModalDialog v-if="current" wide title="审批纠错 · 原值 / 新值对照" @close="current = null"><div class="quantity-summary"><span>原良品<strong>{{ current.good_qty }}</strong></span><span>原不良<strong>{{ current.defect_qty }}</strong></span><span>原工价<strong>{{ $money(current.unit_price) }}</strong></span><span>新计件预览<strong>{{ $money(Number(correction.good_qty || 0) * Number(correction.unit_price || 0)) }}</strong></span></div><div v-if="error" class="notice error">{{ error }}</div><div class="form-grid"><div class="field"><label>新良品数量</label><input v-model.number="correction.good_qty" type="number" min="0"></div><div class="field"><label>新不良数量</label><input v-model.number="correction.defect_qty" type="number" min="0"></div><div class="field"><label>新生效工价</label><input v-model="correction.unit_price" inputmode="decimal"></div><div class="field"><label>实际总工时（秒）</label><input v-model.number="correction.actual_work_seconds" type="number" min="0"></div><div class="field full"><label class="required">纠错原因</label><textarea v-model="correction.reason" rows="3" placeholder="改人、改价、增量必须填写具体原因"></textarea></div></div><div class="notice">仅当前报工的生效快照会改变，不回写产品工序或其他员工报工。</div><template #footer><button class="button secondary" @click="current = null">取消</button><button v-if="canCorrect" class="button" :disabled="saving || !correction.reason" @click="saveCorrection">保存并审批</button></template></ModalDialog>
 </template>
 
 <style scoped>
@@ -620,11 +646,18 @@ onMounted(load)
 .report-list-table thead th { position: sticky; top: 0; z-index: 5; color: #475569; font-weight: 600; background: #f8fafc; }
 .report-list-table .fixed-col { position: sticky; z-index: 3; }
 .report-list-table thead .fixed-col { z-index: 6; }
+.report-list-table .fixed-check { left: 0; width: 40px; min-width: 40px; text-align: center; }
+.report-list-table .fixed-check input[type="checkbox"] { width: 15px; min-width: 0; height: 15px; margin: 0; padding: 0; box-shadow: none; accent-color: var(--primary); cursor: pointer; }
 .report-list-table .fixed-time { left: 0; width: 150px; min-width: 150px; }
 .report-list-table .fixed-person { left: 150px; width: 180px; min-width: 180px; }
 .report-list-table .fixed-good { left: 330px; width: 70px; min-width: 70px; }
 .report-list-table .fixed-bad { left: 400px; width: 70px; min-width: 70px; }
 .report-list-table .fixed-status { left: 470px; width: 90px; min-width: 90px; }
+.report-list-table.with-check .fixed-time { left: 40px; }
+.report-list-table.with-check .fixed-person { left: 190px; }
+.report-list-table.with-check .fixed-good { left: 370px; }
+.report-list-table.with-check .fixed-bad { left: 440px; }
+.report-list-table.with-check .fixed-status { left: 510px; }
 .report-list-table .fixed-action { right: 0; width: 240px; min-width: 240px; border-left: 1px solid #e2e8f0; }
 .report-list-table tbody tr:hover .fixed-col { background: #f8fafc; }
 .cutting-cell { display: inline-block; width: 150px; max-width: 150px; white-space: normal; word-break: break-all; line-height: 1.4; }

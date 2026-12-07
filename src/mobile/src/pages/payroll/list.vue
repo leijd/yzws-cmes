@@ -26,11 +26,11 @@
         <text class="cap">工资单</text>
       </view>
       <view class="summary-item">
-        <text class="num">¥ {{ totalNet }}</text>
+        <text class="num">{{ $money(totalNet) }}</text>
         <text class="cap">实发合计</text>
       </view>
       <view class="summary-item">
-        <text class="num unpaid">¥ {{ totalOutstanding }}</text>
+        <text class="num unpaid">{{ $money(totalOutstanding) }}</text>
         <text class="cap">未发合计</text>
       </view>
     </view>
@@ -55,12 +55,12 @@
       </view>
       <view class="row">
         <text class="label">计件</text>
-        <text class="value">¥ {{ item.piecework_amount }}（{{ item.piecework_qty }} 件）</text>
+        <text class="value">{{ $money(item.piecework_amount) }}（{{ item.piecework_qty }} 件）</text>
       </view>
       <view class="row between amounts">
-        <text>实发 ¥{{ item.net_amount }}</text>
+        <text>实发 {{ $money(item.net_amount) }}</text>
         <text v-if="Number(item.outstanding_amount) > 0" class="unpaid">
-          未发 ¥{{ item.outstanding_amount }}
+          未发 {{ $money(item.outstanding_amount) }}
         </text>
         <text v-else class="paid">已结清</text>
       </view>
@@ -216,10 +216,10 @@ onShow(() => {
 .num {
   font-size: 30rpx;
   font-weight: 700;
-  color: #2b6cb0;
+  color: #2563eb;
 }
 .num.unpaid {
-  color: #d69e2e;
+  color: #c2410c;
 }
 .cap {
   font-size: 22rpx;
@@ -256,16 +256,16 @@ onShow(() => {
   color: #718096;
 }
 .status.draft {
-  color: #d69e2e;
+  color: #c2410c;
 }
 .status.confirmed {
-  color: #2b6cb0;
+  color: #2563eb;
 }
 .status.partially_paid {
-  color: #dd6b20;
+  color: #c2410c;
 }
 .status.paid {
-  color: #38a169;
+  color: #15803d;
 }
 .label {
   color: #718096;
@@ -283,10 +283,10 @@ onShow(() => {
   color: #2d3748;
 }
 .unpaid {
-  color: #d69e2e;
+  color: #c2410c;
 }
 .paid {
-  color: #38a169;
+  color: #15803d;
   font-weight: 400;
   font-size: 24rpx;
 }

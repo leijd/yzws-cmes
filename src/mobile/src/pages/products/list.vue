@@ -25,7 +25,7 @@
         <text class="arrow">›</text>
       </view>
       <view class="row between" style="margin-top: 14rpx">
-        <text class="muted">工序 {{ p.process_count }} 道 · 理论工价 {{ p.theoretical_price }}</text>
+        <text class="muted">工序 {{ p.process_count }} 道 · 理论工价 {{ $money(p.theoretical_price) }}</text>
         <text class="muted">v{{ p.version }}</text>
       </view>
     </view>

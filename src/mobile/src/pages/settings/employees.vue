@@ -78,9 +78,12 @@
           <view class="field grow">
             <text class="field-label">出生日期</text>
             <view v-if="sensitiveReadonly" class="picker-box" style="color: #94a3b8">{{ form.birth_date || "—" }}</view>
-            <picker v-else mode="date" :value="form.birth_date" @change="form.birth_date = $event.detail.value">
-              <view class="picker-box">{{ form.birth_date || "选择日期" }}</view>
-            </picker>
+            <view v-else class="birth-row">
+              <input class="input grow" v-model.trim="birthInput" placeholder="如 2001-3-2 / 20010302" :class="{ 'input-error': birthInvalid }" @blur="commitBirthInput" @confirm="commitBirthInput" />
+              <picker mode="date" :value="form.birth_date" @change="onBirthPick">
+                <view class="picker-box birth-pick">选择</view>
+              </picker>
+            </view>
           </view>
         </view>
         <view class="row gap8">
@@ -150,7 +153,7 @@
             </view>
           </view>
           <view class="field grow">
-            <text class="field-label">基础底薪(元)</text>
+            <text class="field-label">基础底薪</text>
             <input class="input" v-model.trim="form.base_salary" type="digit" placeholder="0" />
           </view>
         </view>
@@ -588,6 +591,50 @@ const ageText = computed(() => {
   return `${a} 岁`;
 });
 
+/* ===== 出生日期手工输入（与网页版 DatePicker 同规则）：
+ * 支持 yyyyMMdd、yyyy/MM/dd、yyyy-MM-dd（月日可不补零，如 2001-3-2），
+ * 输入完成后校验日历有效性，非法输入标红并还原，保存时再次校验。 ===== */
+const birthInput = ref("");
+const birthInvalid = ref(false);
+watch(() => form.value.birth_date, (v) => { birthInput.value = v || ""; birthInvalid.value = false; });
+function normalizeBirthDate(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return "";
+  let year = 0, month = 0, day = 0;
+  let m = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
+  if (m) {
+    year = Number(m[1]); month = Number(m[2]); day = Number(m[3]);
+  } else {
+    m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(s);
+    if (!m) return null;
+    year = Number(m[1]); month = Number(m[2]); day = Number(m[3]);
+  }
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1) return null;
+  if (day > new Date(year, month, 0).getDate()) return null;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${year}-${pad(month)}-${pad(day)}`;
+}
+function commitBirthInput(): boolean {
+  const s = birthInput.value.trim();
+  if (!s) { form.value.birth_date = ""; birthInvalid.value = false; return true; }
+  const value = normalizeBirthDate(s);
+  if (value === null) {
+    birthInvalid.value = true;
+    formError.value = "出生日期无效，支持格式：yyyyMMdd、yyyy/MM/dd、yyyy-MM-dd（如 2001-3-2）";
+    return false;
+  }
+  birthInvalid.value = false;
+  formError.value = "";
+  form.value.birth_date = value;
+  birthInput.value = value;
+  return true;
+}
+function onBirthPick(e: { detail: { value: string } }) {
+  form.value.birth_date = e.detail.value;
+  birthInvalid.value = false;
+  formError.value = "";
+}
+
 /* 技能评级/单价档位选项（字典加载，失败给兜底） */
 const gradeLabels = ref(["未设置"]);
 const gradeValues = ref([""]);
@@ -804,6 +851,8 @@ async function save() {
   formError.value = "";
   const f = form.value;
   if (!f.name) { formError.value = "请填写姓名"; return; }
+  /* 出生日期手工输入校验：非法日期阻止保存 */
+  if (!sensitiveReadonly.value && !commitBirthInput()) return;
   saving.value = true;
   try {
     /* 与网页版字段全集对齐（masterdata employees 白名单） */
@@ -1050,6 +1099,10 @@ onShow(() => {
 .request-zone { border-top: 1rpx dashed #e2e8f0; margin-top: 24rpx; padding-top: 20rpx; }
 .request-title { font-size: 26rpx; font-weight: 600; color: #334155; margin-bottom: 16rpx; }
 .request-state { font-size: 24rpx; color: #64748b; background: #f8fafc; border-radius: 10rpx; padding: 14rpx 18rpx; margin-bottom: 16rpx; }
-.request-state.ok { color: #1a9e5c; background: #e6f7ee; }
+.request-state.ok { color: #15803d; background: #dcfce7; }
 .request-state.err { color: #d92d20; background: #fef2f2; }
+.birth-row { display: flex; align-items: center; gap: 12rpx; }
+.birth-row .grow { flex: 1; min-width: 0; }
+.birth-pick { padding: 0 24rpx; white-space: nowrap; color: #2563eb; }
+.input-error { border-color: #d92d20 !important; }
 </style>

@@ -58,11 +58,11 @@
       </view>
       <view class="row">
         <text class="label">工价</text>
-        <text class="value">{{ fixed2(item.unit_price) }}</text>
+        <text class="value">{{ $money(item.unit_price) }}</text>
       </view>
       <view v-if="item.piecework_amount" class="row">
         <text class="label">计件金额</text>
-        <text class="value amount">¥ {{ fixed2(item.piecework_amount) }}</text>
+        <text class="value amount">{{ $money(item.piecework_amount) }}</text>
       </view>
       <view v-if="item.review_status === 'pending'" class="actions">
         <button class="btn btn-outline btn-sm" @click="withdraw(item)">撤销</button>
@@ -121,11 +121,6 @@ const filteredItems = computed(() => {
   );
 });
 const loading = ref(false);
-function fixed2(value: unknown) {
-  const n = Number(value || 0);
-  return Number.isFinite(n) ? n.toFixed(2) : "0.00";
-}
-
 async function load() {
   if (!auth.user?.employee_id) {
     items.value = [];
@@ -209,7 +204,7 @@ onShow(() => {
   border-radius: 8rpx;
 }
 .tab.active {
-  background: #2b6cb0;
+  background: #2563eb;
   color: #fff;
 }
 .empty {
@@ -244,13 +239,13 @@ onShow(() => {
   font-size: 24rpx;
 }
 .status.pending {
-  color: #d69e2e;
+  color: #c2410c;
 }
 .status.approved {
-  color: #38a169;
+  color: #15803d;
 }
 .status.rejected {
-  color: #e53e3e;
+  color: #b91c1c;
 }
 .status.withdrawn {
   color: #6941c6;
@@ -263,7 +258,7 @@ onShow(() => {
   color: #2d3748;
 }
 .amount {
-  color: #38a169;
+  color: #15803d;
   font-weight: 600;
 }
 </style>

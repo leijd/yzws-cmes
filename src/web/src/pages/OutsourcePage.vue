@@ -285,8 +285,8 @@ const itemOptions = computed(() => (detail.value?.items || []).map((i: any) => (
       <div class="table-wrap"><table><thead><tr><th>结算单号</th><th>委外单</th><th>对方</th><th>方向</th><th>合格数</th><th>单价</th><th>金额</th><th>扣款</th><th>状态</th><th>操作</th></tr></thead>
         <tbody><tr v-for="s in settlements" :key="s.id">
           <td><strong>{{ s.settlement_no }}</strong></td><td>{{ s.order_no || '—' }}</td><td>{{ s.partner_name || '—' }}</td>
-          <td>{{ s.direction === 'payable' ? '应付' : '应收' }}</td><td>{{ s.qualified_qty }}</td><td>{{ s.unit_price }}</td>
-          <td>{{ s.amount }}</td><td>{{ s.deduction_amount }}</td>
+          <td>{{ s.direction === 'payable' ? '应付' : '应收' }}</td><td>{{ s.qualified_qty }}</td><td>{{ $money(s.unit_price) }}</td>
+          <td>{{ $money(s.amount) }}</td><td>{{ $money(s.deduction_amount) }}</td>
           <td><span class="status" :class="s.status">{{ settleStatus[s.status] || s.status }}</span></td>
           <td>
             <button v-if="canSettle && s.status === 'draft'" class="button link" @click="settleAction(s, 'confirm')">确认</button>
@@ -365,7 +365,7 @@ const itemOptions = computed(() => (detail.value?.items || []).map((i: any) => (
         <button class="button link" @click="detailTab = 'settle'">结算</button>
       </div>
       <div v-if="detailTab === 'items'" class="table-wrap"><table><thead><tr><th>工序/说明</th><th>委外数</th><th>单价</th><th>回货</th><th>返修</th><th>次品</th></tr></thead>
-        <tbody><tr v-for="i in detail.items" :key="i.id"><td>{{ i.process_name || i.segment || '整单' }}</td><td>{{ i.qty }}</td><td>{{ i.unit_price ?? '—' }}</td><td>{{ i.returned_qty }}</td><td>{{ i.rework_qty }}</td><td>{{ i.defect_qty }}</td></tr></tbody></table></div>
+        <tbody><tr v-for="i in detail.items" :key="i.id"><td>{{ i.process_name || i.segment || '整单' }}</td><td>{{ i.qty }}</td><td>{{ i.unit_price ? $money(i.unit_price) : '—' }}</td><td>{{ i.returned_qty }}</td><td>{{ i.rework_qty }}</td><td>{{ i.defect_qty }}</td></tr></tbody></table></div>
       <div v-if="detailTab === 'flows'" class="table-wrap"><table><thead><tr><th>类型</th><th>物料</th><th>数量</th><th>日期</th><th>单号</th><th>状态</th></tr></thead>
         <tbody><tr v-for="f in detail.flows" :key="f.id"><td>{{ f.flow_type === 'issue' ? '发料' : '回货' }}</td><td>{{ f.material_name }}</td><td>{{ f.qty }}</td><td>{{ f.flow_date }}</td><td>{{ f.voucher_no || '—' }}</td><td>{{ f.status }}</td></tr></tbody></table><PageState :empty="!detail.flows.length" /></div>
       <div v-if="detailTab === 'progress'">
@@ -380,7 +380,7 @@ const itemOptions = computed(() => (detail.value?.items || []).map((i: any) => (
           <tbody><tr v-for="pr in detail.projections" :key="pr.id"><td>{{ formatTime(pr.reported_at) }}</td><td>{{ pr.completed_qty }}</td><td>{{ pr.in_process_qty }}</td><td>{{ pr.quality_pass_qty }}</td><td>{{ pr.stage_note || '—' }}</td><td>{{ pr.reported_by || '对方同步' }}</td></tr></tbody></table><PageState :empty="!detail.projections.length" /></div>
       </div>
       <div v-if="detailTab === 'settle'" class="table-wrap"><table><thead><tr><th>结算单号</th><th>合格数</th><th>单价</th><th>金额</th><th>扣款</th><th>状态</th></tr></thead>
-        <tbody><tr v-for="s in detail.settlements" :key="s.id"><td>{{ s.settlement_no }}</td><td>{{ s.qualified_qty }}</td><td>{{ s.unit_price }}</td><td>{{ s.amount }}</td><td>{{ s.deduction_amount }}</td><td>{{ settleStatus[s.status] }}</td></tr></tbody></table><PageState :empty="!detail.settlements.length" /></div>
+        <tbody><tr v-for="s in detail.settlements" :key="s.id"><td>{{ s.settlement_no }}</td><td>{{ s.qualified_qty }}</td><td>{{ $money(s.unit_price) }}</td><td>{{ $money(s.amount) }}</td><td>{{ $money(s.deduction_amount) }}</td><td>{{ settleStatus[s.status] }}</td></tr></tbody></table><PageState :empty="!detail.settlements.length" /></div>
     </ModalDialog>
 
     <!-- 发料/回货 -->

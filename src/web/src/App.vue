@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from './api'
 import { confirmLogout } from './session'
+import { setMoneyRegion } from './money'
 import { nav, defaultHiddenPaths } from './nav'
 import ToastHost from './components/ToastHost.vue'
 import GuideAssistant from './components/GuideAssistant.vue'
@@ -61,10 +62,11 @@ async function loadPermissions() {
     /* 外壳信息的请求失败不弹提示，由各业务页自行处理 */
     const [permissionData, me] = await Promise.all([
       api<{ actions: Record<string, boolean> }>('/me/permissions', {}, { silent: true }),
-      api<{ user: { login_name: string; employee_name?: string | null } }>('/me', {}, { silent: true }),
+      api<{ user: { login_name: string; employee_name?: string | null }; tenant?: { region?: string | null } }>('/me', {}, { silent: true }),
     ])
     permissions.value = permissionData.actions
     currentUserName.value = me.user.employee_name || me.user.login_name
+    setMoneyRegion(me.tenant?.region)
     void loadReminders()
   } catch {
     permissions.value = {}

@@ -365,9 +365,20 @@ function buildPayload() {
   }
   return payload
 }
+/* 出生日期有效性校验：DatePicker 手工输入支持 yyyyMMdd / yyyy/MM/dd / yyyy-MM-dd（月日可不补零），
+ * 合法值已归一化为 yyyy-MM-dd；此处兜底拦截非法日期，避免误存。 */
+function isValidBirthDate(value: string) {
+  if (!value) return true
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!m) return false
+  const year = Number(m[1]); const month = Number(m[2]); const day = Number(m[3])
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1) return false
+  return day <= new Date(year, month, 0).getDate()
+}
 async function save() {
   if (!canEditEmployee.value) return fail()
   if (!form.name.trim() || (editing.value && !form.code.trim())) { error.value = '姓名为必填项，编辑时工号不能为空'; return }
+  if (!isValidBirthDate(form.birth_date)) { error.value = '出生日期无效，支持格式：yyyyMMdd、yyyy/MM/dd、yyyy-MM-dd（如 2001-3-2）'; return }
   saving.value = true; error.value = ''; notice.value = ''
   try {
     if (editing.value) {
@@ -493,7 +504,7 @@ watch(ready, loaded => {
         <div class="field"><label>生产线</label><input :value="selfProfile.production_line || '—'" disabled></div>
         <div class="field"><label>技能评级</label><input :value="selfGrade" disabled></div>
         <div class="field"><label>工资模式</label><input :value="selfProfile.pay_mode === 'monthly' ? '月薪' : selfProfile.pay_mode === 'piecework' ? '计件' : '—'" disabled></div>
-        <div class="field"><label>基础底薪(元)</label><input :value="selfProfile.base_salary ?? '—'" disabled></div>
+        <div class="field"><label>基础底薪</label><input :value="$money(selfProfile.base_salary)" disabled></div>
         <div class="field"><label>单价档位</label><input :value="selfRate" disabled></div>
         <div class="field"><label>银行卡号</label><input :value="selfProfile.bank_card || '—'" disabled></div>
         <div class="field"><label>开户行</label><input :value="selfProfile.bank_name || '—'" disabled></div>
@@ -533,7 +544,7 @@ watch(ready, loaded => {
         <div class="field"><label>生产线</label><FilterSelect v-model="form.production_line" :options="lineOptions" placeholder="请选择"/></div>
         <div class="field"><label>技能评级</label><FilterSelect v-model="form.skill_grade" :options="gradeOptions"/></div>
         <div class="field"><label>工资模式</label><div style="display:flex;gap:18px;align-items:center;height:38px"><label v-for="o in modeOptions" :key="o.value"><input v-model="form.pay_mode" type="radio" :value="o.value"> {{ o.label }}</label></div></div>
-        <div class="field"><label>基础底薪(元)</label><input v-model="form.base_salary" inputmode="decimal" placeholder="计件员工填 0"></div>
+        <div class="field"><label>基础底薪</label><input v-model="form.base_salary" inputmode="decimal" placeholder="计件员工填 0"></div>
         <div class="field"><label>单价档位</label><FilterSelect v-model="form.rate_level" :options="rateOptions"/></div>
         <div class="field"><label>银行卡号 <button v-if="isMasked('bank_card')" class="eye-btn" type="button" title="授权查看明文" @click="openReveal('bank_card')"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></button></label><input v-model.trim="form.bank_card" :placeholder="editing && !isSelf ? '已设置，留空则不修改' : '发薪使用'"></div>
         <div class="field"><label>开户行 <button v-if="isMasked('bank_name')" class="eye-btn" type="button" title="授权查看明文" @click="openReveal('bank_name')"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></button></label><input v-model.trim="form.bank_name" :placeholder="editing && !isSelf ? '已设置，留空则不修改' : '如 工行'"></div>

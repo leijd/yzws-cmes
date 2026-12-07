@@ -84,7 +84,7 @@
               </view>
               <text class="muted">{{ s.order_no || s.outsourcing_order_no || "—" }} · {{ s.direction === "payable" ? "应付" : "应收" }}</text>
             </view>
-            <text class="num" style="font-size: 34rpx">{{ Number(s.amount || 0) }}</text>
+            <text class="num" style="font-size: 34rpx">{{ $money(s.amount) }}</text>
           </view>
           <view class="actions" v-if="canSettle">
             <button v-if="s.status === 'draft'" class="btn btn-solid btn-sm" @click="settleAction(s, 'confirm')">确认</button>

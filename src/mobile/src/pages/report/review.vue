@@ -7,9 +7,20 @@
 
     <view v-if="!loading && !filteredItems.length" class="empty">没有待审批的报工</view>
 
-    <view v-for="item in filteredItems" :key="item.id" class="card">
+    <view v-if="reviewableItems.length" class="batch-bar">
+      <view class="batch-left" @click="toggleSelectAll">
+        <view class="checkbox" :class="{ on: allSelected }">{{ allSelected ? "✓" : "" }}</view>
+        <text class="batch-text">全选（可审批 {{ reviewableItems.length }} 条）</text>
+      </view>
+      <text v-if="selectedIds.length" class="batch-text">已选 {{ selectedIds.length }} 条</text>
+    </view>
+
+    <view v-for="item in filteredItems" :key="item.id" class="card" @click="item.can_review && toggleSelect(item.id)">
       <view class="row between">
-        <text class="process">{{ item.process_name }}</text>
+        <view class="row" style="align-items: center; gap: 14rpx">
+          <view v-if="item.can_review" class="checkbox" :class="{ on: selectedIds.includes(item.id) }" @click.stop="toggleSelect(item.id)">{{ selectedIds.includes(item.id) ? "✓" : "" }}</view>
+          <text class="process">{{ item.process_name }}</text>
+        </view>
         <text class="qty">合格 {{ item.good_qty }} / 次品 {{ item.defect_qty }}</text>
       </view>
       <view class="row">
@@ -38,17 +49,21 @@
       </view>
       <view class="row">
         <text class="label">工价</text>
-        <text class="value">{{ fixed2(item.unit_price) }}</text>
+        <text class="value">{{ $money(item.unit_price) }}</text>
       </view>
       <view v-if="item.piecework_amount" class="row">
         <text class="label">计件金额</text>
-        <text class="value amount">¥ {{ fixed2(item.piecework_amount) }}</text>
+        <text class="value amount">{{ $money(item.piecework_amount) }}</text>
       </view>
       <view v-if="item.can_review" class="actions">
         <button class="reject" size="mini" @click="reject(item.id)">驳回</button>
         <button class="approve" size="mini" @click="approve(item.id)">通过</button>
       </view>
       <view v-else class="hint">仅该员工所属产线的线长可审批此报工</view>
+    </view>
+
+    <view v-if="selectedIds.length" class="batch-footer">
+      <button class="approve batch-btn" :disabled="batchSaving" @click="batchApprove">{{ batchSaving ? "批量通过中…" : `批量通过（${selectedIds.length}）` }}</button>
     </view>
   </view>
 </template>
@@ -93,9 +108,49 @@ const filteredItems = computed(() => {
   );
 });
 const loading = ref(false);
-function fixed2(value: unknown) {
-  const n = Number(value || 0);
-  return Number.isFinite(n) ? n.toFixed(2) : "0.00";
+/* ===== 批量审核：多选可审批报工一次通过（与网页版批量审批同一接口） ===== */
+const selectedIds = ref<string[]>([]);
+const batchSaving = ref(false);
+const reviewableItems = computed(() => items.value.filter((item) => item.can_review));
+const allSelected = computed(() => reviewableItems.value.length > 0 && reviewableItems.value.every((item) => selectedIds.value.includes(item.id)));
+function toggleSelect(id: string) {
+  const index = selectedIds.value.indexOf(id);
+  if (index >= 0) selectedIds.value.splice(index, 1);
+  else selectedIds.value.push(id);
+}
+function toggleSelectAll() {
+  selectedIds.value = allSelected.value ? [] : reviewableItems.value.map((item) => item.id);
+}
+async function batchApprove() {
+  const ids = selectedIds.value.filter((id) => reviewableItems.value.some((item) => item.id === id));
+  if (!ids.length) return;
+  const confirm = await new Promise<boolean>((resolve) => {
+    uni.showModal({
+      title: "批量通过报工",
+      content: `确认批量通过选中的 ${ids.length} 条报工？通过后计入有效产量与计件工资。`,
+      success: (res) => resolve(!!res.confirm),
+      fail: () => resolve(false),
+    });
+  });
+  if (!confirm) return;
+  batchSaving.value = true;
+  try {
+    const res = await request<{ total: number; succeeded: number; failed: number }>("/report-reviews/batch-approve", {
+      method: "POST",
+      idempotency: true,
+      data: { ids },
+    });
+    uni.showToast({
+      title: res.failed ? `成功${res.succeeded}条 失败${res.failed}条` : `已通过${res.succeeded}条`,
+      icon: "none",
+    });
+    selectedIds.value = [];
+    load();
+  } catch {
+    // 错误已 toast
+  } finally {
+    batchSaving.value = false;
+  }
 }
 
 async function load() {
@@ -105,6 +160,7 @@ async function load() {
       silent: true,
     });
     items.value = res.items || [];
+    selectedIds.value = selectedIds.value.filter((id) => items.value.some((item) => item.id === id && item.can_review));
   } catch {
     items.value = [];
   } finally {
@@ -205,7 +261,7 @@ onShow(() => {
   color: #2d3748;
 }
 .amount {
-  color: #38a169;
+  color: #15803d;
   font-weight: 600;
 }
 .actions {
@@ -214,19 +270,64 @@ onShow(() => {
   gap: 20rpx;
   margin-top: 16rpx;
 }
+/* 与系统配色方案一致：主操作蓝底白字，次操作白底蓝字描边 */
 .approve {
-  background: #38a169;
+  background: #2563eb;
   color: #fff;
+  border: none;
+}
+.approve::after {
+  border: none;
 }
 .reject {
   background: #fff;
-  color: #e53e3e;
-  border: 1px solid #feb2b2;
+  color: #1d4ed8;
+  border: 1px solid #2563eb;
 }
 .hint {
   margin-top: 16rpx;
   font-size: 22rpx;
   color: #c05621;
   text-align: right;
+}
+.checkbox {
+  width: 36rpx;
+  height: 36rpx;
+  border: 2rpx solid #cbd5e0;
+  border-radius: 8rpx;
+  background: #fff;
+  color: #fff;
+  font-size: 26rpx;
+  line-height: 36rpx;
+  text-align: center;
+  flex-shrink: 0;
+}
+.checkbox.on {
+  background: #2563eb;
+  border-color: #2563eb;
+}
+.batch-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12rpx 8rpx 20rpx;
+}
+.batch-left {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+}
+.batch-text {
+  font-size: 24rpx;
+  color: #718096;
+}
+.batch-footer {
+  position: sticky;
+  bottom: 0;
+  padding: 16rpx 0 24rpx;
+  background: linear-gradient(180deg, rgba(245, 247, 250, 0) 0%, #f5f7fa 30%);
+}
+.batch-btn {
+  width: 100%;
 }
 </style>

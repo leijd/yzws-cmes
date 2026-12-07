@@ -8,7 +8,7 @@
         <view class="row between">
           <view class="col grow">
             <text class="title">订单汇总</text>
-            <text class="muted">客户单价 {{ money(summary.customer_unit_price) }} · 出厂单价 {{ money(summary.external_unit_price) }}</text>
+            <text class="muted">客户单价 {{ $money(summary.customer_unit_price) }} · 出厂单价 {{ $money(summary.external_unit_price) }}</text>
           </view>
         </view>
         <view class="row" style="margin-top: 24rpx; gap: 24rpx">
@@ -27,11 +27,11 @@
         </view>
         <view class="kv" style="margin-top: 24rpx">
           <text class="k">已出货金额（客户价）</text>
-          <text class="v strong">{{ money(summary.customer_amount) }}</text>
+          <text class="v strong">{{ $money(summary.customer_amount) }}</text>
         </view>
         <view class="kv">
           <text class="k">已出货金额（出厂价）</text>
-          <text class="v strong">{{ money(summary.factory_amount) }}</text>
+          <text class="v strong">{{ $money(summary.factory_amount) }}</text>
         </view>
       </view>
 
@@ -102,11 +102,6 @@ const form = ref({
   external_unit_price: "",
   reason: "",
 });
-
-function money(v: string | undefined): string {
-  const n = Number(v);
-  return Number.isFinite(n) ? n.toFixed(2) : "--";
-}
 
 async function load() {
   loading.value = true;

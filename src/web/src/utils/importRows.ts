@@ -1,3 +1,5 @@
+import { money } from '../money'
+
 export interface ImportRow {
   row_no: number | string
   product_code?: string
@@ -48,7 +50,7 @@ export function groupImportRows(rows: ImportRow[]): ImportRow[] {
     const process = String(row.process_name ?? '').trim()
     const price = String(row.unit_price ?? '').trim() || '—'
     const ratio = String(row.report_ratio ?? '1').trim() || '1'
-    item.processes.push(`${process}(${price})(${ratio})`)
+    item.processes.push(`${process}(${price === '—' ? price : money(price)})(${ratio})`)
     item.prices.push(price)
     item.ratios.push(ratio)
     const description = String(row.description ?? '').trim()

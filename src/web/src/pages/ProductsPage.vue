@@ -15,10 +15,44 @@ import ImageHoverPreview from '../components/ImageHoverPreview.vue'
 import FilterSelect from '../components/FilterSelect.vue'
 
 const processOptions = computed(() => processes.value.map(p => ({ value: p.id, label: `${p.process_code} · ${p.name}` })))
+/* 选择工序弹窗：按产品类型 / 款式筛选后的工序列表（服务端过滤），pickerKnown 缓存已见过的工序供确定添加时取数 */
+const pickerProcesses = ref<any[]>([])
+const pickerKnown = ref<Record<string, any>>({})
+const pickerProductId = ref('')
+const pickerStyle = ref('')
+const pickerFilterLoading = ref(false)
+const pickerProductOptions = computed(() => products.value.map(p => ({ value: p.id, label: `${p.name}${p.product_code ? ' · ' + p.product_code : ''}` })))
+const pickerStyleOptions = computed(() => {
+  const seen = new Set<string>()
+  for (const p of products.value) {
+    for (const s of String(p.style_no || '').split('、')) {
+      const v = s.trim()
+      if (v) seen.add(v)
+    }
+  }
+  return [...seen].map(v => ({ value: v, label: v }))
+})
 const availableProcessOptions = computed(() => {
   const kw = processPickerKeyword.value.trim().toLowerCase()
-  return processOptions.value.filter(o => !kw || o.label.toLowerCase().includes(kw))
+  return pickerProcesses.value
+    .map(p => ({ value: p.id, label: `${p.process_code} · ${p.name}` }))
+    .filter(o => !kw || o.label.toLowerCase().includes(kw))
 })
+async function loadPickerProcesses() {
+  pickerFilterLoading.value = true
+  try {
+    const qs = new URLSearchParams()
+    if (pickerProductId.value) qs.set('product_id', pickerProductId.value)
+    if (pickerStyle.value) qs.set('style', pickerStyle.value)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    const data = await api<{ items: any[] }>(`/process-definitions${suffix}`)
+    pickerProcesses.value = data.items || []
+    const known = { ...pickerKnown.value }
+    for (const p of pickerProcesses.value) known[p.id] = p
+    pickerKnown.value = known
+  } catch { pickerProcesses.value = processes.value } finally { pickerFilterLoading.value = false }
+}
+function onPickerFilterChange() { void loadPickerProcesses() }
 const orderOptions = computed(() => projects.value.map(p => ({ value: p.id, label: `${p.project_code} · ${p.product_name || p.style_no || '未命名订单'}` })))
 
 const tab = ref<'products' | 'processes' | 'topology'>('products')
@@ -317,8 +351,11 @@ function openProcessPicker() {
   if (!canProductWrite.value) { error.value = '当前账号没有工序写入权限，无法添加工序'; return }
   processPickerKeyword.value = ''
   processPickerSelected.value = []
+  pickerProductId.value = ''
+  pickerStyle.value = ''
   error.value = ''
   processPickerOpen.value = true
+  void loadPickerProcesses()
 }
 async function createProcessFromPicker() {
   if (!canProcessWrite.value) { error.value = '当前账号没有工序写入权限，无法新建工序'; return }
@@ -335,6 +372,7 @@ async function createProcessFromPicker() {
       }),
     })
     await load()
+    await loadPickerProcesses()
     if (!processPickerSelected.value.includes(created.id)) processPickerSelected.value.push(created.id)
     pickerNewForm.name = ''; pickerNewForm.process_code = ''
     processPickerKeyword.value = ''
@@ -347,7 +385,7 @@ function toggleProcessPick(id: string, checked: boolean) {
   if (!checked) processPickerSelected.value = processPickerSelected.value.filter(v => v !== id)
 }
 function confirmProcessPicker() {
-  const chosen = processes.value.filter(p => processPickerSelected.value.includes(p.id))
+  const chosen = processPickerSelected.value.map(id => pickerKnown.value[id] || processes.value.find(p => p.id === id)).filter(Boolean)
   if (!chosen.length) { error.value = '请至少选择一个工序'; return }
   mutate(() => {
     const layer = nodes.value.length ? Math.max(...nodes.value.map(n => n.node_y)) + NODE_H + 40 : 40
@@ -615,7 +653,7 @@ onUnmounted(() => {
 
   <section class="panel"><div class="tabs"><button :class="{ active: tab === 'products' }" @click="tab = 'products'">产品资料</button><button :class="{ active: tab === 'processes' }" @click="tab = 'processes'">工序库</button></div><div class="toolbar"><input v-model="productKeyword" class="search-input" placeholder="搜索款号或产品名称" @keyup.enter="applyProductSearch"><button class="button secondary" @click="applyProductSearch">检索</button><span class="spacer"></span><button v-if="canImport" class="button secondary" @click="openImport">导入工序表</button><button class="button secondary" @click="load">刷新</button></div><PageState :loading="loading" />
     <div v-if="!loading && tab === 'products'">
-      <div class="table-wrap"><table><thead><tr><th>图片</th><th>产品名称/款号</th><th>工序数</th><th>理论工价</th><th>版本</th><th>状态</th><th>配置人</th><th>操作</th></tr></thead><tbody><tr v-for="product in pagedProducts" :key="product.id"><td><ImageHoverPreview :attachment-id="product.image_attachment_id"><ProductImage :attachment-id="product.image_attachment_id" :width="52" :height="52" /></ImageHoverPreview></td><td><strong>{{ product.name }}</strong><small class="text-muted" style="display:block">{{ product.product_code }}<span v-if="product.short_code"> · {{ product.short_code }}</span>{{ product.style_no ? ` · ${product.style_no}` : '' }}</small></td><td>{{ product.process_count }}</td><td class="money">¥ {{ fmtPrice(product.theoretical_price) }}</td><td>v{{ product.version }}</td><td><span class="status" :class="product.status">{{ statusText[product.status] }}</span></td><td :title="product.configured_at ? new Date(product.configured_at/1000).toLocaleString('zh-CN') : ''">{{ product.configurer_name || '—' }}</td><td><RouterLink class="button link" :to="`/products/${product.id}`">资料/图片</RouterLink><button v-if="canProductWrite" class="button link" @click="editRoutes(product)">配置工序</button></td></tr></tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>图片</th><th>产品名称/款号</th><th>工序数</th><th>理论工价</th><th>版本</th><th>状态</th><th>配置人</th><th>操作</th></tr></thead><tbody><tr v-for="product in pagedProducts" :key="product.id"><td><ImageHoverPreview :attachment-id="product.image_attachment_id"><ProductImage :attachment-id="product.image_attachment_id" :width="52" :height="52" /></ImageHoverPreview></td><td><strong>{{ product.name }}</strong><small class="text-muted" style="display:block">{{ product.product_code }}<span v-if="product.short_code"> · {{ product.short_code }}</span>{{ product.style_no ? ` · ${product.style_no}` : '' }}</small></td><td>{{ product.process_count }}</td><td class="money">{{ $money(product.theoretical_price) }}</td><td>v{{ product.version }}</td><td><span class="status" :class="product.status">{{ statusText[product.status] }}</span></td><td :title="product.configured_at ? new Date(product.configured_at/1000).toLocaleString('zh-CN') : ''">{{ product.configurer_name || '—' }}</td><td><RouterLink class="button link" :to="`/products/${product.id}`">资料/图片</RouterLink><button v-if="canProductWrite" class="button link" @click="editRoutes(product)">配置工序</button></td></tr></tbody></table></div>
       <PageState :empty="!filteredProducts.length" />
       <div v-if="filteredProducts.length" class="table-pager">
         <span class="pager-info">共 {{ filteredProducts.length }} 条 · 第 {{ productPage }} / {{ productPageCount }} 页</span>
@@ -636,7 +674,7 @@ onUnmounted(() => {
           <td class="inline-actions"><button class="button link" :disabled="saving" @click="saveProcess">保存</button><button class="button link" @click="cancelProcessRow">取消</button></td>
         </tr>
         <tr v-else>
-          <td>{{ process.process_code }}</td><td>{{ process.name }}</td><td>{{ fmtPrice(process.default_unit_price) }}</td><td>{{ fmtRatio(process.default_report_ratio) }}</td><td>{{ process.standard_work_seconds }}</td><td><span class="status active">{{ statusText[process.status] }}</span></td>
+          <td>{{ process.process_code }}</td><td>{{ process.name }}</td><td>{{ $money(process.default_unit_price) }}</td><td>{{ fmtRatio(process.default_report_ratio) }}</td><td>{{ process.standard_work_seconds }}</td><td><span class="status active">{{ statusText[process.status] }}</span></td>
           <td><button v-if="canProcessWrite" class="button link" @click="startEditProcess(process)">编辑</button><button v-if="canProcessWrite" class="button link text-danger" @click="deleteProcess(process)">删除</button></td>
         </tr>
       </template>
@@ -676,7 +714,7 @@ onUnmounted(() => {
       <button class="button secondary" style="padding:2px 10px" @click="historyDetailGrouped = !historyDetailGrouped">{{ historyDetailGrouped ? '查看逐行数据' : '查看聚合数据' }}</button>
     </div>
     <div v-if="historyDetailGrouped" class="table-wrap check-preview" style="max-height:32vh;overflow:auto"><table><thead><tr><th>行号</th><th>产品名称</th><th>款号</th><th>款式</th><th>工序号</th><th>工序名称</th><th>工序描述</th></tr></thead><tbody><tr v-for="(row, index) in groupedHistoryDetailSuccess" :key="index"><td>{{ row.row_no }}</td><td>{{ row.product_name }}</td><td>{{ row.product_code }}</td><td>{{ row.style_name }}</td><td>{{ row.sequence_no }}</td><td class="process-cell">{{ row.process_name }}</td><td>{{ row.description }}</td></tr></tbody></table><PageState :empty="!groupedHistoryDetailSuccess.length" /></div>
-    <div v-else class="table-wrap check-preview" style="max-height:32vh;overflow:auto"><table><thead><tr><th>行号</th><th>产品名称</th><th>款号</th><th>款式</th><th>工序号</th><th>工序名称</th><th>单价</th><th>工序描述</th></tr></thead><tbody><tr v-for="(row, index) in historyDetailSuccess" :key="index"><td>{{ row.row_no }}</td><td>{{ row.product_name }}</td><td>{{ row.product_code }}</td><td>{{ row.style_name }}</td><td>{{ row.sequence_no }}</td><td>{{ row.process_name }}</td><td>{{ row.unit_price }}</td><td>{{ row.description }}</td></tr></tbody></table><PageState :empty="!historyDetailSuccess.length" /></div>
+    <div v-else class="table-wrap check-preview" style="max-height:32vh;overflow:auto"><table><thead><tr><th>行号</th><th>产品名称</th><th>款号</th><th>款式</th><th>工序号</th><th>工序名称</th><th>单价</th><th>工序描述</th></tr></thead><tbody><tr v-for="(row, index) in historyDetailSuccess" :key="index"><td>{{ row.row_no }}</td><td>{{ row.product_name }}</td><td>{{ row.product_code }}</td><td>{{ row.style_name }}</td><td>{{ row.sequence_no }}</td><td>{{ row.process_name }}</td><td>{{ $money(row.unit_price) }}</td><td>{{ row.description }}</td></tr></tbody></table><PageState :empty="!historyDetailSuccess.length" /></div>
     <div class="toolbar" style="padding:0;border:0;margin-top:12px"><strong class="text-danger">失败记录（{{ historyDetailFailed.length }}）</strong></div>
     <div class="table-wrap check-preview" style="max-height:24vh;overflow:auto"><table><thead><tr><th>行号</th><th>字段</th><th>错误</th><th>原值</th></tr></thead><tbody><tr v-for="(row, index) in historyDetailFailed" :key="index"><td>{{ row.row_no }}</td><td>{{ row.field }}</td><td class="text-danger">{{ row.message }}</td><td>{{ row.raw_value }}</td></tr></tbody></table><PageState :empty="!historyDetailFailed.length" /></div>
     <template #footer>
@@ -688,7 +726,10 @@ onUnmounted(() => {
   <ModalDialog v-if="processPickerOpen" wide title="选择工序" @close="processPickerOpen = false">
     <div class="process-picker-toolbar">
       <input v-model.trim="processPickerKeyword" class="search-input" placeholder="检索工序编号或名称">
-      <span class="text-muted">可多选，可新建工序</span>
+      <FilterSelect v-model="pickerProductId" :options="pickerProductOptions" placeholder="按产品类型筛选" class="picker-filter" @change="onPickerFilterChange"/>
+      <FilterSelect v-model="pickerStyle" :options="pickerStyleOptions" placeholder="按款式筛选" class="picker-filter" @change="onPickerFilterChange"/>
+      <span v-if="pickerFilterLoading" class="text-muted">筛选中…</span>
+      <span v-else class="text-muted">可多选，可新建工序</span>
       <button v-if="canProcessWrite" class="button secondary" @click="pickerNewOpen = !pickerNewOpen">{{ pickerNewOpen ? '收起新建' : '+ 新建工序' }}</button>
     </div>
     <div v-if="pickerNewOpen" class="picker-new-form">
@@ -752,7 +793,7 @@ onUnmounted(() => {
           <rect class="node-box" :width="NODE_W" :height="NODE_H" rx="8" />
           <text class="node-code" x="10" y="18">{{ n.code || '工序' }}</text>
           <text class="node-name" x="10" y="40">{{ n.name }}</text>
-          <text class="node-meta" x="10" y="60">¥{{ n.unit_price }}</text>
+          <text class="node-meta" x="10" y="60">{{ $money(n.unit_price) }}</text>
           <circle v-if="isParallel(n)" class="node-flag" :cx="NODE_W-12" cy="12" r="5" />
           <text v-if="n.is_critical" class="node-star" :x="NODE_W-26" y="17">★</text>
         </g>
@@ -865,6 +906,7 @@ onUnmounted(() => {
 .ctx-menu button.text-danger{color:#d92d20}
 .process-picker-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
 .process-picker-toolbar .search-input{flex:1;min-width:240px}
+.process-picker-toolbar .picker-filter{width:200px;min-width:160px}
 .picker-new-form{border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px;background:var(--panel-soft,#f8fafc)}
 .picker-new-row{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:8px}
 .picker-new-row label{flex:1;min-width:180px;font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px}

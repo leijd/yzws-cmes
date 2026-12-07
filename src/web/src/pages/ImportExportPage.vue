@@ -25,7 +25,7 @@ const saving = ref(false)
 const uploading = ref(false)
 const error = ref('')
 const notice = ref('')
-const exportForm = reactive({ job_type: 'employees', period: new Date().toISOString().slice(0, 7) })
+const exportForm = reactive({ job_type: 'employees', period: new Date().toISOString().slice(0, 7), start_date: '', end_date: '', format: 'csv' })
 const importForm = reactive({ job_type: 'employees', customer_code: '', customer_name: '', template_id: '', file_format: 'xlsx' })
 const templates = ref<any[]>([])
 const importAccept = computed(() => importForm.job_type === 'product_process_sheet' ? '.xlsx,.xls' : '.csv,text/csv')
@@ -54,8 +54,14 @@ async function load() {
 async function createExport() {
   saving.value = true; error.value = ''
   try {
-    const filter = exportForm.job_type === 'wages' ? { period: exportForm.period } : {}
-    await api('/export-jobs', { method: 'POST', body: JSON.stringify({ job_type: exportForm.job_type, format: 'csv', filter_snapshot: filter }) })
+    let filter: Record<string, string> = {}
+    if (exportForm.job_type === 'wages') filter = { period: exportForm.period }
+    if (exportForm.job_type === 'wage_reconciliation') {
+      filter = exportForm.start_date && exportForm.end_date
+        ? { start_date: exportForm.start_date, end_date: exportForm.end_date }
+        : { period: exportForm.period }
+    }
+    await api('/export-jobs', { method: 'POST', body: JSON.stringify({ job_type: exportForm.job_type, format: exportForm.format, filter_snapshot: filter }) })
     notice.value = '导出已生成'; await load()
   } catch (e) { error.value = (e as Error).message } finally { saving.value = false }
 }
@@ -65,8 +71,9 @@ async function download(item: any) {
     if (!response.ok) throw new Error('下载失败')
     const blob = await response.blob()
     const url = URL.createObjectURL(blob)
+    const ext = (response.headers.get('content-type') || '').includes('spreadsheetml') ? 'xlsx' : 'csv'
     const link = document.createElement('a')
-    link.href = url; link.download = `${item.job_type}-${item.id}.csv`; link.click()
+    link.href = url; link.download = `${item.job_type}-${item.id}.${ext}`; link.click()
     URL.revokeObjectURL(url)
   } catch (e) { error.value = (e as Error).message }
 }
@@ -234,8 +241,14 @@ onMounted(async () => {
 
     <div v-if="!loading && tab === 'export'" class="panel-body">
       <div class="form-grid">
-        <div class="field"><label>导出类型</label><FilterSelect v-model="exportForm.job_type" :options="[{value:'employees',label:'员工档案'},{value:'wages',label:'工资数据'}]"/></div>
+        <div class="field"><label>导出类型</label><FilterSelect v-model="exportForm.job_type" :options="[{value:'employees',label:'员工档案'},{value:'wages',label:'工资数据'},{value:'wage_reconciliation',label:'工作薪酬对账明细'}]"/></div>
         <div class="field" v-if="exportForm.job_type === 'wages'"><label>工资期间</label><input v-model.trim="exportForm.period" placeholder="YYYY-MM"></div>
+        <template v-if="exportForm.job_type === 'wage_reconciliation'">
+          <div class="field"><label>账期（不选日期时生效）</label><input v-model.trim="exportForm.period" placeholder="YYYY-MM"></div>
+          <div class="field"><label>起始日期</label><input v-model="exportForm.start_date" type="date"></div>
+          <div class="field"><label>结束日期</label><input v-model="exportForm.end_date" type="date"></div>
+          <div class="field"><label>格式</label><FilterSelect v-model="exportForm.format" :options="[{value:'xlsx',label:'XLSX（总账+明细账）'},{value:'csv',label:'CSV（明细账）'}]"/></div>
+        </template>
         <div class="field full"><button v-if="canWrite" class="button" :disabled="saving" @click="createExport">创建导出</button></div>
       </div>
       <div class="table-wrap"><table><thead><tr><th>类型</th><th>状态</th><th>进度</th><th>创建时间</th><th>操作</th></tr></thead><tbody><tr v-for="item in exports" :key="item.id"><td>{{ item.job_type }}</td><td>{{ item.status }}</td><td>{{ item.progress }}%</td><td>{{ new Date(item.created_at / 1000).toLocaleString('zh-CN') }}</td><td><button v-if="item.status === 'succeeded'" class="button link" @click="download(item)">下载 CSV</button></td></tr></tbody></table><PageState :empty="!exports.length"/></div>
@@ -287,7 +300,7 @@ onMounted(async () => {
       </tr></thead>
       <tbody><tr v-for="row in detailSuccess" :key="row.row_no">
         <td>{{ row.row_no }}</td>
-        <template v-if="detailJob?.job_type === 'product_process_sheet'"><td>{{ row.product_name }}</td><td>{{ row.product_code }}</td><td>{{ row.style_name }}</td><td>{{ row.sequence_no }}</td><td>{{ row.process_name }}</td><td>{{ row.unit_price }}</td><td>{{ row.customer }}</td></template>
+        <template v-if="detailJob?.job_type === 'product_process_sheet'"><td>{{ row.product_name }}</td><td>{{ row.product_code }}</td><td>{{ row.style_name }}</td><td>{{ row.sequence_no }}</td><td>{{ row.process_name }}</td><td>{{ $money(row.unit_price) }}</td><td>{{ row.customer }}</td></template>
         <template v-else><td>{{ row.employee_no }}</td><td>{{ row.name }}</td><td>{{ row.position }}</td><td>{{ row.workshop }}</td></template>
       </tr></tbody>
     </table><PageState :empty="!detailSuccess.length" /></div>
@@ -315,7 +328,7 @@ onMounted(async () => {
     </table><PageState :empty="!groupedCheckSuccess.length" /></div>
     <div v-else class="table-wrap check-preview" style="max-height:42vh;overflow:auto"><table>
       <thead><tr><th>行号</th><th>产品名称</th><th>款号</th><th>款式</th><th>工序号</th><th>工序名称</th><th>单价</th><th>工序描述</th><th>客户</th></tr></thead>
-      <tbody><tr v-for="(row, index) in checkSuccess" :key="index"><td>{{ row.row_no }}</td><td>{{ row.product_name }}</td><td>{{ row.product_code }}</td><td>{{ row.style_name }}</td><td>{{ row.sequence_no }}</td><td>{{ row.process_name }}</td><td>{{ row.unit_price }}</td><td>{{ row.description }}</td><td>{{ row.customer }}</td></tr></tbody>
+      <tbody><tr v-for="(row, index) in checkSuccess" :key="index"><td>{{ row.row_no }}</td><td>{{ row.product_name }}</td><td>{{ row.product_code }}</td><td>{{ row.style_name }}</td><td>{{ row.sequence_no }}</td><td>{{ row.process_name }}</td><td>{{ $money(row.unit_price) }}</td><td>{{ row.description }}</td><td>{{ row.customer }}</td></tr></tbody>
     </table><PageState :empty="!checkSuccess.length" /></div>
     <div class="toolbar" style="padding:0;border:0;margin-top:12px"><strong class="text-danger">失败明细（{{ checkFailed.length }}）</strong></div>
     <div class="table-wrap check-preview" style="max-height:24vh;overflow:auto"><table><thead><tr><th>行号</th><th>字段</th><th>错误</th><th>原值</th></tr></thead><tbody><tr v-for="(row, index) in checkFailed" :key="index"><td>{{ row.row_no }}</td><td>{{ row.field }}</td><td class="text-danger">{{ row.message }}</td><td>{{ row.raw_value }}</td></tr></tbody></table><PageState :empty="!checkFailed.length" /></div>

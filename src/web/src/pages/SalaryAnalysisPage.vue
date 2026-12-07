@@ -52,9 +52,9 @@ onMounted(load)
     </header>
 
     <div class="kpi-grid">
-      <div class="kpi"><span>应发合计</span><b>{{ totals.gross.toFixed(2) }}</b></div>
-      <div class="kpi"><span>实发合计</span><b>{{ totals.net.toFixed(2) }}</b></div>
-      <div class="kpi"><span>已付合计</span><b>{{ totals.paid.toFixed(2) }}</b></div>
+      <div class="kpi"><span>应发合计</span><b>{{ $money(totals.gross) }}</b></div>
+      <div class="kpi"><span>实发合计</span><b>{{ $money(totals.net) }}</b></div>
+      <div class="kpi"><span>已付合计</span><b>{{ $money(totals.paid) }}</b></div>
       <div class="kpi"><span>合格件数</span><b>{{ totals.good }}</b></div>
       <div class="kpi"><span>标准工时</span><b>{{ totals.hours.toFixed(1) }} h</b></div>
     </div>
@@ -82,8 +82,8 @@ onMounted(load)
         <tbody>
           <tr v-for="r in filtered" :key="r.employee_id">
             <td>{{ r.employee_no }}</td><td><b>{{ r.name }}</b></td>
-            <td>{{ Number(r.gross_amount).toFixed(2) }}</td><td>{{ Number(r.net_amount).toFixed(2) }}</td>
-            <td>{{ Number(r.paid_amount).toFixed(2) }}</td><td>{{ r.sheet_count }}</td>
+            <td>{{ $money(r.gross_amount) }}</td><td>{{ $money(r.net_amount) }}</td>
+            <td>{{ $money(r.paid_amount) }}</td><td>{{ r.sheet_count }}</td>
             <td>{{ r.good_qty }}</td><td>{{ r.defect_qty }}</td><td>{{ r.report_count }}</td>
             <td>{{ Number(r.standard_work_hours).toFixed(1) }} h</td>
             <td><span class="rate" :class="{ low: r.pass_rate < 0.95 }">{{ (r.pass_rate * 100).toFixed(1) }}%</span></td>

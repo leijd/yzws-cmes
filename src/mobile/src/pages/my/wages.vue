@@ -14,16 +14,16 @@
       <view class="row between">
         <view class="col">
           <text class="muted">本期计件合计</text>
-          <text class="num" style="margin-top: 8rpx">{{ money(pieceworkTotal) }}</text>
+          <text class="num" style="margin-top: 8rpx">{{ $money(pieceworkTotal) }}</text>
         </view>
         <view v-if="sheet" class="col" style="align-items: flex-end">
           <text class="tag" :class="sheetStatus.cls">{{ sheetStatus.text }}</text>
-          <text class="muted" style="margin-top: 8rpx">应发 {{ money(sheet.net_amount) }} · 已发 {{ money(sheet.paid_amount) }}</text>
+          <text class="muted" style="margin-top: 8rpx">应发 {{ $money(sheet.net_amount) }} · 已发 {{ $money(sheet.paid_amount) }}</text>
         </view>
       </view>
       <view v-if="sheet" class="kv" style="margin-top: 16rpx">
         <text class="k">未发余额</text>
-        <text class="v strong">{{ money(sheet.outstanding_amount) }}</text>
+        <text class="v strong">{{ $money(sheet.outstanding_amount) }}</text>
       </view>
     </view>
 
@@ -37,8 +37,8 @@
         <text class="muted">{{ fmtDateTime(p.created_at) }} · {{ kindText(p.entry_kind) }}</text>
       </view>
       <view class="col" style="align-items: flex-end">
-        <text class="title" style="font-size: 30rpx; color: #16a34a">{{ money(p.amount) }}</text>
-        <text class="muted">{{ p.qty }} × {{ money(p.unit_price, "") }}</text>
+        <text class="title" style="font-size: 30rpx; color: #16a34a">{{ $money(p.amount) }}</text>
+        <text class="muted">{{ p.qty }} × {{ $money(p.unit_price) }}</text>
       </view>
     </view>
 
@@ -50,7 +50,7 @@
           <text class="title" style="font-size: 28rpx">{{ pay.payment_method || "现金" }}</text>
           <text class="muted">{{ fmtDate(pay.paid_at) }}</text>
         </view>
-        <text class="title" style="font-size: 30rpx; color: #16a34a">{{ money(pay.amount) }}</text>
+        <text class="title" style="font-size: 30rpx; color: #16a34a">{{ $money(pay.amount) }}</text>
       </view>
     </template>
   </view>
@@ -108,12 +108,6 @@ const canNext = computed(() => {
   const cur = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   return period.value < cur;
 });
-
-function money(v: string | undefined, unit = "元"): string {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return `-- ${unit}`;
-  return `${n.toFixed(2)}${unit ? " " + unit : ""}`;
-}
 
 function kindText(kind: string): string {
   const map: Record<string, string> = {
