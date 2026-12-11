@@ -41,6 +41,19 @@
         <text class="section-title" style="margin: 0">成品入库单</text>
         <button class="btn btn-solid btn-sm" @click="openReceiptCreate">＋ 新建入库单</button>
       </view>
+      <view class="search-bar" style="margin-bottom: 16rpx">
+        <input class="input" v-model.trim="receiptQuery.keyword" placeholder="单号 / 工单 / 款号 / 品名" @confirm="load" />
+        <button class="btn btn-outline" style="width: 120rpx; height: 80rpx; line-height: 80rpx" @click="load">查询</button>
+      </view>
+      <view class="row gap8" style="margin-bottom: 16rpx">
+        <picker mode="date" :value="receiptQuery.date_from" @change="receiptQuery.date_from = $event.detail.value; load()">
+          <view class="picker-box">{{ receiptQuery.date_from || "开始日期" }}</view>
+        </picker>
+        <picker mode="date" :value="receiptQuery.date_to" @change="receiptQuery.date_to = $event.detail.value; load()">
+          <view class="picker-box">{{ receiptQuery.date_to || "结束日期" }}</view>
+        </picker>
+        <text v-if="receiptQuery.date_from || receiptQuery.date_to" class="muted" @click="clearReceiptQuery">清除日期</text>
+      </view>
       <view v-if="loading && !receipts.length" class="empty">加载中…</view>
       <view v-else-if="!receipts.length" class="empty">暂无入库单</view>
       <view v-for="r in receipts" :key="r.id" class="card">
@@ -50,18 +63,25 @@
               <text class="title" style="font-size: 28rpx">{{ r.receipt_no }}</text>
               <text class="tag" :class="receiptStatusCls(r.status)">{{ receiptStatusText(r.status) }}</text>
             </view>
-            <text class="muted">数量 {{ r.qty }}</text>
+            <text class="muted">{{ r.work_order_code || "—" }} · {{ r.warehouse_name || "—" }}</text>
+            <text class="muted">{{ r.product_name || "—" }}{{ r.style_no ? " · " + r.style_no : "" }}</text>
+          </view>
+          <view class="col" style="align-items: flex-end">
+            <text class="num" style="font-size: 34rpx">{{ r.qty ?? 0 }}</text>
+            <text class="muted">件</text>
           </view>
         </view>
         <view class="actions">
+          <button v-if="r.status === 'draft'" class="btn btn-outline btn-sm" @click="openEditReceipt(r)">编辑</button>
           <button v-if="r.status === 'draft'" class="btn btn-outline btn-sm" @click="receiptAction(r, 'submit')">提交</button>
           <button v-if="r.status === 'pending_quality'" class="btn btn-outline btn-sm" @click="receiptAction(r, 'confirm-quality')">质检确认</button>
           <button v-if="r.status === 'pending_review'" class="btn btn-solid btn-sm" @click="receiptAction(r, 'approve')">入库审批</button>
+          <button v-if="r.status !== 'voided' && r.status !== 'reversed'" class="btn btn-danger btn-sm" @click="voidReceipt(r)">作废</button>
         </view>
       </view>
     </template>
 
-    <!-- 出货 -->
+    <!-- 出货（场景接口：发货单号/项目编号/客户 + 发货日期范围查询） -->
     <template v-else-if="tab === 'shipments'">
       <view class="row between" style="margin-bottom: 16rpx">
         <text class="section-title" style="margin: 0">出货单</text>
@@ -70,16 +90,31 @@
           <button class="btn btn-solid btn-sm" @click="openShipmentCreate">＋ 新建出货单</button>
         </view>
       </view>
+      <view class="search-bar" style="margin-bottom: 16rpx">
+        <input class="input" v-model.trim="shipmentQuery.keyword" placeholder="发货单号 / 项目编号 / 客户" @confirm="load" />
+        <button class="btn btn-outline" style="width: 120rpx; height: 80rpx; line-height: 80rpx" @click="load">查询</button>
+      </view>
+      <view class="row gap8" style="margin-bottom: 16rpx">
+        <picker mode="date" :value="shipmentQuery.date_from" @change="shipmentQuery.date_from = $event.detail.value; load()">
+          <view class="picker-box">{{ shipmentQuery.date_from || "开始日期" }}</view>
+        </picker>
+        <picker mode="date" :value="shipmentQuery.date_to" @change="shipmentQuery.date_to = $event.detail.value; load()">
+          <view class="picker-box">{{ shipmentQuery.date_to || "结束日期" }}</view>
+        </picker>
+        <text v-if="shipmentQuery.date_from || shipmentQuery.date_to" class="muted" @click="clearShipmentQuery">清除日期</text>
+      </view>
       <view v-if="loading && !shipments.length" class="empty">加载中…</view>
       <view v-else-if="!shipments.length" class="empty">暂无出货单</view>
       <view v-for="s in shipments" :key="s.id" class="card">
         <view class="row between">
           <view class="col grow">
             <view class="row gap8">
-              <text class="title" style="font-size: 28rpx">{{ s.shipment_no }}</text>
+              <text class="title" style="font-size: 28rpx">{{ s.title_prefix }}{{ s.shipment_no }}</text>
               <text class="tag" :class="s.status === 'confirmed' ? 'tag-green' : 'tag-orange'">{{ s.status === "confirmed" ? "已确认" : "草稿" }}</text>
+              <text v-if="s.delivery_type" class="tag tag-blue">{{ s.delivery_type }}</text>
             </view>
-            <text class="muted">数量 {{ s.qty }}</text>
+            <text class="muted">{{ s.project_code || "—" }} · {{ s.counterparty || "—" }}</text>
+            <text class="muted">数量 {{ s.qty }} · {{ s.shipment_date ? fmtDate(s.shipment_date) : "—" }}</text>
           </view>
         </view>
         <view class="actions">
@@ -130,31 +165,83 @@
       </view>
     </template>
 
-    <!-- 库存汇总 -->
+    <!-- 库存汇总 / 出入库台账 -->
     <template v-else>
-      <view v-if="loading && !inventory.length" class="empty">加载中…</view>
-      <view v-else-if="!inventory.length" class="empty">暂无库存数据</view>
-      <view v-if="alertCount" class="card" style="border: 1px solid #fecaca">
-        <text class="title" style="color: #b91c1c; font-size: 28rpx">⚠ {{ alertCount }} 项库存预警（缺料/低库存）</text>
+      <view class="chips" style="margin-bottom: 16rpx">
+        <view v-for="m in invModes" :key="m.value" class="chip" :class="{ on: invMode === m.value }" @click="switchInvMode(m.value)">{{ m.label }}</view>
       </view>
-      <view v-for="v in inventory" :key="v.material_id + v.warehouse_id" class="card">
-        <view class="row between">
-          <view class="grow">
-            <text class="title" style="font-size: 28rpx">{{ v.material_name }}</text>
-            <text class="muted">{{ v.material_code }} · {{ v.specification || "无规格" }} · {{ v.warehouse_name }}</text>
+
+      <template v-if="invMode === 'material'">
+        <view v-if="loading && !inventory.length" class="empty">加载中…</view>
+        <view v-else-if="!inventory.length" class="empty">暂无物料库存数据</view>
+        <view v-if="alertCount" class="card" style="border: 1px solid #fecaca">
+          <text class="title" style="color: #b91c1c; font-size: 28rpx">⚠ {{ alertCount }} 项库存预警（缺料/低库存）</text>
+        </view>
+        <view v-for="v in inventory" :key="v.material_id + v.warehouse_id" class="card">
+          <view class="row between">
+            <view class="grow">
+              <text class="title" style="font-size: 28rpx">{{ v.material_name }}</text>
+              <text class="muted">{{ v.material_code }} · {{ v.specification || "无规格" }} · {{ v.warehouse_name }}</text>
+            </view>
+            <view class="col" style="align-items: flex-end">
+              <text class="num" style="font-size: 34rpx" :class="{ 'text-red': v.alert_status !== 'normal' }">{{ Number(v.qty) }}</text>
+              <text class="muted">{{ v.unit }}</text>
+            </view>
           </view>
-          <view class="col" style="align-items: flex-end">
-            <text class="num" style="font-size: 34rpx" :class="{ 'text-red': v.alert_status !== 'normal' }">{{ Number(v.qty) }}</text>
-            <text class="muted">{{ v.unit }}</text>
+          <view class="row between" style="margin-top: 12rpx">
+            <text class="muted">安全库存 {{ v.safety_stock }}</text>
+            <text class="tag" :class="v.alert_status === 'out_of_stock' ? 'tag-red' : v.alert_status === 'low' ? 'tag-orange' : 'tag-green'">
+              {{ v.alert_status === "out_of_stock" ? "缺料" : v.alert_status === "low" ? "低库存" : "正常" }}
+            </text>
           </view>
         </view>
-        <view class="row between" style="margin-top: 12rpx">
-          <text class="muted">安全库存 {{ v.safety_stock }}</text>
-          <text class="tag" :class="v.alert_status === 'out_of_stock' ? 'tag-red' : v.alert_status === 'low' ? 'tag-orange' : 'tag-green'">
-            {{ v.alert_status === "out_of_stock" ? "缺料" : v.alert_status === "low" ? "低库存" : "正常" }}
-          </text>
+      </template>
+
+      <template v-else-if="invMode === 'finished'">
+        <view v-if="loading && !finishedStock.length" class="empty">加载中…</view>
+        <view v-else-if="!finishedStock.length" class="empty">暂无成品库存数据</view>
+        <view v-for="v in finishedStock" :key="v.bundle_id + v.warehouse_id" class="card">
+          <view class="row between">
+            <view class="grow">
+              <text class="title" style="font-size: 28rpx">{{ v.product_name || "—" }}</text>
+              <text class="muted">{{ v.style_no || "—" }} · 扎 {{ v.bundle_no || "—" }} · {{ v.color || "—" }}/{{ v.size || "—" }}</text>
+              <text class="muted">{{ v.warehouse_name }}</text>
+            </view>
+            <view class="col" style="align-items: flex-end">
+              <text class="num" style="font-size: 34rpx">{{ v.qty }}</text>
+              <text class="muted">件</text>
+            </view>
+          </view>
         </view>
-      </view>
+      </template>
+
+      <template v-else>
+        <view class="search-bar" style="margin-bottom: 16rpx">
+          <input class="input" v-model.trim="ledgerKeyword" placeholder="单号 / 物料 / 扎号 / 款号" @confirm="reloadLedger" />
+          <button class="btn btn-outline" style="width: 120rpx; height: 80rpx; line-height: 80rpx" @click="reloadLedger">查询</button>
+        </view>
+        <view v-if="loading && !ledger.length" class="empty">加载中…</view>
+        <view v-else-if="!ledger.length" class="empty">暂无出入库流水</view>
+        <view v-for="v in ledger" :key="v.id" class="card">
+          <view class="row between">
+            <view class="grow">
+              <view class="row gap8">
+                <text class="tag tag-blue">{{ v.biz_type }}</text>
+                <text class="muted">{{ fmtDateTime(v.occurred_at) }}</text>
+              </view>
+              <text class="title" style="font-size: 28rpx">
+                {{ invMode === "material_ledger" ? (v.material_code ? v.material_code + " · " : "") + v.material_name : (v.product_name || "—") }}
+              </text>
+              <text class="muted">
+                {{ invMode === "material_ledger" ? (v.specification || "无规格") : `${v.style_no || "—"} · 扎 ${v.bundle_no || "—"} · ${v.color || "—"}/${v.size || "—"}` }}
+              </text>
+              <text class="muted">{{ v.warehouse_name }}{{ v.doc_no ? " · " + v.doc_no : "" }}</text>
+            </view>
+            <text class="num" style="font-size: 34rpx" :class="{ 'text-red': Number(v.qty) < 0 }">{{ Number(v.qty) > 0 ? "+" : "" }}{{ Number(v.qty) }}</text>
+          </view>
+        </view>
+        <button v-if="ledgerHasMore" class="btn btn-outline btn-block" style="margin-top: 16rpx" @click="loadMoreLedger">加载更多</button>
+      </template>
     </template>
 
     <!-- 新建总检弹层 -->
@@ -255,49 +342,89 @@
       </view>
     </view>
 
-    <!-- 新建入库单 -->
+    <!-- 新建/编辑入库单 -->
     <view v-if="receiptSheet" class="sheet-mask" @click="receiptSheet = false">
       <view class="sheet" @click.stop>
-        <view class="title" style="margin-bottom: 24rpx">新建成品入库单</view>
+        <view class="title" style="margin-bottom: 24rpx">{{ editingReceiptId ? "编辑成品入库单" : "新建成品入库单" }}</view>
         <view class="field">
-          <text class="field-label required">入库单号</text>
-          <input class="input" v-model.trim="receiptForm.receipt_no" placeholder="如 FR-0001" />
-        </view>
-        <view class="field">
-          <text class="field-label required">工单</text>
-          <picker :range="workOrderLabels" :value="receiptWoIndex" @change="receiptWoIndex = $event.detail.value">
-            <view class="picker-box">{{ workOrderLabels[receiptWoIndex] || "选择工单" }}</view>
-          </picker>
+          <text class="field-label">入库单号</text>
+          <input class="input" v-model.trim="receiptForm.receipt_no" :disabled="!!editingReceiptId" placeholder="留空自动生成（RKD-日期-流水）" />
         </view>
         <view class="field">
           <text class="field-label required">仓库</text>
-          <picker :range="warehouseNames" :value="warehouseIndex" @change="warehouseIndex = $event.detail.value">
-            <view class="picker-box">{{ warehouseNames[warehouseIndex] || "选择仓库" }}</view>
+          <picker :range="warehouseNames" :value="pickerIndex(receiptWarehouseIndex)" @change="receiptWarehouseIndex = Number($event.detail.value)">
+            <view class="picker-box">{{ receiptWarehouseIndex >= 0 ? warehouseNames[receiptWarehouseIndex] : "选择仓库" }}</view>
           </picker>
+        </view>
+        <view class="field">
+          <text class="field-label">工单</text>
+          <view class="picker-box">{{ receiptWorkOrderLabel || "选扎后自动带出" }}</view>
         </view>
         <view class="divider"></view>
         <view class="row between" style="margin-bottom: 12rpx">
-          <text class="section-title" style="margin: 0">入库明细</text>
-          <button class="btn btn-outline btn-sm" @click="addReceiptLine">＋ 添加行</button>
+          <text class="section-title" style="margin: 0">入库明细（选扎带出可入余额）</text>
         </view>
-        <view v-for="(line, i) in receiptForm.lines" :key="i" class="line-card">
+        <view class="row" style="gap: 12rpx; margin-bottom: 16rpx">
+          <button class="btn btn-outline btn-sm" @click="scanReceiptBundle">扫菲码 / 裁床单</button>
+          <button class="btn btn-outline btn-sm" @click="openStylePicker">按款号选扎</button>
+        </view>
+        <view v-for="(line, i) in receiptForm.lines" :key="line.bundle_id" class="line-card">
           <view class="row between" style="margin-bottom: 8rpx">
-            <text class="muted">第 {{ i + 1 }} 行</text>
-            <text v-if="receiptForm.lines.length > 1" class="remove" @click="receiptForm.lines.splice(i, 1)">删除</text>
+            <text class="muted">扎 {{ line.bundle_no }} · {{ line.color || "—" }}/{{ line.size || "—" }}</text>
+            <text class="remove" @click="receiptForm.lines.splice(i, 1)">删除</text>
           </view>
-          <view class="field">
-            <text class="field-label required">扎（选已确认尾检）</text>
-            <picker :range="inspectionLabels" :value="line.inspectionIndex" @change="line.inspectionIndex = $event.detail.value">
-              <view class="picker-box">{{ inspectionLabels[line.inspectionIndex] || "选择总检记录" }}</view>
-            </picker>
-          </view>
-          <view class="field">
-            <text class="field-label required">入库数量</text>
-            <input class="input" v-model="line.qty" type="number" />
+          <text class="muted">{{ line.product_name || "—" }}{{ line.style_no ? " · " + line.style_no : "" }} · 总检 {{ line.inspection_no || "—" }}</text>
+          <view class="row" style="gap: 16rpx; margin-top: 12rpx">
+            <view class="field grow">
+              <text class="field-label required">入库件数</text>
+              <input class="input" v-model="line.qty" type="number" />
+            </view>
+            <view class="field grow">
+              <text class="field-label">可入余额</text>
+              <view class="picker-box">{{ line.available }}</view>
+            </view>
           </view>
         </view>
+        <view v-if="receiptForm.lines.length" class="muted" style="margin-bottom: 12rpx">合计 {{ receiptTotalQty }} 件</view>
+        <view v-else class="muted" style="margin-bottom: 12rpx">暂无明细：请扫菲码或按款号选扎添加；件数默认为该扎总检合格可入余额</view>
         <view v-if="formError" class="error-text">{{ formError }}</view>
-        <button class="btn btn-solid btn-block" :disabled="saving" @click="saveReceipt">{{ saving ? "保存中…" : "保存入库单" }}</button>
+        <button class="btn btn-solid btn-block" :disabled="saving" @click="saveReceipt">{{ saving ? "保存中…" : editingReceiptId ? "保存修改" : "保存入库单" }}</button>
+      </view>
+    </view>
+
+    <!-- 按款号选扎 -->
+    <view v-if="styleSheet" class="sheet-mask" @click="styleSheet = false">
+      <view class="sheet" @click.stop>
+        <view class="title" style="margin-bottom: 24rpx">按款号选扎</view>
+        <view class="search-bar" style="margin-bottom: 16rpx">
+          <input class="input" v-model.trim="styleKeyword" placeholder="输入款号或款号名称" @confirm="searchStyles" />
+          <button class="btn btn-outline" style="width: 120rpx; height: 80rpx; line-height: 80rpx" @click="searchStyles">搜索</button>
+        </view>
+        <view v-if="styleMessage" class="error-text">{{ styleMessage }}</view>
+        <view v-if="!styleSelected && styleOptions.length">
+          <view v-for="s in styleOptions" :key="s.style_no" class="option-row" :class="{ 'option-disabled': !s.in_production }" @click="pickStyle(s)">
+            <text>{{ s.style_no }} · {{ s.style_name || s.product_name }}</text>
+            <text v-if="!s.in_production" class="muted">（无生产中工单）</text>
+          </view>
+        </view>
+        <view v-else-if="!styleSelected && styleSearched" class="muted">没有匹配的款号</view>
+        <view v-if="styleSelected && !styleOrder">
+          <text class="section-title" style="margin: 0 0 12rpx">选择订单 · {{ styleSelected.style_no }}</text>
+          <view v-for="o in styleOrders" :key="o.work_order_id" class="option-row" @click="pickOrder(o)">
+            <text>{{ o.label }}</text>
+            <text class="muted">工单 {{ o.work_order_code }}</text>
+          </view>
+          <text v-if="!styleOrders.length" class="muted">该款号没有生产中的工单</text>
+          <text class="muted" style="margin-top: 12rpx" @click="styleSelected = null">重选款号</text>
+        </view>
+        <view v-if="styleOrder">
+          <text class="section-title" style="margin: 0 0 12rpx">选择扎号 · {{ styleOrder.label }}</text>
+          <view v-for="b in styleBundles" :key="b.bundle_id" class="option-row" @click="pickBundle(b)">
+            <text>扎 {{ b.bundle_no }} · {{ b.color || "—" }}/{{ b.size || "—" }} · {{ b.current_qty }} 件</text>
+          </view>
+          <text v-if="!styleBundles.length" class="muted">该工单暂无扎号</text>
+          <text class="muted" style="margin-top: 12rpx" @click="styleOrder = null">重选订单</text>
+        </view>
       </view>
     </view>
 
@@ -370,6 +497,7 @@
 import { ref, computed, watch } from "vue";
 import { onLoad, onShow } from "@dcloudio/uni-app";
 import { request } from "../../utils/request";
+import { fmtDate, fmtDateTime } from "../../utils/format";
 
 interface FinalItem {
   id: string; inspection_no: string; work_order_id: string; bundle_id: string; cutting_no?: string;
@@ -380,8 +508,14 @@ interface FinalItem {
   void_confirms?: { confirm_type: string; employee_id: string; employee_name: string; status: string }[];
   can_void_confirm?: boolean;
 }
-interface ReceiptItem { id: string; receipt_no: string; status: string; version: number; qty: number }
-interface ShipmentItem { id: string; shipment_no: string; status: string; version: number; qty: number }
+interface ReceiptItem {
+  id: string; receipt_no: string; status: string; version: number; qty: number;
+  work_order_code?: string; warehouse_name?: string; product_name?: string; style_no?: string; style_name?: string; created_at?: number;
+}
+interface ShipmentItem {
+  id: string; shipment_no: string; status: string; version: number; qty: number;
+  project_code?: string; counterparty?: string; delivery_type?: string; title_prefix?: string; shipment_date?: number;
+}
 interface BundleItem { id: string; work_order_id: string; bundle_no: string; bed_no: string; color: string; size: string; current_qty: number; status: string }
 interface InventoryItem {
   material_id: string; material_code: string; material_name: string; specification?: string; unit: string;
@@ -426,20 +560,36 @@ interface WarehouseOption { id: string; name: string }
 interface ProjectOption { id: string; project_code: string }
 const warehouses = ref<WarehouseOption[]>([]);
 const warehouseNames = computed(() => warehouses.value.map((w) => w.name));
-const warehouseIndex = ref(0);
 const projects = ref<ProjectOption[]>([]);
 const projectLabels = computed(() => projects.value.map((p) => p.project_code));
 const projectIndex = ref(0);
 
-/* 新建入库 */
-interface ReceiptLineForm { inspectionIndex: number; qty: string }
+/* 新建/编辑入库：明细按扎录入，件数默认取该扎已确认总检单的可入余额 */
+interface ReceiptLineForm {
+  bundle_id: string; bundle_no: string; inspection_id: string; inspection_no: string;
+  product_name: string; style_no: string; color: string; size: string; qty: string | number; available: number;
+}
 const receiptSheet = ref(false);
-const receiptWoIndex = ref(0);
-const receiptForm = ref({ receipt_no: "", lines: [{ inspectionIndex: 0, qty: "" }] as ReceiptLineForm[] });
-const confirmedInspections = computed(() => finalItems.value.filter((f) => f.status === "confirmed"));
-const inspectionLabels = computed(() =>
-  confirmedInspections.value.map((f) => `${f.inspection_no} · 合格 ${f.passed_qty}`)
-);
+const editingReceiptId = ref("");
+const receiptWarehouseIndex = ref(-1);
+/* picker 的 value 必须是非负下标；-1 表示未选择，显示占位文案 */
+function pickerIndex(index: number) {
+  return index < 0 ? 0 : index;
+}
+const receiptForm = ref({ receipt_no: "", work_order_id: "", lines: [] as ReceiptLineForm[] });
+const receiptQuery = ref({ keyword: "", date_from: "", date_to: "" });
+const receiptTotalQty = computed(() => receiptForm.value.lines.reduce((sum, l) => sum + Number(l.qty || 0), 0));
+const receiptWorkOrderLabel = computed(() => workOrders.value.find((w) => w.id === receiptForm.value.work_order_id)?.work_order_code || "");
+/* 按款号选扎：款号 → 订单 → 扎号 */
+const styleSheet = ref(false);
+const styleKeyword = ref("");
+const styleMessage = ref("");
+const styleSearched = ref(false);
+const styleOptions = ref<any[]>([]);
+const styleSelected = ref<any>(null);
+const styleOrders = ref<any[]>([]);
+const styleOrder = ref<any>(null);
+const styleBundles = ref<any[]>([]);
 
 /* 新建出货 */
 interface ShipmentLineForm { woIndex: number; bundleIndex: number; qty: string }
@@ -455,9 +605,33 @@ const formError = ref("");
 const finalItems = ref<FinalItem[]>([]);
 const receipts = ref<ReceiptItem[]>([]);
 const shipments = ref<ShipmentItem[]>([]);
+/* 出货查询：场景接口支持 关键字（发货单号/项目编号/客户）+ 发货日期范围 */
+const shipmentQuery = ref({ keyword: "", date_from: "", date_to: "" });
 const bundles = ref<BundleItem[]>([]);
 const inventory = ref<InventoryItem[]>([]);
 const alertCount = ref(0);
+/* 库存四种视图：物料库存 / 成品库存 / 物料台账 / 成品台账 */
+interface FinishedStockItem {
+  bundle_id: string; bundle_no: string; color: string; size: string; warehouse_id: string;
+  warehouse_name: string; qty: number; style_no: string; product_name: string;
+}
+interface LedgerItem {
+  id: string; occurred_at: number; biz_type: string; qty: string; warehouse_name: string;
+  material_code: string; material_name: string; specification: string; unit: string;
+  bundle_no: string; color: string; size: string; style_no: string; product_name: string; doc_no: string;
+}
+const invModes = [
+  { label: "物料库存", value: "material" },
+  { label: "成品库存", value: "finished" },
+  { label: "物料台账", value: "material_ledger" },
+  { label: "成品台账", value: "finished_ledger" },
+];
+const invMode = ref("material");
+const finishedStock = ref<FinishedStockItem[]>([]);
+const ledger = ref<LedgerItem[]>([]);
+const ledgerKeyword = ref("");
+const ledgerPage = ref(1);
+const ledgerHasMore = ref(false);
 
 const workOrders = ref<WorkOrderOption[]>([]);
 const workOrderLabels = computed(() => workOrders.value.map((w) => w.work_order_code));
@@ -615,11 +789,11 @@ function openEditFinal(f: any) {
 }
 
 function receiptStatusText(s: string) {
-  const map: Record<string, string> = { draft: "草稿", pending_quality: "待质检", pending_review: "待审批", approved: "已入库", reversed: "已反冲" };
+  const map: Record<string, string> = { draft: "草稿", pending_quality: "待质检", pending_review: "待审批", approved: "已入库", reversed: "已冲销", voided: "已作废" };
   return map[s] || s || "--";
 }
 function receiptStatusCls(s: string) {
-  return s === "approved" ? "tag-green" : s === "reversed" ? "tag-gray" : s === "draft" ? "tag-gray" : "tag-orange";
+  return s === "approved" ? "tag-green" : s === "reversed" || s === "voided" ? "tag-gray" : s === "draft" ? "tag-gray" : "tag-orange";
 }
 
 function switchTab(v: string) {
@@ -634,10 +808,10 @@ async function load() {
       const res = await request<{ items: FinalItem[] }>("/final-inspections", { silent: true });
       finalItems.value = res.items || [];
     } else if (tab.value === "receipts") {
-      const res = await request<{ items: ReceiptItem[] }>("/finished-receipts", { silent: true });
+      const res = await request<{ items: ReceiptItem[] }>(`/finished-receipts${receiptQuerySuffix()}`, { silent: true });
       receipts.value = res.items || [];
     } else if (tab.value === "shipments") {
-      const res = await request<{ items: ShipmentItem[] }>("/shipments", { silent: true });
+      const res = await request<{ items: ShipmentItem[] }>(`/scene/shipments${shipmentQuerySuffix()}`, { silent: true });
       shipments.value = res.items || [];
     } else if (tab.value === "returns") {
       const res = await request<{ items: ReturnItem[] }>("/shipment-returns", { silent: true });
@@ -646,9 +820,7 @@ async function load() {
       const res = await request<{ items: BundleItem[] }>("/bundles", { silent: true });
       bundles.value = res.items || [];
     } else {
-      const res = await request<{ items: InventoryItem[]; alert_count: number }>("/inventory/summary?inventory_type=material", { silent: true });
-      inventory.value = res.items || [];
-      alertCount.value = res.alert_count || 0;
+      await loadInventory();
     }
   } catch (e) {
     uni.showToast({ title: (e as Error).message || "加载失败", icon: "none" });
@@ -658,6 +830,49 @@ async function load() {
 }
 
 function filterBundles() { /* 触发 computed 重新计算 */ }
+
+/* ===== 库存视图（与网页库存台账同一口径） ===== */
+
+function switchInvMode(mode: string) {
+  invMode.value = mode;
+  load();
+}
+async function loadInventory() {
+  if (invMode.value === "material" || invMode.value === "finished") {
+    const res = await request<{ items: any[]; alert_count?: number }>(`/inventory/summary?inventory_type=${invMode.value}`, { silent: true });
+    if (invMode.value === "material") {
+      inventory.value = res.items || [];
+      alertCount.value = res.alert_count || 0;
+    } else {
+      finishedStock.value = res.items || [];
+    }
+    return;
+  }
+  await loadLedger(1);
+}
+async function loadLedger(page: number) {
+  const inventoryType = invMode.value === "material_ledger" ? "material" : "finished";
+  const parts = [`inventory_type=${inventoryType}`, `page=${page}`, "page_size=50"];
+  if (ledgerKeyword.value.trim()) parts.push(`keyword=${encodeURIComponent(ledgerKeyword.value.trim())}`);
+  const res = await request<{ items: LedgerItem[]; has_more: boolean }>(`/inventory/ledger?${parts.join("&")}`, { silent: true });
+  ledger.value = page <= 1 ? (res.items || []) : [...ledger.value, ...(res.items || [])];
+  ledgerPage.value = page;
+  ledgerHasMore.value = !!res.has_more;
+}
+async function reloadLedger() {
+  try {
+    await loadLedger(1);
+  } catch (e) {
+    uni.showToast({ title: (e as Error).message || "查询失败", icon: "none" });
+  }
+}
+async function loadMoreLedger() {
+  try {
+    await loadLedger(ledgerPage.value + 1);
+  } catch (e) {
+    uni.showToast({ title: (e as Error).message || "加载失败", icon: "none" });
+  }
+}
 
 /* 总检状态显示与作废二次确认 */
 function finalStatusText(s: string) {
@@ -899,50 +1114,273 @@ async function submitReturn() {
   }
 }
 
-/* ===== 新建入库 ===== */
+/* ===== 新建/编辑入库 ===== */
 
-function addReceiptLine() {
-  receiptForm.value.lines.push({ inspectionIndex: 0, qty: "" });
+/* 创建时间范围转微秒（与网页入库查询同一口径） */
+function toMicros(date: string, endOfDay: boolean) {
+  if (!date) return 0;
+  const d = new Date(`${date}T${endOfDay ? "23:59:59" : "00:00:00"}`);
+  return Number.isNaN(d.getTime()) ? 0 : d.getTime() * 1000;
+}
+/* 关键字 + 日期范围转查询串（入库/出货列表共用，日期按微秒与后端口径一致） */
+function rangeSuffix(q: { keyword: string; date_from: string; date_to: string }) {
+  const parts: string[] = [];
+  if (q.keyword.trim()) parts.push(`keyword=${encodeURIComponent(q.keyword.trim())}`);
+  const from = toMicros(q.date_from, false);
+  if (from) parts.push(`date_from=${from}`);
+  const to = toMicros(q.date_to, true);
+  if (to) parts.push(`date_to=${to}`);
+  return parts.length ? `?${parts.join("&")}` : "";
+}
+function receiptQuerySuffix() {
+  return rangeSuffix(receiptQuery.value);
+}
+function shipmentQuerySuffix() {
+  return rangeSuffix(shipmentQuery.value);
+}
+function clearReceiptQuery() {
+  receiptQuery.value = { keyword: "", date_from: "", date_to: "" };
+  load();
+}
+function clearShipmentQuery() {
+  shipmentQuery.value = { keyword: "", date_from: "", date_to: "" };
+  load();
 }
 
 function openReceiptCreate() {
-  receiptForm.value = { receipt_no: "", lines: [{ inspectionIndex: 0, qty: "" }] };
-  receiptWoIndex.value = 0;
-  warehouseIndex.value = 0;
+  editingReceiptId.value = "";
+  receiptForm.value = { receipt_no: "", work_order_id: "", lines: [] };
+  receiptWarehouseIndex.value = -1;
   formError.value = "";
   receiptSheet.value = true;
+}
+
+/* 编辑草稿入库单：回显仓库与明细行（含扎号/总检单号/品名款号/可入余额） */
+async function openEditReceipt(r: ReceiptItem) {
+  formError.value = "";
+  try {
+    const data = await request<{ header: any; lines: any[] }>(`/finished-receipts/${r.id}`);
+    const h = data.header || {};
+    editingReceiptId.value = r.id;
+    receiptForm.value = {
+      receipt_no: h.receipt_no || "",
+      work_order_id: h.work_order_id || "",
+      lines: (data.lines || []).map((l: any) => ({
+        bundle_id: l.bundle_id,
+        bundle_no: l.bundle_no || "",
+        inspection_id: l.inspection_id,
+        inspection_no: l.inspection_no || "",
+        product_name: l.product_name || "",
+        style_no: l.style_no || "",
+        color: l.color || "",
+        size: l.size || "",
+        qty: Number(l.qty),
+        available: Number(l.available_qty),
+      })),
+    };
+    const wIdx = warehouses.value.findIndex((w) => w.id === h.warehouse_id);
+    receiptWarehouseIndex.value = wIdx < 0 ? -1 : wIdx;
+    receiptSheet.value = true;
+  } catch (e) {
+    uni.showToast({ title: (e as Error).message || "加载入库单失败", icon: "none" });
+  }
+}
+
+/* 选扎后带出：该扎已确认总检单的可入余额（合格数-已入库数），件数默认取可入余额 */
+async function onEntryBundle(b: any) {
+  formError.value = "";
+  if (!b?.bundle_id) return;
+  if (receiptForm.value.lines.some((l) => l.bundle_id === b.bundle_id)) {
+    formError.value = `扎 ${b.bundle_no} 已在明细中，请直接修改件数`;
+    return;
+  }
+  if (receiptForm.value.work_order_id && b.work_order_id && receiptForm.value.work_order_id !== b.work_order_id) {
+    formError.value = "同一张入库单的明细必须属于同一工单";
+    return;
+  }
+  try {
+    const res = await request<{ items: any[] }>(`/bundles/${b.bundle_id}/receivable-inspections`, { silent: true });
+    const insp = (res.items || []).filter((i) => Number(i.available_qty) > 0)[0];
+    if (!insp) {
+      formError.value = `扎 ${b.bundle_no} 没有可入库的已确认总检单（需先总检确认且合格数未入完）`;
+      return;
+    }
+    if (!receiptForm.value.work_order_id) {
+      receiptForm.value.work_order_id = insp.work_order_id || b.work_order_id || "";
+    }
+    receiptForm.value.lines.push({
+      bundle_id: b.bundle_id,
+      bundle_no: b.bundle_no,
+      inspection_id: insp.id,
+      inspection_no: insp.inspection_no || "",
+      product_name: b.product_name || "",
+      style_no: b.style_no || "",
+      color: b.color || "",
+      size: b.size || "",
+      qty: Number(insp.available_qty),
+      available: Number(insp.available_qty),
+    });
+  } catch (e) {
+    formError.value = (e as Error).message || "查询可入余额失败";
+  }
+}
+
+/* 扫菲码 / 裁床单二维码：App 端走原生扫码页，结果经本地存储回传（见 onShow） */
+const RECEIPT_SCAN_KEY = "clothp_report_scan_result";
+function scanReceiptBundle() {
+  // #ifdef APP-PLUS
+  uni.navigateTo({ url: "/pages/report/scan-camera" });
+  // #endif
+  // #ifndef APP-PLUS
+  uni.scanCode({
+    onlyFromCamera: true,
+    success: (res) => void resolveReceiptCode(res.result || ""),
+    fail: () => {},
+  });
+  // #endif
+}
+async function resolveReceiptCode(code: string) {
+  if (!code) return;
+  try {
+    const res = await request<{
+      bundle_id: string; work_order_id: string; bundle_no: string; color: string; size: string;
+      style_no: string; product_name: string;
+    }>("/scan/resolve", { method: "POST", data: { payload: code.trim() } });
+    if (!res.bundle_id) {
+      formError.value = "未识别出扎号，请确认扫码内容";
+      return;
+    }
+    await onEntryBundle(res);
+  } catch (e) {
+    formError.value = (e as Error).message || "扫码解析失败";
+  }
+}
+
+/* 按款号选扎：款号 → 生产中的订单 → 扎号 */
+function openStylePicker() {
+  styleKeyword.value = "";
+  styleMessage.value = "";
+  styleSearched.value = false;
+  styleOptions.value = [];
+  styleSelected.value = null;
+  styleOrders.value = [];
+  styleOrder.value = null;
+  styleBundles.value = [];
+  styleSheet.value = true;
+}
+async function searchStyles() {
+  styleMessage.value = "";
+  if (!styleKeyword.value.trim()) {
+    styleMessage.value = "请输入款号或款号名称";
+    return;
+  }
+  try {
+    const res = await request<{ items: any[] }>(`/report-options/styles?keyword=${encodeURIComponent(styleKeyword.value.trim())}`, { silent: true });
+    styleOptions.value = res.items || [];
+    styleSearched.value = true;
+  } catch (e) {
+    styleMessage.value = (e as Error).message || "搜索失败";
+  }
+}
+async function pickStyle(s: any) {
+  if (!s.in_production) {
+    styleMessage.value = `款号 ${s.style_no} 没有生产中的工单`;
+    return;
+  }
+  styleMessage.value = "";
+  styleSelected.value = s;
+  styleOrders.value = [];
+  styleOrder.value = null;
+  styleBundles.value = [];
+  try {
+    const res = await request<{ items: any[] }>(`/report-options/orders?style_no=${encodeURIComponent(s.style_no)}`, { silent: true });
+    styleOrders.value = res.items || [];
+    if (styleOrders.value.length === 1) await pickOrder(styleOrders.value[0]);
+  } catch (e) {
+    styleMessage.value = (e as Error).message || "加载订单失败";
+    styleSelected.value = null;
+  }
+}
+async function pickOrder(o: any) {
+  styleOrder.value = o;
+  styleBundles.value = [];
+  try {
+    const res = await request<{ items: any[] }>(`/report-options/bundles?work_order_id=${o.work_order_id}`, { silent: true });
+    styleBundles.value = res.items || [];
+  } catch (e) {
+    styleMessage.value = (e as Error).message || "加载扎号失败";
+    styleOrder.value = null;
+  }
+}
+async function pickBundle(b: any) {
+  await onEntryBundle({
+    bundle_id: b.bundle_id,
+    work_order_id: styleOrder.value?.work_order_id || "",
+    bundle_no: b.bundle_no,
+    color: b.color,
+    size: b.size,
+    style_no: styleSelected.value?.style_no || "",
+    product_name: styleSelected.value?.style_name || styleSelected.value?.product_name || "",
+  });
+  if (!formError.value) styleSheet.value = false;
 }
 
 async function saveReceipt() {
   formError.value = "";
   const f = receiptForm.value;
-  const wo = workOrders.value[receiptWoIndex.value];
-  const wh = warehouses.value[warehouseIndex.value];
-  if (!f.receipt_no) { formError.value = "请填写入库单号"; return; }
-  if (!wo || !wh) { formError.value = "请选择工单与仓库"; return; }
-  const lines = f.lines.map((l) => {
-    const inspection = confirmedInspections.value[l.inspectionIndex];
-    return { bundle_id: inspection?.bundle_id || "", inspection_id: inspection?.id || "", qty: Number(l.qty) };
-  });
-  for (const [i, l] of lines.entries()) {
-    if (!l.bundle_id || !l.inspection_id) { formError.value = `第 ${i + 1} 行请选择总检记录`; return; }
-    if (!l.qty || l.qty <= 0) { formError.value = `第 ${i + 1} 行入库数量必须大于 0`; return; }
+  const wh = warehouses.value[receiptWarehouseIndex.value];
+  if (!wh) { formError.value = "请选择仓库"; return; }
+  if (!f.work_order_id) { formError.value = "请先扫菲码或按款号选扎带出工单"; return; }
+  if (!f.lines.length) { formError.value = "请至少添加一行入库明细"; return; }
+  for (const [i, l] of f.lines.entries()) {
+    if (!l.inspection_id) { formError.value = `第 ${i + 1} 行缺少已确认总检单`; return; }
+    if (!(Number(l.qty) > 0)) { formError.value = `第 ${i + 1} 行件数必须大于 0`; return; }
+    if (Number(l.qty) > l.available) { formError.value = `第 ${i + 1} 行件数不能超过可入余额 ${l.available}`; return; }
   }
   saving.value = true;
   try {
-    await request("/finished-receipts", {
-      method: "POST",
-      data: { receipt_no: f.receipt_no, work_order_id: wo.id, warehouse_id: wh.id, lines },
-      idempotency: true,
-    });
-    uni.showToast({ title: "入库单已创建", icon: "none" });
+    const lines = f.lines.map((l) => ({ bundle_id: l.bundle_id, inspection_id: l.inspection_id, qty: Number(l.qty) }));
+    if (editingReceiptId.value) {
+      await request(`/finished-receipts/${editingReceiptId.value}`, { method: "PATCH", data: { warehouse_id: wh.id, lines } });
+      uni.showToast({ title: "入库单已更新", icon: "none" });
+    } else {
+      const res = await request<{ receipt_no?: string }>("/finished-receipts", {
+        method: "POST",
+        data: { receipt_no: f.receipt_no.trim(), work_order_id: f.work_order_id, warehouse_id: wh.id, lines },
+        idempotency: true,
+      });
+      uni.showToast({ title: res.receipt_no ? `已创建（单号 ${res.receipt_no}）` : "入库单已创建", icon: "none" });
+    }
     receiptSheet.value = false;
-    load();
+    editingReceiptId.value = "";
+    await load();
   } catch (e) {
-    formError.value = (e as Error).message || "创建失败";
+    formError.value = (e as Error).message || "保存失败";
   } finally {
     saving.value = false;
   }
+}
+
+/* 入库单可作废不可删除：已入库的作废后库存回补 */
+function voidReceipt(r: ReceiptItem) {
+  uni.showModal({
+    title: "作废入库单",
+    editable: true,
+    placeholderText: r.status === "approved" ? "请填写作废原因（已入库的库存将回补）" : "请填写作废原因",
+    content: "",
+    success: async (res) => {
+      if (!res.confirm) return;
+      const reason = (res.content || "").trim();
+      if (!reason) { uni.showToast({ title: "请填写作废原因", icon: "none" }); return; }
+      try {
+        await request(`/finished-receipts/${r.id}/void`, { method: "POST", data: { version: r.version, reason } });
+        uni.showToast({ title: "入库单已作废", icon: "none" });
+        await load();
+      } catch (e) {
+        uni.showToast({ title: (e as Error).message || "作废失败", icon: "none" });
+      }
+    },
+  });
 }
 
 /* ===== 新建出货 ===== */
@@ -1028,7 +1466,15 @@ async function saveWarehouse() {
   }
 }
 
-onShow(() => { /* 返回时刷新 */ });
+onShow(() => {
+  /* App 端原生扫码页返回后回传扎号：仅在入库单弹层打开时消费 */
+  if (!receiptSheet.value) return;
+  const code = uni.getStorageSync(RECEIPT_SCAN_KEY);
+  if (code) {
+    uni.removeStorageSync(RECEIPT_SCAN_KEY);
+    void resolveReceiptCode(String(code));
+  }
+});
 </script>
 
 <style scoped>
@@ -1043,4 +1489,8 @@ onShow(() => { /* 返回时刷新 */ });
 .piece-disposal { width: 150rpx; text-align: center; padding: 18rpx 12rpx; }
 .piece-del { color: #b91c1c; font-size: 24rpx; padding: 12rpx 4rpx; flex-shrink: 0; }
 .defect-total { font-size: 26rpx; color: #1d4ed8; margin-top: 12rpx; }
+.option-row { display: flex; align-items: center; justify-content: space-between; gap: 12rpx; padding: 20rpx; border: 1rpx solid #e2e8f0; border-radius: 12rpx; margin-bottom: 12rpx; background: #fff; font-size: 26rpx; }
+.option-disabled { opacity: 0.55; }
+.line-card { background: #f8fafc; border-radius: 12rpx; padding: 20rpx; margin-bottom: 16rpx; }
+.remove { color: #b91c1c; font-size: 24rpx; }
 </style>

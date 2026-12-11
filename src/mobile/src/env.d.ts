@@ -6,3 +6,12 @@ declare module '*.vue' {
   const component: DefineComponent<{}, {}, any>
   export default component
 }
+
+declare module 'vue' {
+  interface ComponentCustomProperties {
+    // RenderJS 模块名占位（仅供模板 :change:prop="liveCapture.onCmd" 类型检查，运行时由 uni 编译器解析）
+    liveCapture: any
+  }
+}
+
+export {}

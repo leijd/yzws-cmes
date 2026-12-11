@@ -47,3 +47,7 @@ h2,.panel-header h2,.modal-header h2{font-size:18px !important}
 .brand,.login-logo{font-size:20px !important}
 .login-hero h1{font-size:40px !important}
 @media(max-width:760px){.page-header h1{font-size:21px !important}.metric-value{font-size:24px !important}.login-hero h1{font-size:25px !important}}
+/* 菜单分组可折叠/展开：分组标题可点击，左侧带展开/收起箭头 */
+.nav-group-toggle{display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none}
+.nav-group-toggle:hover{color:#fff}
+.nav-group-caret{font-size:10px;width:12px;text-align:center}

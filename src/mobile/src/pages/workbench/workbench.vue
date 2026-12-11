@@ -160,13 +160,14 @@ const groups: Group[] = [
       { icon: "☑️", name: "审核报工", url: "/pages/report/review", perm: "report:read", badgePath: "/reports/D06?tab=review" },
       { icon: "🔍", name: "线检", url: "/pages/quality/process-inspections", perm: "work_order:read", badgePath: "/quality/process-inspections" },
       { icon: "🧪", name: "总检", url: "/pages/quality/index?tab=final", perm: "work_order:read", badgePath: "/quality/E01" },
+      { icon: "🔁", name: "返工复检", url: "/pages/rework/list", perm: "work_order:read", badgePath: "/rework/E03" },
       { icon: "🗃️", name: "成品入库", url: "/pages/quality/index?tab=receipts", perm: "work_order:read", badgePath: "/finished-receipts" },
       { icon: "🚚", name: "发货", url: "/pages/quality/index?tab=shipments", perm: "shipment:read", badgePath: "/shipments/E04" },
-      { icon: "🔁", name: "返工复检", url: "/pages/rework/list", perm: "work_order:read", badgePath: "/rework/E03" },
       { icon: "⏰", name: "考勤打卡", url: "/pages/attendance/index", perm: "attendance:record" },
       { icon: "🖥️", name: "考勤屏", url: "/pages/attendance/screen", perm: "attendance:screen" },
       { icon: "📷", name: "巡厂与证据", url: "/pages/evidence/index", perm: "evidence:seal" },
       { icon: "🤝", name: "外协管理", url: "/pages/outsource/list", perm: "outsource:read", badgePath: "/outsource/orders" },
+      { icon: "📡", name: "生产直播", url: "/pages/live/index", perm: "video:view", badgePath: "/live" },
     ],
   },
   {
@@ -174,6 +175,7 @@ const groups: Group[] = [
     entries: [
       { icon: "📊", name: "产量查询", url: "/pages/stats/output", perm: "statistics:read" },
       { icon: "📋", name: "工资单管理", url: "/pages/payroll/list", perm: "payroll:read" },
+      { icon: "⚖️", name: "工资对账", url: "/pages/payroll/reconcile", perm: "payroll:read", badgePath: "/payroll/reconciliation" },
       { icon: "📈", name: "进度与统计", url: "/pages/progress/styles", perm: "progress:read" },
     ],
   },

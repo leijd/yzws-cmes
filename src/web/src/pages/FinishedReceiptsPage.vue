@@ -18,6 +18,9 @@ const state = ref('running')
 const items = ref<any[]>([])
 const workOrders = ref<any[]>([])
 const warehouses = ref<any[]>([])
+const receivableWorkOrders = ref<any[]>([])
+const selectedReceivableWorkOrderId = ref('')
+const receivablePickerLoading = ref(false)
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
@@ -35,6 +38,49 @@ const stateCounts = computed(() => ({
   history: items.value.filter(r => r.status === 'approved' || r.status === 'voided' || r.status === 'reversed').length,
 }))
 const statusText: Record<string, string> = { draft: '草稿', submitted: '待审核', approved: '已入库', reversed: '已冲销', voided: '已作废' }
+
+/* 可入库工单：总检已确认且合格数尚未入完的扎号，供新建/编辑入库单勾选 */
+const selectedReceivableWorkOrder = computed(() => receivableWorkOrders.value.find(w => w.work_order_id === selectedReceivableWorkOrderId.value))
+function isReceivableBundleSelected(bundleId: string) { return form.lines.some(l => l.bundle_id === bundleId) }
+function lineFromReceivableBundle(b: any) {
+  return {
+    bundle_id: b.bundle_id, bundle_no: b.bundle_no,
+    inspection_id: b.inspection_id, inspection_no: b.inspection_no,
+    product_name: b.product_name || '', style_no: b.style_no || '',
+    color: b.color || '', size: b.size || '',
+    qty: Number(b.available_qty), available: Number(b.available_qty),
+  }
+}
+function toggleReceivableBundle(b: any) {
+  form.work_order_id = selectedReceivableWorkOrder.value?.work_order_id || b.work_order_id || form.work_order_id
+  const index = form.lines.findIndex(l => l.bundle_id === b.bundle_id)
+  if (index >= 0) form.lines.splice(index, 1)
+  else form.lines.push(lineFromReceivableBundle(b))
+}
+function selectAllReceivableBundles() {
+  const list = selectedReceivableWorkOrder.value?.bundles || []
+  if (!list.length) return
+  form.work_order_id = selectedReceivableWorkOrder.value.work_order_id
+  const selected = new Set(form.lines.map(l => l.bundle_id))
+  list.forEach((b: any) => { if (!selected.has(b.bundle_id)) form.lines.push(lineFromReceivableBundle(b)) })
+}
+function clearSelectedReceivableBundles() {
+  const ids = new Set((selectedReceivableWorkOrder.value?.bundles || []).map((b: any) => b.bundle_id))
+  form.lines = form.lines.filter(l => !ids.has(l.bundle_id))
+}
+async function loadReceivableWorkOrders(excludeReceiptId = '') {
+  receivablePickerLoading.value = true
+  try {
+    const qs = excludeReceiptId ? `?exclude_receipt_id=${encodeURIComponent(excludeReceiptId)}` : ''
+    const res = await api<{ items: any[] }>(`/finished-receipts/available-work-orders${qs}`, {}, { silent: true })
+    receivableWorkOrders.value = res.items || []
+    if (form.work_order_id && !selectedReceivableWorkOrderId.value) selectedReceivableWorkOrderId.value = form.work_order_id
+  } catch (e) { error.value = (e as Error).message } finally { receivablePickerLoading.value = false }
+}
+function onReceivableWorkOrderChange() {
+  form.work_order_id = selectedReceivableWorkOrder.value?.work_order_id || ''
+  form.lines = []
+}
 
 /* 历史产品入库单查询：关键字（单号/工单/款号/品名）+ 创建日期范围 */
 const query = reactive({ keyword: '', date_from: '', date_to: '' })
@@ -61,10 +107,12 @@ async function load() {
 }
 /* 编辑中的入库单 id；为空表示新建（仅草稿可编辑） */
 const editingId = ref('')
-function openCreate() {
+async function openCreate() {
   editingId.value = ''
   Object.assign(form, { receipt_no: '', work_order_id: '', warehouse_id: '', lines: [] })
+  selectedReceivableWorkOrderId.value = ''
   error.value = ''; modal.value = 'create'
+  await loadReceivableWorkOrders()
 }
 /* 编辑草稿入库单：回显仓库与明细行（含扎号/总检单号/品名款号/可入余额） */
 async function openEdit(row: any) {
@@ -73,6 +121,7 @@ async function openEdit(row: any) {
     const data = await api<{ header: any; lines: any[] }>(`/finished-receipts/${row.id}`)
     const h = data.header || {}
     editingId.value = row.id
+    selectedReceivableWorkOrderId.value = ''
     Object.assign(form, {
       receipt_no: h.receipt_no || '', work_order_id: h.work_order_id || '', warehouse_id: h.warehouse_id || '',
       lines: (data.lines || []).map(l => ({
@@ -81,6 +130,7 @@ async function openEdit(row: any) {
         qty: Number(l.qty), available: Number(l.available_qty),
       })),
     })
+    await loadReceivableWorkOrders(row.id)
     modal.value = 'create'
   } catch (e) { error.value = (e as Error).message }
 }
@@ -199,6 +249,46 @@ onMounted(load)
           <option v-for="w in warehouses" :key="w.id" :value="w.id">{{ w.code }} · {{ w.name }}</option></select></label>
         <label>工单<input :value="workOrders.find(w => w.id === form.work_order_id)?.work_order_code || form.work_order_id || '选扎后自动带出'" readonly></label>
       </div>
+      <div class="picker-bar">
+        <label>选择可以入库的工单
+          <select v-model="selectedReceivableWorkOrderId" :disabled="receivablePickerLoading" @change="onReceivableWorkOrderChange">
+            <option value="">请选择工单</option>
+            <option v-for="w in receivableWorkOrders" :key="w.work_order_id" :value="w.work_order_id">
+              {{ w.work_order_code }} · {{ w.product_name || w.style_no || '—' }} · 可入 {{ w.total_available_qty }}
+            </option>
+          </select>
+        </label>
+        <button type="button" class="btn-outline" :disabled="receivablePickerLoading" @click="loadReceivableWorkOrders(editingId)">{{ receivablePickerLoading ? '加载中…' : '刷新可入库工单' }}</button>
+      </div>
+      <p v-if="!receivablePickerLoading && !receivableWorkOrders.length" class="hint">当前没有总检通过但尚未成品入库的裁床单和扎号。</p>
+      <div v-if="selectedReceivableWorkOrder" class="receivable-picker">
+        <div class="workorder-info">
+          <div><span>工单</span><b>{{ selectedReceivableWorkOrder.work_order_code }}</b></div>
+          <div><span>产品名称 / 款号</span><b>{{ selectedReceivableWorkOrder.product_name || '—' }} / {{ selectedReceivableWorkOrder.style_no || '—' }}</b></div>
+          <div><span>款式</span><b>{{ selectedReceivableWorkOrder.style_name || '—' }}</b></div>
+          <div><span>可入库扎号</span><b>{{ selectedReceivableWorkOrder.bundles.length }} 个 / {{ selectedReceivableWorkOrder.total_available_qty }} 件</b></div>
+        </div>
+        <div class="receivable-picker-head">
+          <b>可入库裁床单与扎号</b>
+          <button type="button" class="btn-mini" @click="selectAllReceivableBundles">全选</button>
+          <button type="button" class="btn-mini" @click="clearSelectedReceivableBundles">清空勾选</button>
+        </div>
+        <div class="table-wrap">
+          <table class="picker-table">
+            <thead><tr><th style="width:46px">勾选</th><th>裁床单号</th><th>扎号</th><th>颜色</th><th>尺码</th><th>合格数量</th><th>可入余额</th><th>总检单号</th></tr></thead>
+            <tbody>
+              <tr v-for="b in selectedReceivableWorkOrder.bundles" :key="b.bundle_id">
+                <td><input type="checkbox" :checked="isReceivableBundleSelected(b.bundle_id)" @change="toggleReceivableBundle(b)"></td>
+                <td>{{ b.cutting_no || '—' }}</td>
+                <td><b>{{ b.bundle_no }}</b></td>
+                <td>{{ b.color || '—' }}</td><td>{{ b.size || '—' }}</td>
+                <td>{{ b.passed_qty }}</td><td>{{ b.available_qty }}</td>
+                <td>{{ b.inspection_no || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
       <div class="lines-head">
         <h4>入库明细（扫菲码 / 按款号选扎，件数默认为总检合格件数）</h4>
         <BundleEntryPicker label="＋ 扫菲码 / 按款号选扎" @select="onEntryBundle" />
@@ -218,7 +308,7 @@ onMounted(load)
               <td>{{ l.available }}</td>
               <td><button type="button" class="btn-mini danger" @click="removeLine(i)">删除</button></td>
             </tr>
-            <tr v-if="!form.lines.length"><td colspan="9" class="empty">暂无明细，点击「扫菲码 / 按款号选扎」添加；件数取该扎已确认总检单的合格件数（扣除已入库）</td></tr>
+            <tr v-if="!form.lines.length"><td colspan="9" class="empty">暂无明细，可勾选上方工单扎号，或点击「扫菲码 / 按款号选扎」添加；件数取该扎已确认总检单的合格件数（扣除已入库）</td></tr>
           </tbody>
           <tfoot v-if="form.lines.length"><tr><td colspan="6">合计</td><td><b>{{ totalQty }}</b></td><td colspan="2"></td></tr></tfoot>
         </table>
@@ -252,6 +342,18 @@ h4 { font-size: 13px; margin: 14px 0 8px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .form-grid label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #4E5562; }
 .form-grid input, .form-grid select { padding: 6px 8px; border: 1px solid #DDE3EE; border-radius: 6px; font-size: 12px; }
+.picker-bar { display: flex; align-items: flex-end; gap: 10px; margin: 14px 0 8px; flex-wrap: wrap; }
+.picker-bar label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #4E5562; flex: 1; min-width: 260px; }
+.picker-bar select { padding: 6px 8px; border: 1px solid #DDE3EE; border-radius: 6px; font-size: 12px; }
+.hint { color: #8A9099; font-size: 12px; margin: 6px 0; }
+.receivable-picker { border: 1px solid #E5EAF2; border-radius: 8px; padding: 10px; margin-bottom: 12px; background: #FAFCFF; }
+.workorder-info { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; font-size: 12px; padding-bottom: 10px; border-bottom: 1px dashed #E5EAF2; margin-bottom: 10px; }
+.workorder-info span { display: block; color: #8A9099; margin-bottom: 3px; }
+.receivable-picker-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; margin-bottom: 8px; }
+.receivable-picker-head span { color: #8A9099; }
+.picker-table { width: 100%; border-collapse: collapse; }
+.picker-table th, .picker-table td { padding: 5px 8px; border-bottom: 1px solid #eef2f7; text-align: left; font-size: 12px; }
+.picker-table thead th { background: #f8fafc; color: #475569; }
 .lines-head { display: flex; justify-content: space-between; align-items: center; margin: 14px 0 8px; }
 .lines-head h4 { margin: 0; }
 .lines-table { width: 100%; border-collapse: collapse; }

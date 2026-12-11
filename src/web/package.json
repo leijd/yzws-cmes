@@ -9,6 +9,7 @@
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
+    "mpegts.js": "^1.8.2",
     "qrcode": "^1.5.4",
     "vue": "^3.5.22",
     "vue-router": "^4.5.1"

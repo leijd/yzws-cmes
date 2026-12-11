@@ -14,9 +14,24 @@ node:
 storage:
   attachment_dir: data/attachments
 
+# ===== 生产直播（SRS）：录制文件目录（与 SRS 容器挂载的宿主机目录一致）+ 推流服务器地址 host:port =====
+#live:
+#  recording_dir: data/live-recordings
+#  rtmp_server: 106.52.168.135:1935
+
 security:
   access_token_minutes: 120
   offline_session_hours: 168
+
+# ===== 全局限流（当前云服务器单实例口径：进程内滚动窗口计数，重启清零；健康检查豁免）=====
+# 不配置时使用下列默认值；窗口内超出返回 429 RATE_LIMITED（带 Retry-After 头）。
+# rate_limit:
+#   api_window_minutes: 5        # API 访问滚动窗口：5 分钟内最多 1000 次 API 访问
+#   api_max_requests: 1000
+#   user_window_minutes: 30      # 新增用户滚动窗口：30 分钟内最多新增 1 个登录用户
+#   user_max_requests: 1
+#   tenant_window_minutes: 30    # 新增租户滚动窗口：30 分钟内最多新增 1 个租户
+#   tenant_max_requests: 1
 
 # 数据端：复制本文件为 config.yaml 后填写真实连接信息（config.yaml 已被 .gitignore 排除）
 # 未配置 databases.secure 时保持单库行为（plain_only + 从明文库读取），旧部署零改动可跑。

@@ -63,6 +63,7 @@ export const router = createRouter({
     { path: '/portal/employee', component: () => import('./pages/EmployeePortalPage.vue'), meta: { standalone: true } },
     { path: '/mobile/home', component: () => import('./pages/MobileJobHome.vue'), meta: { standalone: true } },
     { path: '/orders/C03', component: () => import('./pages/OrdersPage.vue') },
+    { path: '/orders/:id/production-monitor', component: () => import('./pages/ProductOrderMonitorPage.vue') },
     { path: '/tasks/D01', component: () => import('./pages/TasksPage.vue'), meta: { fillHeight: true } },
     { path: '/reports/D06', component: () => import('./pages/ReportsPage.vue') },
     { path: '/quality/E01', component: () => import('./pages/QualityPage.vue') },
@@ -76,6 +77,8 @@ export const router = createRouter({
     { path: '/outsource/orders', component: () => import('./pages/OutsourcePage.vue') },
     /* 巡厂与证据（设计 4.26/6.9） */
     { path: '/evidence', component: () => import('./pages/EvidencePage.vue') },
+    /* 生产直播：直播间维护、手机/浏览器开播、多人观看 */
+    { path: '/live', component: () => import('./pages/LivePage.vue') },
     /* 简单考勤（设计 4.27/6.10）：考勤屏常亮展示、员工手机扫码登记、管理查询 */
     { path: '/attendance/screen', component: () => import('./pages/AttendanceScreenPage.vue'), meta: { standalone: true } },
     { path: '/attendance/scan', component: () => import('./pages/AttendanceScanPage.vue'), meta: { standalone: true } },
@@ -94,6 +97,20 @@ export const router = createRouter({
     { path: '/inventory', component: () => import('./pages/InventoryPage.vue') },
     { path: '/:pathMatch(.*)*', redirect: '/workbench/A03' },
   ],
+})
+
+/* 分片加载失败兜底：部署会替换 dist 并删除旧 hash 的 chunk，已打开的旧标签页
+ * 动态 import 旧 chunk 会报 "error loading dynamically imported module"。
+ * 检测到该类错误时自动整页刷新一次（10 秒内不重复刷新，避免刷新风暴）。 */
+router.onError((error) => {
+  const msg = String((error as Error)?.message || error || '')
+  if (!/dynamically imported module|Loading chunk|ChunkLoadError|Failed to fetch/i.test(msg)) return
+  const key = 'chunk-reload-at'
+  const last = Number(sessionStorage.getItem(key) || 0)
+  if (Date.now() - last > 10000) {
+    sessionStorage.setItem(key, String(Date.now()))
+    window.location.reload()
+  }
 })
 
 /* 补录注册手机号期间仍可访问：完善页本身、改密码、营销首页、注册与审批中页面 */

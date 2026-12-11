@@ -146,6 +146,12 @@
 			}
 		},
 		{
+			"path": "pages/payroll/reconcile",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
 			"path": "pages/progress/styles",
 			"style": {
 				"navigationStyle": "custom"
@@ -249,6 +255,24 @@
 		},
 		{
 			"path": "pages/evidence/index",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
+			"path": "pages/live/index",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
+			"path": "pages/live/watch",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
+			"path": "pages/live/publish",
 			"style": {
 				"navigationStyle": "custom"
 			}

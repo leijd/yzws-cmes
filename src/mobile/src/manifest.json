@@ -19,7 +19,14 @@
         /* 模块配置 */
         "modules" : {
             /* 扫码报工：uni.scanCode 在 App 端依赖 Barcode 模块，不勾选会提示不支持 */
-            "Barcode" : {}
+            "Barcode" : {},
+            /* 生产直播：原生 <camera> 组件拍摄推流依赖 Camera 模块 */
+            "Camera" : {},
+            /* 生产直播：<live-pusher> RTMP 推流 / <live-player> 拉流观看（无模块时需制作自定义基座） */
+            "LivePusher" : {},
+            "LivePlayer" : {},
+            "VideoPlayer" : {},
+            "Record" : {}
         },
         /* 应用发布信息 */
         "distribute" : {

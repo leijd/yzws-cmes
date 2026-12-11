@@ -31,13 +31,15 @@ export const nav: NavItem[] = [
   { path: '/reports/D06?tab=review', label: '审核报工', icon: '⊘', group: '生产管理', permission: 'report:read' },
   { path: '/quality/process-inspections', label: '线检', icon: '◉', group: '生产管理', permission: 'work_order:read' },
   { path: '/quality/E01', label: '总检', icon: '▣', group: '生产管理', permission: 'work_order:read' },
+  { path: '/rework/E03', label: '返工复检', icon: '⟳', group: '生产管理', permission: 'work_order:read' },
   { path: '/finished-receipts', label: '成品入库', icon: '▦', group: '生产管理', permission: 'work_order:read' },
   { path: '/inventory', label: '库存台账', icon: '▨', group: '生产管理', permission: 'inventory:read' },
   { path: '/shipments/E04', label: '发货', icon: '⇧', group: '生产管理', permission: 'shipment:read' },
-  { path: '/rework/E03', label: '返工复检', icon: '⟳', group: '生产管理', permission: 'work_order:read' },
   { path: '/outsource/orders', label: '外协管理', icon: '⇄', group: '生产管理', permission: 'outsource:read' },
+  { path: '/live', label: '生产直播', icon: '▶', group: '生产管理', permission: 'video:view' },
 
   /* 基本资料 */
+  { path: '/products/B01?tab=products', label: '产品信息', icon: '⬡', group: '基本资料', permission: 'product:read' },
   { path: '/masterdata/customers', label: '客户资料', icon: '◈', group: '基本资料', permission: 'masterdata:read' },
   { path: '/masterdata/B06', label: '员工信息', icon: '♙', group: '基本资料', permission: '' },
   { path: '/settings/workshops', label: '车间管理', icon: '⌂', group: '基本资料', permission: 'workshop:read' },

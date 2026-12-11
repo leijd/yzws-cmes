@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /* 巡厂与证据（设计 4.26/5.15/6.9）：摄像设备管理、手机拍摄存证、证据封存与一次性导出 */
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { api, formatTime } from '../api'
 import { sha256Hex } from '../utils/crypto'
 import { toastError, toastSuccess } from '../toast'
@@ -9,6 +10,7 @@ import ModalDialog from '../components/ModalDialog.vue'
 import FilterSelect from '../components/FilterSelect.vue'
 import PageState from '../components/PageState.vue'
 
+const router = useRouter()
 const { has } = usePermissions()
 const canManage = computed(() => has('video:manage'))
 const canSeal = computed(() => has('evidence:seal'))
@@ -144,6 +146,7 @@ const bizOptions = Object.entries(bizTypeText).map(([value, label]) => ({ value,
       <div class="toolbar">
         <button class="button" :class="{ secondary: tab !== 'evidence' }" @click="tab = 'evidence'">证据管理</button>
         <button class="button" :class="{ secondary: tab !== 'cameras' }" @click="tab = 'cameras'">摄像设备</button>
+        <button class="button secondary" @click="router.push('/live')">📡 生产直播</button>
       </div>
     </header>
 

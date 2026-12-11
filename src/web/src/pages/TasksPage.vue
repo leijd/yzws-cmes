@@ -353,7 +353,7 @@ onMounted(load)
         <span v-if="!editProjectSheets.length" class="text-muted">该项目暂无裁床单</span>
       </div>
     </div>
-    <div class="notice">计划数受项目订单总量约束；已完成或已取消的工单不能编辑。</div>
+    <div class="notice">计划数允许超过产品订单数量；已完成或已取消的工单不能编辑。</div>
     <template #footer><button class="button secondary" @click="woModal = ''">取消</button><button class="button" :disabled="saving" @click="saveEditOrder">保存修改</button></template>
   </ModalDialog>
 

@@ -21,6 +21,9 @@ type Config struct {
 	BootstrapAdminPassword         string
 	BootstrapPlatformAdminPassword string
 	AttachmentDir                  string
+	/* SRS 直播：录制文件目录（与 SRS 容器挂载同一宿主机目录）与推流服务器地址（host:port，拼 RTMP 推流/播放地址） */
+	LiveRecordingDir string
+	LiveRTMPServer   string
 	// PublicBaseURL 用于生成二维码中的扫码地址（例如 http://192.168.1.10:18379）。
 	// 为空时按请求的 Origin/Referer/Host 推导，适合局域网直接访问 Web 端。
 	PublicBaseURL     string
@@ -33,6 +36,18 @@ type Config struct {
 	DataStore      DataStoreConfig
 	Crypto         CryptoConfig
 	SMS            sms.Settings
+	RateLimit      RateLimitConfig
+}
+
+/* RateLimitConfig 服务端全局限流（当前云服务器单实例口径，进程内滚动窗口计数）：
+ * API 访问总量、新用户与新租户的新增速率分别限制，健康检查豁免。 */
+type RateLimitConfig struct {
+	APIWindow         time.Duration
+	APIMaxRequests    int
+	UserWindow        time.Duration
+	UserMaxRequests   int
+	TenantWindow      time.Duration
+	TenantMaxRequests int
 }
 
 type Database struct {
@@ -99,6 +114,10 @@ type fileConfig struct {
 	Storage struct {
 		AttachmentDir string `yaml:"attachment_dir"`
 	} `yaml:"storage"`
+	Live struct {
+		RecordingDir string `yaml:"recording_dir"`
+		RTMPServer   string `yaml:"rtmp_server"`
+	} `yaml:"live"`
 	Security struct {
 		AccessTokenMinutes  int `yaml:"access_token_minutes"`
 		OfflineSessionHours int `yaml:"offline_session_hours"`
@@ -145,7 +164,15 @@ type fileConfig struct {
 			KeyIDPrefix string `yaml:"key_id_prefix"`
 		} `yaml:"cloud_kms"`
 	} `yaml:"crypto"`
-	SMS sms.Settings `yaml:"sms"`
+	SMS       sms.Settings `yaml:"sms"`
+	RateLimit struct {
+		APIWindowMinutes    int `yaml:"api_window_minutes"`
+		APIMaxRequests      int `yaml:"api_max_requests"`
+		UserWindowMinutes   int `yaml:"user_window_minutes"`
+		UserMaxRequests     int `yaml:"user_max_requests"`
+		TenantWindowMinutes int `yaml:"tenant_window_minutes"`
+		TenantMaxRequests   int `yaml:"tenant_max_requests"`
+	} `yaml:"rate_limit"`
 }
 
 type fileDatabase struct {
@@ -164,6 +191,7 @@ func defaults() Config {
 		Mode: "center", Listen: ":18390", ReadHeaderTimeout: 10 * time.Second,
 		NodeID: "center-local", JWTSecret: "local-development-only-change-me",
 		BootstrapAdminPassword: "ChangeMe123!", BootstrapPlatformAdminPassword: "PlatformAdmin123!", AttachmentDir: "data/attachments",
+		LiveRecordingDir: "data/live-recordings",
 		AccessTokenTTL: 2 * time.Hour, OfflineSessionTTL: 7 * 24 * time.Hour,
 		Database:  Database{Host: "localhost", Port: 5432, Name: "clothpm", User: "postgres", SSLMode: "disable", MaxConns: 20},
 		DataStore: DataStoreConfig{ReadSource: "secure", WriteMode: "both", ReconcileIntervalSeconds: 60},
@@ -176,6 +204,11 @@ func defaults() Config {
 			CloudKMS: CloudKMSConfig{},
 		},
 		SMS: sms.Settings{CooldownSeconds: 60, FailureThreshold: 3, UsageFile: "data/sms_usage.json"},
+		RateLimit: RateLimitConfig{
+			APIWindow: 5 * time.Minute, APIMaxRequests: 1000,
+			UserWindow: 30 * time.Minute, UserMaxRequests: 1,
+			TenantWindow: 30 * time.Minute, TenantMaxRequests: 1,
+		},
 	}
 }
 
@@ -266,6 +299,12 @@ func applyFile(cfg *Config, file fileConfig) {
 	}
 	if file.Storage.AttachmentDir != "" {
 		cfg.AttachmentDir = file.Storage.AttachmentDir
+	}
+	if file.Live.RecordingDir != "" {
+		cfg.LiveRecordingDir = file.Live.RecordingDir
+	}
+	if file.Live.RTMPServer != "" {
+		cfg.LiveRTMPServer = file.Live.RTMPServer
 	}
 	if file.Security.AccessTokenMinutes > 0 {
 		cfg.AccessTokenTTL = time.Duration(file.Security.AccessTokenMinutes) * time.Minute
@@ -377,6 +416,25 @@ func applyFile(cfg *Config, file fileConfig) {
 	if file.SMS.UsageFile != "" {
 		cfg.SMS.UsageFile = file.SMS.UsageFile
 	}
+	/* 全局限流：文件里配置了才覆盖默认值（云服务器现有 config.yaml 未配置时保持默认口径） */
+	if file.RateLimit.APIWindowMinutes > 0 {
+		cfg.RateLimit.APIWindow = time.Duration(file.RateLimit.APIWindowMinutes) * time.Minute
+	}
+	if file.RateLimit.APIMaxRequests > 0 {
+		cfg.RateLimit.APIMaxRequests = file.RateLimit.APIMaxRequests
+	}
+	if file.RateLimit.UserWindowMinutes > 0 {
+		cfg.RateLimit.UserWindow = time.Duration(file.RateLimit.UserWindowMinutes) * time.Minute
+	}
+	if file.RateLimit.UserMaxRequests > 0 {
+		cfg.RateLimit.UserMaxRequests = file.RateLimit.UserMaxRequests
+	}
+	if file.RateLimit.TenantWindowMinutes > 0 {
+		cfg.RateLimit.TenantWindow = time.Duration(file.RateLimit.TenantWindowMinutes) * time.Minute
+	}
+	if file.RateLimit.TenantMaxRequests > 0 {
+		cfg.RateLimit.TenantMaxRequests = file.RateLimit.TenantMaxRequests
+	}
 }
 
 /* applyDatabase 用文件中的数据库段覆盖目标配置；password_env 指定的环境变量优先。 */
@@ -412,6 +470,8 @@ func applyEnv(cfg *Config) {
 	cfg.Listen = env("CLOTHP_LISTEN", cfg.Listen)
 	cfg.NodeID = env("CLOTHP_NODE_ID", cfg.NodeID)
 	cfg.AttachmentDir = env("CLOTHP_ATTACHMENT_DIR", cfg.AttachmentDir)
+	cfg.LiveRecordingDir = env("CLOTHP_LIVE_RECORDING_DIR", cfg.LiveRecordingDir)
+	cfg.LiveRTMPServer = env("CLOTHP_LIVE_RTMP_SERVER", cfg.LiveRTMPServer)
 	cfg.PublicBaseURL = env("CLOTHP_PUBLIC_BASE_URL", cfg.PublicBaseURL)
 	cfg.JWTSecret = env("CLOTHP_JWT_SECRET", cfg.JWTSecret)
 	cfg.BootstrapAdminPassword = env("CLOTHP_ADMIN_PASSWORD", cfg.BootstrapAdminPassword)
@@ -473,6 +533,11 @@ func validate(cfg Config) error {
 	case "softhsm2", "cloud_kms", "local":
 	default:
 		return fmt.Errorf("config crypto.kms_provider must be softhsm2, cloud_kms or local")
+	}
+	if cfg.RateLimit.APIWindow <= 0 || cfg.RateLimit.APIMaxRequests < 1 ||
+		cfg.RateLimit.UserWindow <= 0 || cfg.RateLimit.UserMaxRequests < 1 ||
+		cfg.RateLimit.TenantWindow <= 0 || cfg.RateLimit.TenantMaxRequests < 1 {
+		return fmt.Errorf("config rate_limit windows must be positive and max requests at least 1")
 	}
 	if cfg.Crypto.KMSProvider == "softhsm2" {
 		if cfg.Crypto.SoftHSM2.TokenLabel == "" {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"clothp/internal/auth"
@@ -35,6 +36,9 @@ type API struct {
 	Writer *dualwrite.Writer
 	Crypto *seccrypto.Service
 	mux    *http.ServeMux
+	/* 全局限流器：惰性初始化（见 rateLimiter），未建时为 nil */
+	limiter     *serverRateLimiter
+	limiterOnce sync.Once
 }
 
 /* phoneCrypto 手机号识别用加密服务：密文库读模式（secure）下 employee.phone /
@@ -194,9 +198,13 @@ func platformRoutePermission(r *http.Request) string {
  * （映射 504），避免某一步卡死导致前端无限转圈。 */
 const requestTimeout = 60 * time.Second
 
-/* longRunningPath 豁免请求超时的慢操作（明文备份导出/下载等大任务）。 */
+/* longRunningPath 豁免请求超时的慢操作（明文备份导出/下载等大任务）。
+ * 直播的实时流（MJPEG/SSE）是长连接，必须同时豁免 60 秒请求超时。 */
 func longRunningPath(path string) bool {
-	return strings.Contains(path, "/plain-backups") || strings.Contains(path, "/platform/database-backups")
+	if strings.Contains(path, "/plain-backups") || strings.Contains(path, "/platform/database-backups") {
+		return true
+	}
+	return strings.HasSuffix(path, "/stream.mjpg") || strings.HasSuffix(path, "/events")
 }
 
 func (a *API) Handler() http.Handler {
@@ -212,6 +220,39 @@ func (a *API) Handler() http.Handler {
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
+		}
+		/* 全局限流（当前云服务器单实例口径，见 rate_limit.go）：健康检查豁免；
+		 * 被拒请求不计入 API 窗口。新建用户/租户先预留额度，成功才落账、失败释放。 */
+		limiter := a.rateLimiter()
+		now := time.Now()
+		if !strings.HasPrefix(r.URL.Path, "/api/v1/system/health/") {
+			if retryAfter, ok := limiter.allowAPI(now); !ok {
+				writeRateLimited(w, r, requestID, "API访问过于频繁，请稍后再试", map[string]any{
+					"scope": "api", "limit": limiter.apiMax, "window_seconds": int(limiter.apiWindow.Seconds()),
+					"retry_after_seconds": retryAfterSeconds(retryAfter),
+				}, retryAfter)
+				return
+			}
+		}
+		scope := creationScopeFor(r.Method, r.URL.Path)
+		committed := false
+		if scope != creationNone {
+			needUser := scope == creationUser || scope == creationTenantAndUser
+			needTenant := scope == creationTenant || scope == creationTenantAndUser
+			reservation, limitedScope, retryAfter, ok := limiter.reserveCreation(now, needUser, needTenant)
+			if !ok {
+				message, limit, window := limiter.creationLimitMessage(limitedScope)
+				writeRateLimited(w, r, requestID, message, map[string]any{
+					"scope": limitedScope, "limit": limit, "window_seconds": int(window.Seconds()),
+					"retry_after_seconds": retryAfterSeconds(retryAfter),
+				}, retryAfter)
+				return
+			}
+			defer func() {
+				if !committed {
+					limiter.release(reservation)
+				}
+			}()
 		}
 		started := time.Now()
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
@@ -231,6 +272,9 @@ func (a *API) Handler() http.Handler {
 			defer cancel()
 		}
 		a.mux.ServeHTTP(recorder, r.WithContext(context.WithValue(ctx, requestIDKey{}, requestID)))
+		if scope != creationNone && creationCommitted(scope, recorder.status) {
+			committed = true /* 新建成功：预留额度落账（defer 不再释放） */
+		}
 	})
 }
 
@@ -242,6 +286,13 @@ type statusRecorder struct {
 func (r *statusRecorder) WriteHeader(status int) {
 	r.status = status
 	r.ResponseWriter.WriteHeader(status)
+}
+
+/* Flush 透传给底层连接（SSE/MJPEG 长连接逐帧推送需要立即刷出缓冲）。 */
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 type requestIDKey struct{}

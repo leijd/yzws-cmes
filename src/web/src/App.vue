@@ -15,6 +15,21 @@ import SensitiveRequestDetail from './components/SensitiveRequestDetail.vue'
 const route = useRoute()
 const router = useRouter()
 const collapsed = ref(false)
+/* 菜单分组可折叠/展开：默认仅展开「生产管理」，其余分组折叠；手动切换后持久化到 localStorage */
+const groupCollapseKey = 'clothp_collapsed_nav_groups'
+const defaultCollapsedGroups = Object.fromEntries(
+  [...new Set(nav.map(item => item.group))].filter(g => g !== '生产管理').map(g => [g, true]),
+)
+function loadCollapsedGroups(): Record<string, boolean> {
+  if (typeof localStorage === 'undefined') return { ...defaultCollapsedGroups }
+  const saved = localStorage.getItem(groupCollapseKey)
+  return saved ? JSON.parse(saved) : { ...defaultCollapsedGroups }
+}
+const collapsedGroups = ref<Record<string, boolean>>(loadCollapsedGroups())
+function toggleGroup(group: string) {
+  collapsedGroups.value = { ...collapsedGroups.value, [group]: !collapsedGroups.value[group] }
+  localStorage.setItem(groupCollapseKey, JSON.stringify(collapsedGroups.value))
+}
 /* 导航中的权限问答 Bot：按当前登录角色给出对应知识库解答 */
 const helpBotOpen = ref(false)
 const isPlatformAdmin = computed(() => !!route.meta.platform || route.path.startsWith('/platform'))
@@ -43,7 +58,12 @@ const mobileNav = computed(() => mobilePaths.map(path => visibleNav.value.find(i
 function isNavActive(item: (typeof nav)[number]) {
   const [path, search = ''] = item.path.split('?')
   if (route.path !== path) return false
-  if (!search) return true
+  if (!search) {
+    /* 同一路径存在带 query 的入口（产品信息 / 报工）时，无 query 入口仅在 URL 无参数时高亮，
+     * 避免 /products/B01?tab=products 下「产品工序」与「产品信息」同时高亮 */
+    const hasQuerySibling = nav.some(n => n.path !== item.path && n.path.split('?')[0] === path && n.path.includes('?'))
+    return hasQuerySibling ? Object.keys(route.query).length === 0 : true
+  }
   const [key, expected] = search.split('=')
   const current = route.query[key]
   const value = Array.isArray(current) ? current[0] : current
@@ -201,11 +221,15 @@ onBeforeUnmount(() => {
         </template>
       </div>
       <nav v-for="group in groups" :key="group">
-        <div v-if="!collapsed" class="nav-group">{{ group }}</div>
-        <RouterLink v-for="item in visibleNav.filter(n => n.group === group)" :key="item.path" :to="item.path" :title="item.label" active-class="" exact-active-class="" :class="{ 'nav-active': isNavActive(item) }">
-          <span class="nav-icon">{{ item.icon }}</span><span v-if="!collapsed">{{ item.label }}</span>
-          <span v-if="(navBadges[item.path] || 0) > 0" class="nav-badge">{{ (navBadges[item.path] || 0) > 99 ? '··' : navBadges[item.path] }}</span>
-        </RouterLink>
+        <div v-if="!collapsed" class="nav-group nav-group-toggle" role="button" :aria-expanded="!collapsedGroups[group]" @click="toggleGroup(group)">
+          <span class="nav-group-caret">{{ collapsedGroups[group] ? '▸' : '▾' }}</span><span>{{ group }}</span>
+        </div>
+        <template v-if="collapsed || !collapsedGroups[group]">
+          <RouterLink v-for="item in visibleNav.filter(n => n.group === group)" :key="item.path" :to="item.path" :title="item.label" active-class="" exact-active-class="" :class="{ 'nav-active': isNavActive(item) }">
+            <span class="nav-icon">{{ item.icon }}</span><span v-if="!collapsed">{{ item.label }}</span>
+            <span v-if="(navBadges[item.path] || 0) > 0" class="nav-badge">{{ (navBadges[item.path] || 0) > 99 ? '··' : navBadges[item.path] }}</span>
+          </RouterLink>
+        </template>
       </nav>
       <!-- 导航中的问题助手入口：平台管理员与制衣厂管理员排查「没有权限」 -->
       <button class="help-bot-entry" title="问题助手" @click="helpBotOpen = !helpBotOpen">

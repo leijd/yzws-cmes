@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { api, command, statusText } from '../api'
 import { sha256Hex } from '../utils/crypto'
 import { usePermissions } from '../permissions'
@@ -10,6 +11,7 @@ import FilterSelect from '../components/FilterSelect.vue'
 import ProductImage from '../components/ProductImage.vue'
 import ImageViewer from '../components/ImageViewer.vue'
 
+const router = useRouter()
 const { has, ready } = usePermissions()
 const canProjectRead = computed(() => has('project:read'))
 const canWorkOrderRead = computed(() => has('work_order:read'))
@@ -17,6 +19,30 @@ const canCuttingRead = computed(() => has('cutting:read'))
 const canProjectWrite = computed(() => has('project:write'))
 const canCuttingWrite = computed(() => has('cutting:write'))
 const canReview = computed(() => has('work_order:review'))
+const canMonitor = computed(() => has('project:read') || has('progress:read'))
+
+function projectProgressPct(item: any): number {
+  const qty = Number(item?.order_qty || 0)
+  const rec = Number(item?.received_qty || 0)
+  if (qty <= 0) return 0
+  return Math.max(0, Math.min(100, Math.round((rec / qty) * 100)))
+}
+
+function projectStatusInfo(item: any): { label: string; cls: string } {
+  const qty = Number(item?.order_qty || 0)
+  const shipped = Number(item?.shipped_qty || 0)
+  const received = Number(item?.received_qty || 0)
+  const woCount = Number(item?.work_order_count || 0)
+  if (qty > 0 && shipped >= qty) return { label: '已出货', cls: 'completed' }
+  if (qty > 0 && received >= qty) return { label: '已完工', cls: 'completed' }
+  if (received > 0 || woCount > 0) return { label: item?.business_status || '生产中', cls: 'in_production' }
+  return { label: statusText[item?.status] || item?.business_status || '已确认', cls: item?.status || 'confirmed' }
+}
+
+function openFullProcessMonitor(item: any) {
+  const href = router.resolve(`/orders/${item.id}/production-monitor`).href
+  window.open(href, '_blank', 'noopener,noreferrer')
+}
 
 const data = reactive<Record<string, any[]>>({ projects: [], 'work-orders': [], 'cutting-orders': [] })
 const products = ref<any[]>([])
@@ -318,7 +344,7 @@ async function release(item: any) {
   <div v-if="error" class="notice error">{{ error }}</div><div v-if="notice" class="notice success">{{ notice }}</div>
   <section class="panel"><div class="toolbar"><input v-model="projectKeyword" class="search-input" placeholder="搜索订单号或产品" @keyup.enter="applyProjectSearch"><button class="button secondary" @click="applyProjectSearch">检索</button><span class="spacer"></span><button class="button secondary" @click="load">刷新</button></div><PageState :loading="loading" />
     <div v-if="!loading">
-      <div class="table-wrap"><table><thead><tr><th>订单号</th><th>客户</th><th>款号</th><th>款式</th><th>产品</th><th>订单数</th><th>未出货</th><th>货期</th><th>操作</th></tr></thead><tbody><tr v-for="item in pagedProjects" :key="item.id"><td>{{ item.project_code }}</td><td>{{ item.customer_name }}</td><td>{{ item.style_no || '—' }}</td><td>{{ item.style_name || '—' }}</td><td><div style="display:flex;align-items:center;gap:10px"><ProductImage :attachment-id="item.image_attachment_id" :width="40" :height="40" /><span>{{ item.product_name }}</span></div></td><td>{{ item.order_qty }}</td><td>{{ item.unshipped_qty }}</td><td>{{ item.required_delivery_date || '—' }}</td><td><button v-if="canProjectWrite" class="button link" @click="openAdjust(item)">编辑</button><button v-if="canProjectWrite" class="button link text-danger" @click="removeProject(item)">删除</button></td></tr></tbody></table><PageState :empty="!filteredProjects.length" /></div>
+      <div class="table-wrap"><table><thead><tr><th>订单号</th><th>产品 / 款号</th><th>客户</th><th>订单数</th><th>已入库 / 已出货</th><th>总体进度</th><th>未出货</th><th>货期</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="item in pagedProjects" :key="item.id"><td><strong class="order-code">{{ item.project_code }}</strong></td><td><div class="prod-cell"><ProductImage :attachment-id="item.image_attachment_id" :width="40" :height="40" /><div><strong>{{ item.product_name || '—' }}</strong><small class="text-muted prod-sub">{{ [item.style_no, item.style_name, item.product_spec].filter(Boolean).join(' · ') || '—' }}</small></div></div></td><td>{{ item.customer_name || '—' }}</td><td><strong>{{ item.order_qty }}</strong></td><td>{{ item.received_qty ?? 0 }} / <strong>{{ item.shipped_qty ?? 0 }}</strong></td><td><span class="pct-text">{{ projectProgressPct(item) }}%</span><div class="mini-bar"><i :style="{ width: projectProgressPct(item) + '%' }"></i></div></td><td>{{ item.unshipped_qty }}</td><td>{{ item.required_delivery_date || '—' }}</td><td><span class="status" :class="projectStatusInfo(item).cls">{{ projectStatusInfo(item).label }}</span></td><td class="row-actions"><button v-if="canProjectWrite" class="button link" @click="openAdjust(item)">编辑</button><button v-if="canMonitor" class="button link monitor-link" @click="openFullProcessMonitor(item)">全流程监控</button><button v-if="canProjectWrite" class="button link text-danger" @click="removeProject(item)">删除</button></td></tr></tbody></table><PageState :empty="!filteredProjects.length" /></div>
       <div v-if="filteredProjects.length" class="table-pager">
         <span class="pager-info">共 {{ filteredProjects.length }} 条 · 第 {{ orderPage }} / {{ orderPageCount }} 页</span>
         <select v-model.number="orderPageSize" class="pager-size" @change="onOrderPageSizeChange"><option :value="5">5 条/页</option><option :value="10">10 条/页</option><option :value="20">20 条/页</option><option :value="50">50 条/页</option></select>
@@ -383,7 +409,7 @@ async function release(item: any) {
           <div class="field"><label>外发单价</label><input v-model="adjustForm.external_unit_price"></div>
           <div class="field full"><label>变更原因</label><input v-model.trim="adjustForm.reason" placeholder="可选，如 客户追加订单"></div>
         </div>
-        <div class="notice">订单号不可修改；客户/产品按名称保存；订单数不能小于已出货数或已排产数；修改会写入审计。</div>
+        <div class="notice">订单号不可修改；客户/产品按名称保存；生产、入库、出库、发货数量允许超过订单数量；订单数不能小于已出货数；修改会写入审计。</div>
       </div>
       <div class="adjust-images">
         <h3>产品图片</h3>
@@ -420,4 +446,12 @@ async function release(item: any) {
 .image-item{text-align:center;position:relative}
 .image-item p{margin:4px 0 0;font-size:12px;color:#667085}
 .image-delete{position:absolute;top:-8px;right:-8px;width:22px;height:22px;border-radius:50%;border:0;background:#d92d20;color:#fff;font-size:13px;line-height:20px;cursor:pointer}
+.order-code{color:#1d4ed8;font-variant-numeric:tabular-nums}
+.prod-cell{display:flex;align-items:center;gap:10px}
+.prod-sub{display:block;font-size:11.5px;margin-top:2px}
+.pct-text{font-size:12px;font-weight:700;color:#1e293b}
+.mini-bar{width:84px;height:6px;border-radius:999px;background:#e2e8f0;overflow:hidden;margin-top:4px}
+.mini-bar>i{display:block;height:100%;background:linear-gradient(90deg,#2563eb,#06b6d4)}
+.row-actions{white-space:nowrap}
+.monitor-link{font-weight:700;color:#1d4ed8}
 </style>

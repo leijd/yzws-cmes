@@ -142,7 +142,7 @@ func reconcileTable(ctx context.Context, tx pgx.Tx, statement string) error {
 	if err != nil {
 		return err
 	}
-	for _, definition := range splitTopLevel(body) {
+	for _, definition := range splitTopLevel(stripLineComments(body)) {
 		definition = strings.TrimSpace(definition)
 		if definition == "" {
 			continue
@@ -344,6 +344,40 @@ func dollarTag(input string) string {
 		}
 	}
 	return ""
+}
+
+/* stripLineComments 去除 SQL 行注释（-- 到行尾），同时保留字符串字面量内的 --。
+ * 迁移文件常在建表列定义后写行内注释；对账按逗号切分列定义时若不剥离注释，
+ * 注释段会被误判为列名（例如 "--"），进而执行错误的 ADD COLUMN。 */
+func stripLineComments(input string) string {
+	var b strings.Builder
+	b.Grow(len(input))
+	for i := 0; i < len(input); i++ {
+		switch input[i] {
+		case '\'':
+			j := skipQuoted(input, i, '\'')
+			b.WriteString(input[i : j+1])
+			i = j
+		case '"':
+			j := skipQuoted(input, i, '"')
+			b.WriteString(input[i : j+1])
+			i = j
+		case '-':
+			if i+1 < len(input) && input[i+1] == '-' {
+				for i < len(input) && input[i] != '\n' {
+					i++
+				}
+				if i < len(input) {
+					b.WriteByte('\n')
+				}
+			} else {
+				b.WriteByte(input[i])
+			}
+		default:
+			b.WriteByte(input[i])
+		}
+	}
+	return b.String()
 }
 
 func splitTopLevel(input string) []string {

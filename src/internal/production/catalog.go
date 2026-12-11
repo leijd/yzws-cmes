@@ -52,6 +52,7 @@ func Register(api *httpapi.API) {
 	registerCustomFields(api)
 	registerProgress(api)
 	registerPayrollWide(api)
+	registerProductionMonitor(api)
 }
 
 type productInput struct {

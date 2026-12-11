@@ -2,6 +2,7 @@ package production
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -189,9 +190,9 @@ func registerQuality(api *httpapi.API) {
 			return err
 		}
 		defer tx.Rollback(r.Context())
-		var status, bundleID string
+		var status, bundleID, workOrderID string
 		var version, reworkQty, scrappedQty int64
-		if err := dwQ(tx).QueryRow(r.Context(), "SELECT status,version,bundle_id,rework_qty,scrapped_qty FROM final_inspection WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&status, &version, &bundleID, &reworkQty, &scrappedQty); err != nil {
+		if err := dwQ(tx).QueryRow(r.Context(), "SELECT status,version,bundle_id,work_order_id,rework_qty,scrapped_qty FROM final_inspection WHERE tenant_id=$1 AND id=$2 FOR UPDATE", p.TenantID, r.PathValue("id")).Scan(&status, &version, &bundleID, &workOrderID, &reworkQty, &scrappedQty); err != nil {
 			return httpapi.Error(404, "NOT_FOUND", "总检记录不存在")
 		}
 		if status != "pending" || (in.Version != 0 && in.Version != version) {
@@ -208,6 +209,9 @@ func registerQuality(api *httpapi.API) {
 			return err
 		}
 		if err := autoReworkFinalInspection(r.Context(), tx, api, p, r.PathValue("id"), bundleID, reworkQty); err != nil {
+			return err
+		}
+		if err := autoScrapFinalInspection(r.Context(), tx, api, p, r.PathValue("id"), workOrderID, bundleID, scrappedQty); err != nil {
 			return err
 		}
 		if err := tx.Commit(r.Context()); err != nil {
@@ -240,6 +244,10 @@ func registerQuality(api *httpapi.API) {
 			items = append(items, map[string]any{"id": id, "inspection_no": no, "work_order_id": workOrderID, "passed_qty": passed, "received_qty": received, "available_qty": available})
 		}
 		return httpapi.JSON(w, 200, map[string]any{"items": items})
+	})
+	/* 成品入库可入库工单：按工单分组返回总检合格且尚未入完的扎号，供新建/编辑入库单勾选 */
+	api.Handle("GET /api/v1/finished-receipts/available-work-orders", "work_order:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		return listReceivableWorkOrders(api, w, r, p)
 	})
 	api.Handle("POST /api/v1/finished-receipts", "work_order:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return createFinishedReceipt(api, w, r, p)
@@ -296,6 +304,25 @@ func registerQuality(api *httpapi.API) {
 	/* 入库单可作废不可删除：作废保留单据与审计，已入库的回补库存 */
 	api.Handle("POST /api/v1/finished-receipts/{id}/void", "work_order:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return voidFinishedReceipt(api, w, r, p)
+	})
+	/* 发货单号预览：FHD-{yyyyMMdd}-{5位流水}，仅用于新建弹窗展示；最终单号在创建事务内确定 */
+	api.Handle("GET /api/v1/shipments/next-no", "work_order:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		day := strings.TrimSpace(r.URL.Query().Get("date"))
+		if len(day) != 8 {
+			return httpapi.Error(400, "VALIDATION_ERROR", "date 格式应为 yyyyMMdd")
+		}
+		if _, err := strconv.Atoi(day); err != nil {
+			return httpapi.Error(400, "VALIDATION_ERROR", "date 格式应为 yyyyMMdd")
+		}
+		var maxSeq int64
+		if err := api.DB.QueryRow(r.Context(), dailyDocNoQuery("FHD", "shipment", "shipment_no", day, 5), p.TenantID).Scan(&maxSeq); err != nil {
+			return err
+		}
+		return httpapi.JSON(w, 200, map[string]any{"shipment_no": fmt.Sprintf("FHD-%s-%05d", day, maxSeq+1)})
+	})
+	/* 可出库存货：按工单分组返回仍有成品库存的扎号及款号/颜色/尺码，供发货单勾选 */
+	api.Handle("GET /api/v1/shipments/available-work-orders", "work_order:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		return listShippableWorkOrders(api, w, r, p)
 	})
 	api.Handle("POST /api/v1/shipments", "work_order:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return createShipment(api, w, r, p)
@@ -706,6 +733,12 @@ func updateInspection(api *httpapi.API, w http.ResponseWriter, r *http.Request, 
 		if err = autoReworkFinalInspection(r.Context(), tx, api, p, r.PathValue("id"), in.BundleID, reworkQty); err != nil {
 			return err
 		}
+		if err = deleteAutoScrapOrders(r.Context(), tx, p.TenantID, r.PathValue("id"), ""); err != nil {
+			return err
+		}
+		if err = autoScrapFinalInspection(r.Context(), tx, api, p, r.PathValue("id"), in.WorkOrderID, in.BundleID, scrappedQty); err != nil {
+			return err
+		}
 	}
 	if err = refreshWorkOrderProgress(r.Context(), dwQ(tx), p.TenantID, in.WorkOrderID); err != nil {
 		return err
@@ -777,6 +810,9 @@ func checkVoidPrecheck(ctx context.Context, tx *dualwrite.Tx, p auth.Principal, 
 /* executeVoidInspection 执行作废：删除未开始的自动返工单、回滚质量分流、状态置为已作废并释放占用。 */
 func executeVoidInspection(ctx context.Context, tx *dualwrite.Tx, api *httpapi.API, p auth.Principal, inspectionID, bundleID, workOrderID string, reworkQty, scrappedQty int64) error {
 	if err := dualwrite.ExecBoth(ctx, tx, `DELETE FROM rework_order WHERE tenant_id=$1 AND inspection_id=$2 AND kind='rework' AND status='assigned' AND NOT EXISTS (SELECT 1 FROM reinspection ri WHERE ri.tenant_id=rework_order.tenant_id AND ri.rework_order_id=rework_order.id)`, p.TenantID, inspectionID); err != nil {
+		return err
+	}
+	if err := deleteAutoScrapOrders(ctx, tx, p.TenantID, inspectionID, ""); err != nil {
 		return err
 	}
 	if err := writeQualitySplit(ctx, tx, p, api.Config.NodeID, bundleID, "rework", "out", reworkQty, "", "final_inspection", inspectionID, "总检作废-次品返工回滚"); err != nil {
@@ -995,6 +1031,83 @@ func cancelVoidInspection(api *httpapi.API, w http.ResponseWriter, r *http.Reque
 		return err
 	}
 	return httpapi.JSON(w, 200, map[string]any{"id": r.PathValue("id"), "status": "confirmed", "version": version + 1})
+}
+
+/* listReceivableWorkOrders 成品入库可入库工单：按工单分组返回总检已确认且合格数尚未入完的扎号。
+ * 编辑草稿时可用 exclude_receipt_id 排除本单，避免已填明细占用可入余额。 */
+func listReceivableWorkOrders(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	excludeReceiptID := strings.TrimSpace(r.URL.Query().Get("exclude_receipt_id"))
+	rows, err := api.DB.Query(r.Context(), `SELECT fi.id,fi.inspection_no,fi.work_order_id,COALESCE(wo.work_order_code,''),
+		COALESCE(wo.project_id,''),COALESCE(pj.project_code,''),COALESCE(NULLIF(pr.name,''),pj.product_name,''),COALESCE(pj.style_no,''),COALESCE(pj.style_name,''),
+		b.id,b.bundle_no,b.color,b.size,COALESCE(co.cutting_no,''),fi.passed_qty,
+		COALESCE((SELECT SUM(l.qty) FROM finished_receipt_line l
+			JOIN finished_receipt fr ON fr.tenant_id=l.tenant_id AND fr.id=l.receipt_id
+			WHERE l.tenant_id=fi.tenant_id AND l.bundle_id=b.id AND fr.status NOT IN ('reversed','voided')
+			AND ($2='' OR fr.id<>$2)),0)::bigint
+		FROM final_inspection fi
+		JOIN bundle b ON b.tenant_id=fi.tenant_id AND b.id=fi.bundle_id
+		JOIN work_order wo ON wo.tenant_id=fi.tenant_id AND wo.id=fi.work_order_id
+		LEFT JOIN project pj ON pj.tenant_id=wo.tenant_id AND pj.id=wo.project_id
+		LEFT JOIN product pr ON pr.tenant_id=wo.tenant_id AND pr.id=wo.product_id
+		LEFT JOIN cutting_detail cd ON cd.tenant_id=b.tenant_id AND cd.id=b.cutting_detail_id
+		LEFT JOIN cutting_order co ON co.tenant_id=cd.tenant_id AND co.id=cd.cutting_order_id
+		WHERE fi.tenant_id=$1 AND fi.status='confirmed'
+		ORDER BY wo.work_order_code,co.cutting_no,b.bundle_no,fi.created_at,fi.id`, p.TenantID, excludeReceiptID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type workOrderGroup struct {
+		data     map[string]any
+		bundles  []map[string]any
+		totalQty int64
+	}
+	groups := []*workOrderGroup{}
+	index := map[string]*workOrderGroup{}
+	seenBundles := map[string]bool{}
+	for rows.Next() {
+		var inspectionID, inspectionNo, workOrderID, workOrderCode, projectID, projectCode, productName, styleNo, styleName string
+		var bundleID, bundleNo, color, size, cuttingNo string
+		var passedQty, receivedQty int64
+		if err := rows.Scan(&inspectionID, &inspectionNo, &workOrderID, &workOrderCode, &projectID, &projectCode, &productName, &styleNo, &styleName,
+			&bundleID, &bundleNo, &color, &size, &cuttingNo, &passedQty, &receivedQty); err != nil {
+			return err
+		}
+		availableQty := passedQty - receivedQty
+		if availableQty <= 0 || seenBundles[bundleID] {
+			continue
+		}
+		seenBundles[bundleID] = true
+		group := index[workOrderID]
+		if group == nil {
+			group = &workOrderGroup{data: map[string]any{
+				"work_order_id": workOrderID, "work_order_code": workOrderCode,
+				"project_id": projectID, "project_code": projectCode,
+				"product_name": productName, "style_no": styleNo, "style_name": styleName,
+			}, bundles: []map[string]any{}}
+			index[workOrderID] = group
+			groups = append(groups, group)
+		}
+		group.bundles = append(group.bundles, map[string]any{
+			"bundle_id": bundleID, "bundle_no": bundleNo, "color": color, "size": size, "cutting_no": cuttingNo,
+			"inspection_id": inspectionID, "inspection_no": inspectionNo,
+			"passed_qty": passedQty, "received_qty": receivedQty, "available_qty": availableQty,
+			"work_order_id": workOrderID, "work_order_code": workOrderCode,
+			"project_id": projectID, "project_code": projectCode,
+			"product_name": productName, "style_no": styleNo, "style_name": styleName,
+		})
+		group.totalQty += availableQty
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	items := []map[string]any{}
+	for _, group := range groups {
+		group.data["bundles"] = group.bundles
+		group.data["total_available_qty"] = group.totalQty
+		items = append(items, group.data)
+	}
+	return httpapi.JSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 type receiptLineInput struct {
@@ -1352,6 +1465,76 @@ func transitionReceipt(api *httpapi.API, w http.ResponseWriter, r *http.Request,
 	return httpapi.JSON(w, 200, map[string]any{"id": r.PathValue("id"), "status": newStatus, "version": in.Version + 1})
 }
 
+/* listShippableWorkOrders 成品可出库存：按工单分组，返回库存余额大于零的扎号及关联信息。
+ * 库存按 inventory_ledger 实时汇总，发货单草稿创建时即扣减库存，因此这里直接作为可出库余额。 */
+func listShippableWorkOrders(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	rows, err := api.DB.Query(r.Context(), `SELECT wo.id,wo.work_order_code,wo.project_id,COALESCE(pj.project_code,''),
+		COALESCE(pj.product_name,''),COALESCE(pr.name,''),COALESCE(pj.style_no,''),
+		b.id,b.bundle_no,b.color,b.size,SUM(il.qty_delta)::bigint,
+		COALESCE(string_agg(DISTINCT NULLIF(COALESCE(w.name,w.code),''), '、'),'')
+		FROM inventory_ledger il
+		JOIN bundle b ON b.tenant_id=il.tenant_id AND b.id=il.bundle_id
+		JOIN work_order wo ON wo.tenant_id=b.tenant_id AND wo.id=b.work_order_id
+		LEFT JOIN project pj ON pj.tenant_id=wo.tenant_id AND pj.id=wo.project_id
+		LEFT JOIN product pr ON pr.tenant_id=wo.tenant_id AND pr.id=wo.product_id
+		LEFT JOIN warehouse w ON w.tenant_id=il.tenant_id AND w.id=il.warehouse_id
+		WHERE il.tenant_id=$1 AND il.inventory_type='finished'
+		GROUP BY wo.id,wo.work_order_code,wo.project_id,pj.project_code,pj.product_name,pr.name,pj.style_no,b.id,b.bundle_no,b.color,b.size
+		HAVING SUM(il.qty_delta)>0
+		ORDER BY wo.work_order_code,b.bundle_no,b.id`, p.TenantID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type workOrderGroup struct {
+		data     map[string]any
+		bundles  []map[string]any
+		totalQty int64
+	}
+	groups := []*workOrderGroup{}
+	index := map[string]*workOrderGroup{}
+	for rows.Next() {
+		var workOrderID, workOrderCode, projectID, projectCode, projectProductName, productName, styleNo string
+		var bundleID, bundleNo, color, size, warehouses string
+		var availableQty int64
+		if err := rows.Scan(&workOrderID, &workOrderCode, &projectID, &projectCode, &projectProductName, &productName, &styleNo,
+			&bundleID, &bundleNo, &color, &size, &availableQty, &warehouses); err != nil {
+			return err
+		}
+		group := index[workOrderID]
+		if group == nil {
+			group = &workOrderGroup{data: map[string]any{
+				"work_order_id": workOrderID, "work_order_code": workOrderCode,
+				"project_id": projectID, "project_code": projectCode,
+				"product_name": productName, "style_no": styleNo,
+			}, bundles: []map[string]any{}}
+			index[workOrderID] = group
+			groups = append(groups, group)
+		}
+		if group.data["product_name"] == "" {
+			group.data["product_name"] = projectProductName
+		}
+		group.bundles = append(group.bundles, map[string]any{
+			"bundle_id": bundleID, "bundle_no": bundleNo, "color": color, "size": size,
+			"available_qty": availableQty, "warehouses": warehouses,
+			"work_order_id": workOrderID, "work_order_code": workOrderCode,
+			"project_id": projectID, "project_code": projectCode,
+			"product_name": productName, "style_no": styleNo,
+		})
+		group.totalQty += availableQty
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	items := []map[string]any{}
+	for _, group := range groups {
+		group.data["bundles"] = group.bundles
+		group.data["total_available_qty"] = group.totalQty
+		items = append(items, group.data)
+	}
+	return httpapi.JSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func createShipment(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 	var in struct {
 		ShipmentNo   string `json:"shipment_no"`
@@ -1369,8 +1552,8 @@ func createShipment(api *httpapi.API, w http.ResponseWriter, r *http.Request, p 
 	if err := httpapi.Decode(r, &in); err != nil {
 		return err
 	}
-	if in.ShipmentNo == "" || in.ProjectID == "" || len(in.Lines) == 0 {
-		return httpapi.Error(400, "VALIDATION_ERROR", "出货单号、项目和明细必填")
+	if in.ProjectID == "" || len(in.Lines) == 0 {
+		return httpapi.Error(400, "VALIDATION_ERROR", "项目和发货明细必填")
 	}
 	if in.ShipmentDate == 0 {
 		in.ShipmentDate = platform.Now()
@@ -1380,17 +1563,54 @@ func createShipment(api *httpapi.API, w http.ResponseWriter, r *http.Request, p 
 		return err
 	}
 	defer tx.Rollback(r.Context())
+	/* 发货单号留空自动生成：FHD-{yyyyMMdd}-{5位流水}，事务内取号保证不重复且当天连续 */
+	in.ShipmentNo = strings.TrimSpace(in.ShipmentNo)
+	if in.ShipmentNo == "" {
+		in.ShipmentNo, err = nextDailyDocNoDualWidth(r.Context(), tx, p.TenantID, "FHD", "shipment", "shipment_no", docDay(in.ShipmentDate), 5)
+		if err != nil {
+			return err
+		}
+	}
 	var customer string
 	if err = dwQ(tx).QueryRow(r.Context(), "SELECT customer_id FROM project WHERE tenant_id=$1 AND id=$2", p.TenantID, in.ProjectID).Scan(&customer); err != nil {
-		return httpapi.Error(400, "INVALID_PROJECT", "项目不存在")
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpapi.Error(400, "INVALID_PROJECT", "项目不存在")
+		}
+		return err
 	}
 	id := platform.ID()
 	if err = dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO shipment(tenant_id,id,shipment_no,project_id,customer_id,shipment_date,operator_employee_id,remark,created_at,created_by,created_node) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, p.TenantID, id, in.ShipmentNo, in.ProjectID, customer, in.ShipmentDate, p.EmployeeID, in.Remark, platform.Now(), p.UserID, api.Config.NodeID); err != nil {
 		return err
 	}
+	seenBundles := map[string]bool{}
 	for _, line := range in.Lines {
 		if line.Qty <= 0 || line.BundleID == "" {
 			return httpapi.Error(400, "VALIDATION_ERROR", "出货扎和数量必填")
+		}
+		if seenBundles[line.BundleID] {
+			return httpapi.Error(400, "DUPLICATE_BUNDLE", "同一扎号不能重复录入发货明细")
+		}
+		seenBundles[line.BundleID] = true
+		var bundleWorkOrderID, bundleProjectID, bundleColor, bundleSize string
+		if err = dwQ(tx).QueryRow(r.Context(), `SELECT b.work_order_id,wo.project_id,b.color,b.size FROM bundle b
+			JOIN work_order wo ON wo.tenant_id=b.tenant_id AND wo.id=b.work_order_id
+			WHERE b.tenant_id=$1 AND b.id=$2`, p.TenantID, line.BundleID).Scan(&bundleWorkOrderID, &bundleProjectID, &bundleColor, &bundleSize); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return httpapi.Error(400, "INVALID_BUNDLE", "扎号不存在")
+			}
+			return err
+		}
+		if strings.TrimSpace(line.WorkOrderID) == "" {
+			line.WorkOrderID = bundleWorkOrderID
+		}
+		if line.WorkOrderID != bundleWorkOrderID || bundleProjectID != in.ProjectID {
+			return httpapi.Error(400, "BUNDLE_PROJECT_MISMATCH", "发货明细的扎号必须属于所选项目及对应工单")
+		}
+		if strings.TrimSpace(line.Color) == "" {
+			line.Color = bundleColor
+		}
+		if strings.TrimSpace(line.Size) == "" {
+			line.Size = bundleSize
 		}
 		var stock int64
 		if err = dwQ(tx).QueryRow(r.Context(), "SELECT COALESCE(SUM(qty_delta),0)::bigint FROM inventory_ledger WHERE tenant_id=$1 AND bundle_id=$2 AND inventory_type='finished'", p.TenantID, line.BundleID).Scan(&stock); err != nil {
@@ -1406,7 +1626,7 @@ func createShipment(api *httpapi.API, w http.ResponseWriter, r *http.Request, p 
 	if err = tx.Commit(r.Context()); err != nil {
 		return err
 	}
-	return httpapi.JSON(w, 201, map[string]any{"id": id, "status": "draft", "version": 1})
+	return httpapi.JSON(w, 201, map[string]any{"id": id, "shipment_no": in.ShipmentNo, "status": "draft", "version": 1})
 }
 func confirmShipment(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 	var in struct {

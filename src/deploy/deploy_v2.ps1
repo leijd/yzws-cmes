@@ -48,15 +48,17 @@ if ($doWeb) {
 }
 if ($doBackend) {
   Step 'Cross-build backend'
-  $env:GOOS='linux'; $env:GOARCH='amd64'
+  Push-Location $Root
+  $env:GOOS='linux'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'
   go build -trimpath -ldflags '-s -w' -o (Join-Path $BuildDir 'clothp-linux-amd64') ./cmd/server
-  $code=$LASTEXITCODE; Remove-Item Env:GOOS,Env:GOARCH -ErrorAction SilentlyContinue
+  $code=$LASTEXITCODE; Remove-Item Env:GOOS,Env:GOARCH,Env:CGO_ENABLED -ErrorAction SilentlyContinue
+  Pop-Location
   if ($code -ne 0) { throw 'Backend build failed' }
 }
 
 Step 'Upload'
-$SshArgs=@('-p',"$SshPort")
-$ScpArgs=@('-P',"$SshPort")
+$SshArgs=@('-o','BatchMode=yes','-o','ConnectTimeout=10','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=3','-p',"$SshPort")
+$ScpArgs=@('-o','BatchMode=yes','-o','ConnectTimeout=10','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=3','-P',"$SshPort")
 ssh @SshArgs "$ServerUser@$ServerHost" 'mkdir -p /tmp/clothp2-deploy'
 if ($LASTEXITCODE -ne 0) { throw 'SSH connection failed' }
 if ($doWeb) { scp @ScpArgs (Join-Path $BuildDir 'web.tgz') "${ServerUser}@${ServerHost}:/tmp/clothp2-deploy/web.tgz" }

@@ -3,7 +3,10 @@
   <view class="page">
     <view class="row between" style="margin-bottom: 16rpx">
       <text class="section-title" style="margin: 0">证据列表</text>
-      <button class="btn btn-solid btn-sm" @click="openCapture">＋ 拍摄存证</button>
+      <view class="row" style="gap: 12rpx">
+        <button class="btn btn-outline btn-sm" @click="goLive">📡 生产直播</button>
+        <button class="btn btn-solid btn-sm" @click="openCapture">＋ 拍摄存证</button>
+      </view>
     </view>
 
     <view v-if="loading && !items.length" class="empty">加载中…</view>
@@ -103,6 +106,10 @@ async function load() {
     items.value = res.items || [];
   } catch { items.value = []; }
   finally { loading.value = false; }
+}
+
+function goLive() {
+  uni.navigateTo({ url: "/pages/live/index" });
 }
 
 function openCapture() {

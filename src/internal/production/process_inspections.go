@@ -13,6 +13,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+/* 线检问题件：与总检表单一致的问题件登记行 */
+type processInspectionPieceInput struct {
+	PieceNo            string  `json:"piece_no"`
+	Disposal           string  `json:"disposal"`
+	ProcessSnapshotID  string  `json:"process_snapshot_id"`
+	Reason             *string `json:"reason"`
+	OperatorEmployeeID *string `json:"operator_employee_id"`
+}
+
 func registerProcessInspections(api *httpapi.API) {
 	api.Handle("GET /api/v1/process-inspections", "work_order:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return listProcessInspections(api, w, r, p)
@@ -91,7 +100,7 @@ func registerProcessInspections(api *httpapi.API) {
 }
 
 func listProcessInspections(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	rows, err := api.DB.Query(r.Context(), `SELECT pi.id,pi.inspection_no,pi.work_order_id,wo.work_order_code,pi.project_id,pj.project_code,COALESCE(pj.style_no,''),pi.product_id,pr.product_code,pr.name,COALESCE(pr.spec,''),
+	rows, err := api.DB.Query(r.Context(), `SELECT pi.id,pi.inspection_no,pi.work_order_id,wo.work_order_code,pi.project_id,pj.project_code,COALESCE(pj.style_no,''),COALESCE(pj.style_name,''),pi.product_id,pr.product_code,pr.name,COALESCE(pr.spec,''),
 		COALESCE(co.cutting_no,''),
 		(SELECT string_agg(COALESCE(bp.part_name,bp.part_code), '、' ORDER BY bp.sort_no,bp.id) FROM bundle_part bp WHERE bp.tenant_id=pi.tenant_id AND bp.bundle_id=pi.bundle_id AND bp.status='active'),
 		pi.process_snapshot_id,pi.process_code,pi.process_name,pi.bundle_id,b.bundle_no,b.color,b.size,COALESCE(pi.part_text,''),
@@ -111,23 +120,41 @@ func listProcessInspections(api *httpapi.API, w http.ResponseWriter, r *http.Req
 	defer rows.Close()
 	items := []map[string]any{}
 	for rows.Next() {
-		var id, no, workOrderID, workOrderCode, projectID, projectCode, styleNo, productID, productCode, productName, spec, cuttingNo, partText, inspectionPart string
+		var id, no, workOrderID, workOrderCode, projectID, projectCode, styleNo, styleName, productID, productCode, productName, spec, cuttingNo, partText, inspectionPart string
 		var processSnapshotID, processCode, processName, bundleID, bundleNo, color, size, inspectorID, inspectorName, status, remark string
 		var inspected, passed, rework, scrapped, version, createdAt int64
-		if err := rows.Scan(&id, &no, &workOrderID, &workOrderCode, &projectID, &projectCode, &styleNo, &productID, &productCode, &productName, &spec, &cuttingNo, &partText,
+		if err := rows.Scan(&id, &no, &workOrderID, &workOrderCode, &projectID, &projectCode, &styleNo, &styleName, &productID, &productCode, &productName, &spec, &cuttingNo, &partText,
 			&processSnapshotID, &processCode, &processName, &bundleID, &bundleNo, &color, &size, &inspectionPart,
 			&inspected, &passed, &rework, &scrapped, &inspectorID, &inspectorName, &status, &remark, &version, &createdAt); err != nil {
 			return err
 		}
+		pieces := []map[string]any{}
+		prows, perr := api.DB.Query(r.Context(), `SELECT piece_no,disposal,COALESCE(process_snapshot_id,''),process_code,process_name,COALESCE(reason,''),COALESCE(operator_employee_id,''),operator_name FROM process_inspection_piece WHERE tenant_id=$1 AND process_inspection_id=$2 ORDER BY created_at,id`, p.TenantID, id)
+		if perr == nil {
+			for prows.Next() {
+				var pieceNo, disposal, snapshotID, code, name, reason, operatorID, operatorName string
+				if perr = prows.Scan(&pieceNo, &disposal, &snapshotID, &code, &name, &reason, &operatorID, &operatorName); perr != nil {
+					break
+				}
+				pieces = append(pieces, map[string]any{"piece_no": pieceNo, "disposal": disposal, "process_snapshot_id": snapshotID, "process_code": code, "process_name": name, "reason": reason, "operator_employee_id": operatorID, "operator_name": operatorName})
+			}
+			if perr == nil {
+				perr = prows.Err()
+			}
+			prows.Close()
+		}
+		if perr != nil {
+			return perr
+		}
 		items = append(items, map[string]any{
 			"id": id, "inspection_no": no, "work_order_id": workOrderID, "work_order_code": workOrderCode,
-			"project_id": projectID, "project_code": projectCode, "style_no": styleNo, "product_id": productID, "product_code": productCode, "product_name": productName,
+			"project_id": projectID, "project_code": projectCode, "style_no": styleNo, "style_name": styleName, "product_id": productID, "product_code": productCode, "product_name": productName,
 			"spec": spec, "cutting_no": cuttingNo, "part_text": partText, "inspection_part": inspectionPart,
 			"process_snapshot_id": processSnapshotID, "process_code": processCode, "process_name": processName,
 			"bundle_id": bundleID, "bundle_no": bundleNo, "color": color, "size": size,
 			"inspected_qty": inspected, "passed_qty": passed, "rework_qty": rework, "scrapped_qty": scrapped,
 			"inspector_employee_id": inspectorID, "inspector_name": inspectorName,
-			"status": status, "remark": remark, "version": version, "created_at": createdAt,
+			"status": status, "remark": remark, "version": version, "created_at": createdAt, "pieces": pieces,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -147,8 +174,9 @@ func createProcessInspection(api *httpapi.API, w http.ResponseWriter, r *http.Re
 		PassedQty           int64  `json:"passed_qty"`
 		ReworkQty           int64  `json:"rework_qty"`
 		ScrappedQty         int64  `json:"scrapped_qty"`
-		InspectorEmployeeID string `json:"inspector_employee_id"`
-		Remark              string `json:"remark"`
+		InspectorEmployeeID string                        `json:"inspector_employee_id"`
+		Remark              string                        `json:"remark"`
+		Pieces              []processInspectionPieceInput `json:"pieces"`
 	}
 	if err := httpapi.Decode(r, &in); err != nil {
 		return err
@@ -187,6 +215,35 @@ func createProcessInspection(api *httpapi.API, w http.ResponseWriter, r *http.Re
 	if remaining <= 0 {
 		return httpapi.Error(400, "NO_APPROVED_QTY", "该扎该工序没有可巡检的审核后实际件数")
 	}
+	/* 与总检一致：登记了问题件时，返工/报废件数按问题件号去重统计，忽略前端传来的汇总数 */
+	if len(in.Pieces) > 0 {
+		disposals := map[string]string{}
+		reworkNos, scrapNos := map[string]bool{}, map[string]bool{}
+		for _, pc := range in.Pieces {
+			no := strings.Join(strings.Fields(pc.PieceNo), "")
+			if no == "" {
+				return httpapi.Error(400, "VALIDATION_ERROR", "问题件号必填")
+			}
+			disposal := strings.TrimSpace(pc.Disposal)
+			if disposal == "" {
+				disposal = "rework"
+			}
+			if disposal != "rework" && disposal != "scrapped" {
+				return httpapi.Error(400, "VALIDATION_ERROR", "问题件处置只能是返工或报废")
+			}
+			if prev, ok := disposals[no]; ok && prev != disposal {
+				return httpapi.Error(400, "VALIDATION_ERROR", "问题件 "+no+" 的处置方式只能取其一（不能既是返工件又是报废件）")
+			}
+			disposals[no] = disposal
+			if disposal == "scrapped" {
+				scrapNos[no] = true
+			} else {
+				reworkNos[no] = true
+			}
+		}
+		in.ReworkQty = int64(len(reworkNos))
+		in.ScrappedQty = int64(len(scrapNos))
+	}
 	if in.ReworkQty+in.ScrappedQty > remaining {
 		return httpapi.Error(400, "QUANTITY_EXCEEDED", "不合格数+报废数不能大于该扎可检实际件数 "+strconv.FormatInt(remaining, 10))
 	}
@@ -203,6 +260,31 @@ func createProcessInspection(api *httpapi.API, w http.ResponseWriter, r *http.Re
 			return httpapi.Error(409, "DUPLICATE_INSPECTION", "巡检单号已存在")
 		}
 		return err
+	}
+	/* 问题件明细登记（与总检表单一致） */
+	for _, pc := range in.Pieces {
+		no := strings.Join(strings.Fields(pc.PieceNo), "")
+		if no == "" {
+			continue
+		}
+		disposal := strings.TrimSpace(pc.Disposal)
+		if disposal == "" {
+			disposal = "rework"
+		}
+		var code, name string
+		if pc.ProcessSnapshotID != "" {
+			_ = dwQ(tx).QueryRow(r.Context(), `SELECT process_code,process_name FROM work_order_process_snapshot WHERE tenant_id=$1 AND id=$2`, p.TenantID, pc.ProcessSnapshotID).Scan(&code, &name)
+		}
+		var operatorName string
+		if pc.OperatorEmployeeID != nil && strings.TrimSpace(*pc.OperatorEmployeeID) != "" {
+			_ = dwQ(tx).QueryRow(r.Context(), `SELECT COALESCE(name,'') FROM employee WHERE tenant_id=$1 AND id=$2`, p.TenantID, *pc.OperatorEmployeeID).Scan(&operatorName)
+		}
+		reason := optionalText(pc.Reason)
+		if err := dualwrite.ExecBoth(r.Context(), tx, `INSERT INTO process_inspection_piece(tenant_id,id,process_inspection_id,bundle_id,piece_no,disposal,process_snapshot_id,process_code,process_name,reason,operator_employee_id,operator_name,created_at)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, p.TenantID, platform.ID(), id, in.BundleID, no, disposal,
+			inspectionText(pc.ProcessSnapshotID), code, name, reason, pc.OperatorEmployeeID, operatorName, now); err != nil {
+			return err
+		}
 	}
 	if err := httpapi.Audit(r.Context(), dwQ(tx), p, api.Config.NodeID, "create", "process_inspection", id, nil, in, ""); err != nil {
 		return err
@@ -245,6 +327,9 @@ func confirmProcessInspection(api *httpapi.API, w http.ResponseWriter, r *http.R
 		return err
 	}
 	if err := autoReworkProcessInspection(r.Context(), tx, api, p, r.PathValue("id"), workOrderID, bundleID, processSnapshotID, processCode, processName, reworkQty); err != nil {
+		return err
+	}
+	if err := autoScrapProcessInspection(r.Context(), tx, api, p, r.PathValue("id"), workOrderID, bundleID, processSnapshotID, processCode, processName, scrappedQty); err != nil {
 		return err
 	}
 	if err := httpapi.Audit(r.Context(), dwQ(tx), p, api.Config.NodeID, "confirm", "process_inspection", r.PathValue("id"), map[string]any{"status": status}, map[string]any{"status": "confirmed"}, ""); err != nil {
@@ -297,7 +382,11 @@ func createProcessRework(api *httpapi.API, w http.ResponseWriter, r *http.Reques
 			return err
 		}
 		if already+in.Qty > reworkQty {
-			return httpapi.Error(400, "QUANTITY_EXCEEDED", "返工数量超过巡检返工数")
+			remain := reworkQty - already
+			if remain < 0 {
+				remain = 0
+			}
+			return httpapi.Error(400, "QUANTITY_EXCEEDED", "返工数量超过巡检返工数（可建 "+itoa(remain)+" 件）")
 		}
 	} else {
 		balance, err := scrappedBalance(r.Context(), dwQ(tx), p.TenantID, "process_inspection", r.PathValue("id"), scrappedQty)

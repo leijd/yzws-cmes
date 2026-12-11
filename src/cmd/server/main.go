@@ -20,6 +20,7 @@ import (
 	"clothp/internal/datatool"
 	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
+	"clothp/internal/live"
 	"clothp/internal/masterdata"
 	"clothp/internal/orgapp"
 	"clothp/internal/outsource"
@@ -213,6 +214,7 @@ func main() {
 	tech.Register(api)
 	outsource.Register(api)
 	camera.Register(api)
+	live.Register(api)
 	attendance.Register(api)
 	scenario.Register(api)
 

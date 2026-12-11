@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api, statusText } from '../api'
 import { sha256Hex } from '../utils/crypto'
 import { groupImportRows } from '../utils/importRows'
@@ -55,7 +55,9 @@ async function loadPickerProcesses() {
 function onPickerFilterChange() { void loadPickerProcesses() }
 const orderOptions = computed(() => projects.value.map(p => ({ value: p.id, label: `${p.project_code} · ${p.product_name || p.style_no || '未命名订单'}` })))
 
-const tab = ref<'products' | 'processes' | 'topology'>('products')
+const route = useRoute()
+/* 基本资料「产品信息」菜单与生产管理「产品工序」共用本页（同 /reports/D06 双入口模式）：tab 由 query 区分并同步 */
+const tab = ref<'products' | 'processes' | 'topology'>(route.query.tab === 'processes' ? 'processes' : route.query.tab === 'topology' ? 'topology' : 'products')
 const products = ref<any[]>([])
 const productKeyword = ref('')
 const productFilter = ref('')
@@ -130,6 +132,20 @@ function redo() { const s = history.redo(snapshot()); if (s) applySnapshot(s) }
 
 const { has } = usePermissions()
 const router = useRouter()
+/* 基本资料「产品信息」入口（/products/B01?tab=products）为纯产品资料视图：无 tab 栏、无工序导入，操作仅 编辑/删除。
+ * tab 切换只改本地状态不写 URL，避免从「产品工序」进入时点击 tab 误入产品信息模式 */
+const productInfoMode = computed(() => route.query.tab === 'products')
+function changeTab(value: typeof tab.value) { tab.value = value }
+watch(() => route.query.tab, value => {
+  const next = value === 'processes' ? 'processes' : value === 'topology' ? 'topology' : 'products'
+  if (next !== tab.value) tab.value = next
+})
+/* 删除产品：后端校验 PRODUCT_IN_USE（已有生产工单引用返回 409），错误直接展示 */
+async function removeProduct(product: any) {
+  if (!window.confirm(`确认删除产品「${product.name}」？仅未投入生产的产品可删除。`)) return
+  error.value = ''
+  try { await api(`/products/${product.id}`, { method: 'DELETE' }); notice.value = `产品「${product.name}」已删除`; await load() } catch (e) { error.value = (e as Error).message }
+}
 const canProductWrite = computed(() => has('product:write'))
 const canProcessWrite = computed(() => has('process:write'))
 const canImport = computed(() => has('product:write') || has('settings:write'))
@@ -268,7 +284,7 @@ function resetProcessForm() {
   Object.assign(processForm, { process_code: '', name: '', default_unit_price: '0.00', default_report_ratio: '1', standard_work_seconds: 0 })
 }
 async function startCreateProcess() {
-  tab.value = 'processes'; editingProcessRow.value = '__new__'; error.value = ''; resetProcessForm()
+  changeTab('processes'); editingProcessRow.value = '__new__'; error.value = ''; resetProcessForm()
   await nextTick()
   const input = document.querySelector('.row-editing input') as HTMLInputElement | null
   input?.scrollIntoView({ block: 'center' }); input?.focus()
@@ -648,12 +664,12 @@ onUnmounted(() => {
 })
 </script>
 <template>
-  <div class="page-header"><div><h1>产品与工序</h1><p>按产品订单添加工序，以图形配置串行 / 并行 / 汇合拓扑</p></div><div class="header-actions"><button v-if="canProcessWrite && tab === 'processes'" class="button secondary" @click="startCreateProcess">+ 新建工序</button></div></div>
+  <div class="page-header"><div><h1>{{ productInfoMode ? '产品信息' : '产品与工序' }}</h1><p>{{ productInfoMode ? '维护产品基础资料：名称、款号、图片与售价' : '按产品订单添加工序，以图形配置串行 / 并行 / 汇合拓扑' }}</p></div><div class="header-actions"><button v-if="canProcessWrite && tab === 'processes'" class="button secondary" @click="startCreateProcess">+ 新建工序</button></div></div>
   <div v-if="error" class="notice error">{{ error }}</div><div v-if="notice" class="notice success">{{ notice }}</div>
 
-  <section class="panel"><div class="tabs"><button :class="{ active: tab === 'products' }" @click="tab = 'products'">产品资料</button><button :class="{ active: tab === 'processes' }" @click="tab = 'processes'">工序库</button></div><div class="toolbar"><input v-model="productKeyword" class="search-input" placeholder="搜索款号或产品名称" @keyup.enter="applyProductSearch"><button class="button secondary" @click="applyProductSearch">检索</button><span class="spacer"></span><button v-if="canImport" class="button secondary" @click="openImport">导入工序表</button><button class="button secondary" @click="load">刷新</button></div><PageState :loading="loading" />
+  <section class="panel"><div v-if="!productInfoMode" class="tabs"><button :class="{ active: tab === 'products' }" @click="changeTab('products')">产品资料</button><button :class="{ active: tab === 'processes' }" @click="changeTab('processes')">工序库</button></div><div class="toolbar"><input v-model="productKeyword" class="search-input" placeholder="搜索款号或产品名称" @keyup.enter="applyProductSearch"><button class="button secondary" @click="applyProductSearch">检索</button><span class="spacer"></span><button v-if="canImport && !productInfoMode" class="button secondary" @click="openImport">导入工序表</button><button class="button secondary" @click="load">刷新</button></div><PageState :loading="loading" />
     <div v-if="!loading && tab === 'products'">
-      <div class="table-wrap"><table><thead><tr><th>图片</th><th>产品名称/款号</th><th>工序数</th><th>理论工价</th><th>版本</th><th>状态</th><th>配置人</th><th>操作</th></tr></thead><tbody><tr v-for="product in pagedProducts" :key="product.id"><td><ImageHoverPreview :attachment-id="product.image_attachment_id"><ProductImage :attachment-id="product.image_attachment_id" :width="52" :height="52" /></ImageHoverPreview></td><td><strong>{{ product.name }}</strong><small class="text-muted" style="display:block">{{ product.product_code }}<span v-if="product.short_code"> · {{ product.short_code }}</span>{{ product.style_no ? ` · ${product.style_no}` : '' }}</small></td><td>{{ product.process_count }}</td><td class="money">{{ $money(product.theoretical_price) }}</td><td>v{{ product.version }}</td><td><span class="status" :class="product.status">{{ statusText[product.status] }}</span></td><td :title="product.configured_at ? new Date(product.configured_at/1000).toLocaleString('zh-CN') : ''">{{ product.configurer_name || '—' }}</td><td><RouterLink class="button link" :to="`/products/${product.id}`">资料/图片</RouterLink><button v-if="canProductWrite" class="button link" @click="editRoutes(product)">配置工序</button></td></tr></tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>图片</th><th>产品名称/款号</th><th>工序数</th><th>理论工价</th><th>版本</th><th>状态</th><th>配置人</th><th>操作</th></tr></thead><tbody><tr v-for="product in pagedProducts" :key="product.id"><td><ImageHoverPreview :attachment-id="product.image_attachment_id"><ProductImage :attachment-id="product.image_attachment_id" :width="52" :height="52" /></ImageHoverPreview></td><td><strong>{{ product.name }}</strong><small class="text-muted" style="display:block">{{ product.product_code }}<span v-if="product.short_code"> · {{ product.short_code }}</span>{{ product.style_no ? ` · ${product.style_no}` : '' }}</small></td><td>{{ product.process_count }}</td><td class="money">{{ $money(product.theoretical_price) }}</td><td>v{{ product.version }}</td><td><span class="status" :class="product.status">{{ statusText[product.status] }}</span></td><td :title="product.configured_at ? new Date(product.configured_at/1000).toLocaleString('zh-CN') : ''">{{ product.configurer_name || '—' }}</td><td><template v-if="productInfoMode"><RouterLink class="button link" :to="`/products/${product.id}`">编辑</RouterLink><button v-if="canProductWrite" class="button link text-danger" @click="removeProduct(product)">删除</button></template><template v-else><RouterLink class="button link" :to="`/products/${product.id}`">资料/图片</RouterLink><button v-if="canProductWrite" class="button link" @click="editRoutes(product)">配置工序</button></template></td></tr></tbody></table></div>
       <PageState :empty="!filteredProducts.length" />
       <div v-if="filteredProducts.length" class="table-pager">
         <span class="pager-info">共 {{ filteredProducts.length }} 条 · 第 {{ productPage }} / {{ productPageCount }} 页</span>
@@ -904,6 +920,7 @@ onUnmounted(() => {
 .ctx-menu button{display:block;width:100%;text-align:left;border:0;background:transparent;border-radius:5px;padding:8px 12px;font-size:13px;color:#17255f;cursor:pointer}
 .ctx-menu button:hover{background:#f2f4f7}
 .ctx-menu button.text-danger{color:#d92d20}
+.button.link.text-danger{color:#d92d20}
 .process-picker-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
 .process-picker-toolbar .search-input{flex:1;min-width:240px}
 .process-picker-toolbar .picker-filter{width:200px;min-width:160px}

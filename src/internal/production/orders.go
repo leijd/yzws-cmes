@@ -267,9 +267,14 @@ func registerOrders(api *httpapi.API) {
 			COALESCE(NULLIF(p.product_name,''),NULLIF(p2.name,''),''),
 			COALESCE(p.style_no,''),COALESCE(p.style_name,''),p.order_qty,p.customer_unit_price::text,p.external_unit_price::text,p.required_delivery_date,p.status,p.version,COALESCE((SELECT SUM(sl.qty) FROM shipment_line sl JOIN shipment s ON s.tenant_id=sl.tenant_id AND s.id=sl.shipment_id WHERE sl.tenant_id=p.tenant_id AND s.project_id=p.id AND s.status='confirmed'),0)
 			- COALESCE((SELECT SUM(sr.qty) FROM shipment_return sr WHERE sr.tenant_id=p.tenant_id AND sr.project_id=p.id AND sr.status='posted'),0),
+			COALESCE((SELECT SUM(rl.qty) FROM finished_receipt_line rl JOIN finished_receipt fr ON fr.tenant_id=rl.tenant_id AND fr.id=rl.receipt_id JOIN work_order w ON w.tenant_id=fr.tenant_id AND w.id=fr.work_order_id WHERE fr.tenant_id=p.tenant_id AND w.project_id=p.id AND fr.status='approved'),0),
+			COALESCE((SELECT COUNT(*) FROM work_order w WHERE w.tenant_id=p.tenant_id AND w.project_id=p.id AND w.status<>'cancelled'),0),
+			COALESCE(sp.business_status,''),COALESCE(sp.current_node_text,''),
 			COALESCE(p2.image_attachment_id,(SELECT l.attachment_id FROM attachment_link l WHERE l.tenant_id=p2.tenant_id AND l.owner_type='product' AND l.owner_id=p2.id AND l.is_deleted=FALSE ORDER BY CASE WHEN l.usage_type='standard' THEN 0 ELSE 1 END,l.sort_no,l.id LIMIT 1)) AS image_attachment_id,
-			COALESCE(p.product_id,(SELECT p3.id FROM product p3 WHERE p3.tenant_id=p.tenant_id AND p3.name=p.product_name ORDER BY p3.id LIMIT 1))
+			COALESCE(p.product_id,(SELECT p3.id FROM product p3 WHERE p3.tenant_id=p.tenant_id AND p3.name=p.product_name ORDER BY p3.id LIMIT 1)),
+			COALESCE(p2.spec,'')
 			FROM project p LEFT JOIN customer c ON c.tenant_id=p.tenant_id AND c.id=p.customer_id
+			LEFT JOIN style_progress_projection sp ON sp.tenant_id=p.tenant_id AND sp.project_id=p.id
 			LEFT JOIN product p2 ON p2.tenant_id=p.tenant_id AND (p2.id=p.product_id OR (p.product_id IS NULL AND p2.name=p.product_name)) WHERE p.tenant_id=$1 ORDER BY p.id DESC`, p.TenantID)
 		if err != nil {
 			return err
@@ -277,18 +282,25 @@ func registerOrders(api *httpapi.API) {
 		defer rows.Close()
 		items := []map[string]any{}
 		for rows.Next() {
-			var id, code, customer, product, styleNo, styleName, price, external, status string
-			var qty, version, shipped int64
+			var id, code, customer, product, styleNo, styleName, price, external, status, businessStatus, currentNode, spec string
+			var qty, version, shipped, received, woCount int64
 			var delivery *string
 			var imageID, productID *string
-			if err := rows.Scan(&id, &code, &customer, &product, &styleNo, &styleName, &qty, &price, &external, &delivery, &status, &version, &shipped, &imageID, &productID); err != nil {
+			if err := rows.Scan(&id, &code, &customer, &product, &styleNo, &styleName, &qty, &price, &external, &delivery, &status, &version, &shipped, &received, &woCount, &businessStatus, &currentNode, &imageID, &productID, &spec); err != nil {
 				return err
 			}
 			unshipped := qty - shipped
 			if unshipped < 0 {
 				unshipped = 0
 			}
-			items = append(items, map[string]any{"id": id, "project_code": code, "customer_name": customer, "product_name": product, "product_id": productID, "style_no": styleNo, "style_name": styleName, "order_qty": qty, "shipped_qty": shipped, "customer_unit_price": price, "external_unit_price": external, "required_delivery_date": delivery, "status": status, "version": version, "unshipped_qty": unshipped, "image_attachment_id": imageID})
+			progressRatio := 0.0
+			if qty > 0 {
+				progressRatio = float64(received) / float64(qty)
+				if progressRatio > 1 {
+					progressRatio = 1
+				}
+			}
+			items = append(items, map[string]any{"id": id, "project_code": code, "customer_name": customer, "product_name": product, "product_id": productID, "product_spec": spec, "style_no": styleNo, "style_name": styleName, "order_qty": qty, "received_qty": received, "shipped_qty": shipped, "progress_ratio": progressRatio, "work_order_count": woCount, "business_status": businessStatus, "current_node": currentNode, "customer_unit_price": price, "external_unit_price": external, "required_delivery_date": delivery, "status": status, "version": version, "unshipped_qty": unshipped, "image_attachment_id": imageID})
 		}
 		return httpapi.JSON(w, 200, map[string]any{"items": items})
 	})
@@ -341,7 +353,6 @@ func registerOrders(api *httpapi.API) {
 		checkSQL := `SELECT p.order_qty,
 			COALESCE((SELECT SUM(sl.qty) FROM shipment_line sl JOIN shipment s ON s.tenant_id=sl.tenant_id AND s.id=sl.shipment_id WHERE sl.tenant_id=p.tenant_id AND s.project_id=p.id AND s.status='confirmed'),0)
 			- COALESCE((SELECT SUM(sr.qty) FROM shipment_return sr WHERE sr.tenant_id=p.tenant_id AND sr.project_id=p.id AND sr.status='posted'),0),
-			COALESCE((SELECT SUM(w.planned_product_qty) FROM work_order w WHERE w.tenant_id=p.tenant_id AND w.project_id=p.id AND w.status<>'cancelled'),0),
 			p.version FROM project p WHERE p.tenant_id=$1 AND p.id=$2`
 		updateSQL := `UPDATE project SET order_qty=$1,required_delivery_date=COALESCE($2,required_delivery_date),customer_unit_price=COALESCE($3,customer_unit_price),external_unit_price=COALESCE($4,external_unit_price),customer_name=COALESCE($5,customer_name),product_name=COALESCE($6,product_name),style_no=COALESCE($7,style_no),style_name=COALESCE($8,style_name),version=version+1,updated_at=$9,updated_by=$10,updated_node=$11 WHERE tenant_id=$12 AND id=$13 AND version=$14`
 		now := platform.Now()
@@ -359,9 +370,9 @@ func registerOrders(api *httpapi.API) {
 			}
 		}
 
-		// 读取校验行（version/订单数/已出货/已排产）统一从读池获取，双写时加行锁由 writeMode 单侧事务负责
-		var currentQty, shipped, planned, version int64
-		if err := api.DBW.QueryRow(r.Context(), checkSQL, p.TenantID, projectID).Scan(&currentQty, &shipped, &planned, &version); err != nil {
+		// 读取校验行（version/订单数/已出货）统一从读池获取，双写时加行锁由 writeMode 单侧事务负责
+		var currentQty, shipped, version int64
+		if err := api.DBW.QueryRow(r.Context(), checkSQL, p.TenantID, projectID).Scan(&currentQty, &shipped, &version); err != nil {
 			if err == pgx.ErrNoRows {
 				return httpapi.Error(404, "NOT_FOUND", "项目不存在")
 			}
@@ -374,9 +385,10 @@ func registerOrders(api *httpapi.API) {
 		if in.OrderQty != nil {
 			newQty = *in.OrderQty
 		}
-		if newQty < shipped || newQty < planned {
-			appErr := httpapi.Error(400, "PROJECT_QTY_TOO_LOW", "调整后订单数不能小于已出货数或已排产数")
-			appErr.Details = map[string]any{"shipped_qty": shipped, "planned_qty": planned, "requested": newQty}
+		/* 允许生产/发货实际数量超过订单数量；仅防止把订单数调到已出货数以下 */
+		if newQty < shipped {
+			appErr := httpapi.Error(400, "PROJECT_QTY_TOO_LOW", "调整后订单数不能小于已出货数")
+			appErr.Details = map[string]any{"shipped_qty": shipped, "requested": newQty}
 			return appErr
 		}
 		args := []any{newQty, in.RequiredDeliveryDate, in.CustomerUnitPrice, in.ExternalUnitPrice,
@@ -516,8 +528,8 @@ func registerOrders(api *httpapi.API) {
 		defer tx.Rollback(r.Context())
 		/* 订单项目允许按产品名称自由文本落库（product_id 为 NULL），这里回查产品字典补齐。 */
 		var productIDPtr, productNamePtr *string
-		var currentVersion, orderQty, planned int64
-		err = tx.QueryRow(r.Context(), `SELECT p.product_id,p.product_name,p.order_qty,COALESCE((SELECT SUM(w.planned_product_qty) FROM work_order w WHERE w.tenant_id=p.tenant_id AND w.project_id=p.id AND w.status<>'cancelled'),0) FROM project p WHERE p.tenant_id=$1 AND p.id=$2`, p.TenantID, in.ProjectID).Scan(&productIDPtr, &productNamePtr, &orderQty, &planned)
+		var currentVersion int64
+		err = tx.QueryRow(r.Context(), `SELECT p.product_id,p.product_name FROM project p WHERE p.tenant_id=$1 AND p.id=$2`, p.TenantID, in.ProjectID).Scan(&productIDPtr, &productNamePtr)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return httpapi.Error(400, "INVALID_PROJECT", "项目不存在")
@@ -538,11 +550,7 @@ func registerOrders(api *httpapi.API) {
 		} else {
 			return httpapi.Error(400, "PRODUCT_NOT_FOUND", "项目未关联产品，请先维护订单项目的产品")
 		}
-		if planned+in.PlannedProductQty > orderQty {
-			appErr := httpapi.Error(409, "QUANTITY_EXCEEDED", "同项目工单数量合计超过项目来料数")
-			appErr.Details = map[string]any{"order_qty": orderQty, "planned": planned, "requested": in.PlannedProductQty, "remaining": orderQty - planned}
-			return appErr
-		}
+		/* 生产数量允许超过产品订单数量，仅保留计划数大于零等基础校验 */
 		if err = validateWorkshopLine(r.Context(), tx, p.TenantID, in.WorkshopOrgUnitID, in.LineOrgUnitID); err != nil {
 			return err
 		}
@@ -719,7 +727,7 @@ func registerOrders(api *httpapi.API) {
 		}
 		return httpapi.JSON(w, 200, map[string]any{"deleted": true})
 	})
-	/* 编辑工单：计划数受项目订单总量约束（排除本工单自身），车间/产线联动校验；已结束工单不可改 */
+	/* 编辑工单：计划数允许超过项目订单数量，车间/产线联动校验；已结束工单不可改 */
 	api.Handle("PATCH /api/v1/work-orders/{id}", "work_order:write", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var in struct {
 			Version           int64   `json:"version"`
@@ -758,15 +766,6 @@ func registerOrders(api *httpapi.API) {
 		}
 		if status == "completed" || status == "cancelled" {
 			return httpapi.Error(409, "INVALID_STATE", "已完成或已取消的工单不能编辑")
-		}
-		var orderQty, planned int64
-		if err = tx.QueryRow(r.Context(), `SELECT p.order_qty,COALESCE((SELECT SUM(w.planned_product_qty) FROM work_order w WHERE w.tenant_id=p.tenant_id AND w.project_id=p.id AND w.status<>'cancelled' AND w.id<>$3),0) FROM project p WHERE p.tenant_id=$1 AND p.id=$2`, p.TenantID, projectID, r.PathValue("id")).Scan(&orderQty, &planned); err != nil {
-			return err
-		}
-		if planned+in.PlannedProductQty > orderQty {
-			appErr := httpapi.Error(409, "QUANTITY_EXCEEDED", "同项目工单数量合计超过项目订单数")
-			appErr.Details = map[string]any{"order_qty": orderQty, "planned": planned, "requested": in.PlannedProductQty, "remaining": orderQty - planned}
-			return appErr
 		}
 		if err = validateWorkshopLine(r.Context(), tx, p.TenantID, in.WorkshopOrgUnitID, in.LineOrgUnitID); err != nil {
 			return err

@@ -117,15 +117,16 @@ func loadBundleReportedProcesses(ctx context.Context, api *httpapi.API, tenantID
 }
 
 func insertAutoRework(ctx context.Context, tx *dualwrite.Tx, api *httpapi.API, p auth.Principal, tenantID, inspectionID, processInspectionID, workOrderID, bundleID, processSnapshotID, processCode, processName, employeeID, reason string, qty int64) error {
-	if employeeID == "" || qty <= 0 {
+	if qty <= 0 {
 		return nil
 	}
 	now := platform.Now()
 	no := "RW-" + platform.ShortID()
+	/* 找不到责任员工也生成返工单（employee_id 为空，状态仍为已分派，后续可在返工页面分派） */
 	_, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO rework_order(tenant_id,id,rework_no,inspection_id,process_inspection_id,work_order_id,bundle_id,process_snapshot_id,process_code,process_name,employee_id,qty,due_at,status,reason,created_at,version,updated_at,source_type,kind,origin_type,origin_id)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NULL,'assigned',$13,$14,1,$14,$15,'rework',$15,$16)`,
 		tenantID, platform.ID(), no, inspectionText(inspectionID), inspectionText(processInspectionID), inspectionText(workOrderID), inspectionText(bundleID), inspectionText(processSnapshotID),
-		inspectionText(processCode), inspectionText(processName), employeeID, qty, reason, now, mapSourceType(inspectionID, processInspectionID), mapOriginID(inspectionID, processInspectionID))
+		inspectionText(processCode), inspectionText(processName), inspectionText(employeeID), qty, reason, now, mapSourceType(inspectionID, processInspectionID), mapOriginID(inspectionID, processInspectionID))
 	return err
 }
 
@@ -160,10 +161,7 @@ func autoReworkProcessInspection(ctx context.Context, tx *dualwrite.Tx, api *htt
 		WHERE wr.tenant_id=$1 AND wr.bundle_id=$2 AND wr.process_snapshot_id=$3 AND wr.review_status='approved' AND wr.report_kind<>'reversal'
 		AND NOT EXISTS (SELECT 1 FROM work_report rv WHERE rv.tenant_id=wr.tenant_id AND rv.original_report_id=wr.id AND rv.report_kind='reversal')
 		ORDER BY wr.created_at DESC LIMIT 1`, p.TenantID, bundleID, processSnapshotID).Scan(&employeeID)
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil
-		}
+	if err != nil && err != pgx.ErrNoRows {
 		return err
 	}
 	return insertAutoRework(ctx, tx, api, p, p.TenantID, "", inspectionID, workOrderID, bundleID, processSnapshotID, processCode, processName, employeeID, "线检不合格自动返工", qty)
@@ -282,4 +280,104 @@ func autoReworkFinalInspection(ctx context.Context, tx *dualwrite.Tx, api *httpa
 		}
 	}
 	return nil
+}
+
+/* 报废单自动生成：报废问题件一件一单；未登记问题件时按报废汇总数生成一张 */
+type autoScrapPiece struct {
+	PieceNo, SnapshotID, Code, Name string
+	Reason                          *string
+}
+
+func insertAutoScrap(ctx context.Context, tx *dualwrite.Tx, api *httpapi.API, p auth.Principal, tenantID, inspectionID, processInspectionID, workOrderID, bundleID, processSnapshotID, processCode, processName, pieceNo, reason string, qty int64) error {
+	if qty <= 0 {
+		return nil
+	}
+	now := platform.Now()
+	no := "BF-" + platform.ShortID()
+	_, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO scrap_order(tenant_id,id,scrap_no,source_type,inspection_id,process_inspection_id,work_order_id,bundle_id,process_snapshot_id,process_code,process_name,piece_no,qty,status,reason,created_at,version,updated_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'pending',$14,$15,1,$15)`, tenantID, platform.ID(), no,
+		mapSourceType(inspectionID, processInspectionID), inspectionText(inspectionID), inspectionText(processInspectionID),
+		inspectionText(workOrderID), inspectionText(bundleID), inspectionText(processSnapshotID), processCode, processName,
+		inspectionText(pieceNo), qty, reason, now)
+	return err
+}
+
+func createAutoScrapOrders(ctx context.Context, tx *dualwrite.Tx, api *httpapi.API, p auth.Principal, tenantID, inspectionID, processInspectionID, workOrderID, bundleID, defaultReason string, pieces []autoScrapPiece, fallbackQty int64) error {
+	seen := map[string]bool{}
+	for _, pc := range pieces {
+		no := strings.TrimSpace(pc.PieceNo)
+		if no == "" || seen[no] {
+			continue
+		}
+		seen[no] = true
+		reason := defaultReason
+		if pc.Reason != nil && strings.TrimSpace(*pc.Reason) != "" {
+			reason = strings.TrimSpace(*pc.Reason)
+		}
+		if err := insertAutoScrap(ctx, tx, api, p, tenantID, inspectionID, processInspectionID, workOrderID, bundleID, pc.SnapshotID, pc.Code, pc.Name, no, reason, 1); err != nil {
+			return err
+		}
+	}
+	if len(seen) > 0 {
+		return nil
+	}
+	return insertAutoScrap(ctx, tx, api, p, tenantID, inspectionID, processInspectionID, workOrderID, bundleID, "", "", "", "", defaultReason, fallbackQty)
+}
+
+func autoScrapFinalInspection(ctx context.Context, tx *dualwrite.Tx, api *httpapi.API, p auth.Principal, inspectionID, workOrderID, bundleID string, qty int64) error {
+	if qty <= 0 {
+		return nil
+	}
+	rows, err := dwQ(tx).Query(ctx, `SELECT piece_no,COALESCE(process_snapshot_id,''),process_code,process_name,reason FROM final_inspection_piece WHERE tenant_id=$1 AND final_inspection_id=$2 AND disposal='scrapped' ORDER BY created_at,id`, p.TenantID, inspectionID)
+	if err != nil {
+		return err
+	}
+	pieces := []autoScrapPiece{}
+	for rows.Next() {
+		var pc autoScrapPiece
+		if err := rows.Scan(&pc.PieceNo, &pc.SnapshotID, &pc.Code, &pc.Name, &pc.Reason); err != nil {
+			rows.Close()
+			return err
+		}
+		pieces = append(pieces, pc)
+	}
+	rowErr := rows.Err()
+	rows.Close()
+	if rowErr != nil {
+		return rowErr
+	}
+	return createAutoScrapOrders(ctx, tx, api, p, p.TenantID, inspectionID, "", workOrderID, bundleID, "总检报废自动开单", pieces, qty)
+}
+
+func autoScrapProcessInspection(ctx context.Context, tx *dualwrite.Tx, api *httpapi.API, p auth.Principal, inspectionID, workOrderID, bundleID, processSnapshotID, processCode, processName string, qty int64) error {
+	if qty <= 0 {
+		return nil
+	}
+	rows, err := dwQ(tx).Query(ctx, `SELECT piece_no,COALESCE(process_snapshot_id,''),process_code,process_name,reason FROM process_inspection_piece WHERE tenant_id=$1 AND process_inspection_id=$2 AND disposal='scrapped' ORDER BY created_at,id`, p.TenantID, inspectionID)
+	if err != nil {
+		return err
+	}
+	pieces := []autoScrapPiece{}
+	for rows.Next() {
+		var pc autoScrapPiece
+		if err := rows.Scan(&pc.PieceNo, &pc.SnapshotID, &pc.Code, &pc.Name, &pc.Reason); err != nil {
+			rows.Close()
+			return err
+		}
+		pieces = append(pieces, pc)
+	}
+	rowErr := rows.Err()
+	rows.Close()
+	if rowErr != nil {
+		return rowErr
+	}
+	return createAutoScrapOrders(ctx, tx, api, p, p.TenantID, "", inspectionID, workOrderID, bundleID, "线检报废自动开单", pieces, qty)
+}
+
+/* 编辑/作废时清理尚未补做的报废单，避免重建后重复 */
+func deleteAutoScrapOrders(ctx context.Context, tx *dualwrite.Tx, tenantID, inspectionID, processInspectionID string) error {
+	_, err := dualwrite.ExecBothResult(ctx, tx, `DELETE FROM scrap_order WHERE tenant_id=$1
+		AND ((inspection_id=$2 AND $2<>'') OR (process_inspection_id=$3 AND $3<>''))
+		AND NOT EXISTS (SELECT 1 FROM rework_order rw WHERE rw.tenant_id=scrap_order.tenant_id AND rw.scrap_order_id=scrap_order.id AND rw.status<>'cancelled')`, tenantID, inspectionID, processInspectionID)
+	return err
 }

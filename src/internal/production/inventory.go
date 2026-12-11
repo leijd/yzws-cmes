@@ -1,12 +1,14 @@
 package production
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"clothp/internal/auth"
 	"clothp/internal/httpapi"
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 )
 
@@ -70,6 +72,10 @@ func registerInventory(api *httpapi.API) {
 	/* 出入库台账：物料 / 成品库存流水查询（类型、仓库、关键字、日期范围、分页） */
 	api.Handle("GET /api/v1/inventory/ledger", "inventory:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return inventoryLedger(api, w, r, p)
+	})
+	/* 台账流水详情：按来源回溯入库单/发货单/退货单，供台账“详细”按钮弹窗 */
+	api.Handle("GET /api/v1/inventory/ledger/{id}/detail", "inventory:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		return inventoryLedgerDetail(api, w, r, p)
 	})
 }
 
@@ -209,4 +215,147 @@ func ledgerBizType(sourceType string) string {
 	default:
 		return sourceType
 	}
+}
+
+/* inventoryLedgerDetail 台账详情：以流水 source_type/source_id 回溯原始业务单据。 */
+func inventoryLedgerDetail(api *httpapi.API, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	type detailField struct {
+		Label string `json:"label"`
+		Value any    `json:"value"`
+	}
+	var sourceType, sourceID, qty, warehouseID, warehouseName, bundleNo, color, size, styleNo, productName string
+	var occurredAt int64
+	if err := api.DB.QueryRow(r.Context(), `SELECT il.source_type,il.source_id,il.qty_delta::text,il.occurred_at,
+		COALESCE(il.warehouse_id,''),COALESCE(w.name,''),COALESCE(b.bundle_no,''),COALESCE(b.color,''),COALESCE(b.size,''),
+		COALESCE(pj.style_no,''),COALESCE(NULLIF(pr.name,''),pj.product_name,'')
+		FROM inventory_ledger il
+		LEFT JOIN warehouse w ON w.tenant_id=il.tenant_id AND w.id=il.warehouse_id
+		LEFT JOIN bundle b ON b.tenant_id=il.tenant_id AND b.id=il.bundle_id
+		LEFT JOIN work_order wo ON wo.tenant_id=b.tenant_id AND wo.id=b.work_order_id
+		LEFT JOIN project pj ON pj.tenant_id=wo.tenant_id AND pj.id=wo.project_id
+		LEFT JOIN product pr ON pr.tenant_id=wo.tenant_id AND pr.id=wo.product_id
+		WHERE il.tenant_id=$1 AND il.id=$2`, p.TenantID, r.PathValue("id")).Scan(
+		&sourceType, &sourceID, &qty, &occurredAt, &warehouseID, &warehouseName, &bundleNo, &color, &size, &styleNo, &productName); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "台账记录不存在")
+		}
+		return err
+	}
+	ledger := map[string]any{
+		"id": r.PathValue("id"), "source_type": sourceType, "source_id": sourceID,
+		"biz_type": ledgerBizType(sourceType), "qty": qty, "occurred_at": occurredAt,
+		"warehouse_id": warehouseID, "warehouse_name": warehouseName,
+		"bundle_no": bundleNo, "color": color, "size": size, "style_no": styleNo, "product_name": productName,
+	}
+	docType := "库存流水"
+	docNo := ""
+	fields := []detailField{}
+	lines := []map[string]any{}
+	switch sourceType {
+	case "finished_receipt_line", "finished_receipt_line_reversal":
+		var receiptID, receiptNo, status, receiptWarehouseID, receiptWarehouseName, lineID, lineBundleID, lineBundleNo, inspectionID, inspectionNo, lineColor, lineSize string
+		var cuttingNo, productName, styleNo, styleName string
+		var receiptDate, createdAt, lineQty, available int64
+		if err := api.DB.QueryRow(r.Context(), `SELECT fr.id,fr.receipt_no,fr.status,COALESCE(fr.warehouse_id,''),COALESCE(w.name,''),
+			fr.receipt_date,fr.created_at,l.id,l.bundle_id,COALESCE(b.bundle_no,''),l.inspection_id,COALESCE(fi.inspection_no,''),l.color,l.size,l.qty,l.available_snapshot,
+			COALESCE(co.cutting_no,''),COALESCE(NULLIF(pr.name,''),pj.product_name,''),COALESCE(pj.style_no,''),COALESCE(pj.style_name,'')
+			FROM finished_receipt_line l
+			JOIN finished_receipt fr ON fr.tenant_id=l.tenant_id AND fr.id=l.receipt_id
+			LEFT JOIN warehouse w ON w.tenant_id=fr.tenant_id AND w.id=fr.warehouse_id
+			LEFT JOIN bundle b ON b.tenant_id=l.tenant_id AND b.id=l.bundle_id
+			LEFT JOIN final_inspection fi ON fi.tenant_id=l.tenant_id AND fi.id=l.inspection_id
+			LEFT JOIN work_order wo ON wo.tenant_id=l.tenant_id AND wo.id=b.work_order_id
+			LEFT JOIN project pj ON pj.tenant_id=wo.tenant_id AND pj.id=wo.project_id
+			LEFT JOIN product pr ON pr.tenant_id=wo.tenant_id AND pr.id=wo.product_id
+			LEFT JOIN cutting_detail cd ON cd.tenant_id=l.tenant_id AND cd.id=b.cutting_detail_id
+			LEFT JOIN cutting_order co ON co.tenant_id=cd.tenant_id AND co.id=cd.cutting_order_id
+			WHERE l.tenant_id=$1 AND l.id=$2`, p.TenantID, sourceID).Scan(
+			&receiptID, &receiptNo, &status, &receiptWarehouseID, &receiptWarehouseName, &receiptDate, &createdAt,
+			&lineID, &lineBundleID, &lineBundleNo, &inspectionID, &inspectionNo, &lineColor, &lineSize, &lineQty, &available,
+			&cuttingNo, &productName, &styleNo, &styleName); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "关联入库单不存在")
+			}
+			return err
+		}
+		docType = "成品入库单"
+		docNo = receiptNo
+		fields = []detailField{
+			{Label: "入库单号", Value: receiptNo}, {Label: "状态", Value: status},
+			{Label: "入库日期", Value: receiptDate}, {Label: "仓库", Value: receiptWarehouseName},
+			{Label: "创建时间", Value: createdAt},
+		}
+		lines = append(lines, map[string]any{"id": lineID, "bundle_id": lineBundleID, "bundle_no": lineBundleNo,
+			"cutting_no": cuttingNo, "product_name": productName, "style_no": styleNo, "style_name": styleName,
+			"inspection_id": inspectionID, "inspection_no": inspectionNo, "color": lineColor, "size": lineSize,
+			"qty": lineQty, "available_snapshot": available})
+	case "shipment_line":
+		var shipmentID, shipmentNo, status, projectCode, customer, lineID, workOrderID, workOrderCode, lineBundleID, lineBundleNo, lineColor, lineSize string
+		var cuttingNo, productName, styleNo, styleName string
+		var shipmentDate, createdAt, lineQty int64
+		if err := api.DB.QueryRow(r.Context(), `SELECT s.id,s.shipment_no,s.status,COALESCE(pj.project_code,''),COALESCE(c.name,''),
+			s.shipment_date,s.created_at,l.id,l.work_order_id,COALESCE(wo.work_order_code,''),l.bundle_id,COALESCE(b.bundle_no,''),l.color,l.size,l.qty,
+			COALESCE(co.cutting_no,''),COALESCE(NULLIF(pr.name,''),pj.product_name,''),COALESCE(pj.style_no,''),COALESCE(pj.style_name,'')
+			FROM shipment_line l
+			JOIN shipment s ON s.tenant_id=l.tenant_id AND s.id=l.shipment_id
+			LEFT JOIN project pj ON pj.tenant_id=s.tenant_id AND pj.id=s.project_id
+			LEFT JOIN customer c ON c.tenant_id=s.tenant_id AND c.id=s.customer_id
+			LEFT JOIN work_order wo ON wo.tenant_id=l.tenant_id AND wo.id=l.work_order_id
+			LEFT JOIN bundle b ON b.tenant_id=l.tenant_id AND b.id=l.bundle_id
+			LEFT JOIN product pr ON pr.tenant_id=wo.tenant_id AND pr.id=wo.product_id
+			LEFT JOIN cutting_detail cd ON cd.tenant_id=l.tenant_id AND cd.id=b.cutting_detail_id
+			LEFT JOIN cutting_order co ON co.tenant_id=cd.tenant_id AND co.id=cd.cutting_order_id
+			WHERE l.tenant_id=$1 AND l.id=$2`, p.TenantID, sourceID).Scan(
+			&shipmentID, &shipmentNo, &status, &projectCode, &customer, &shipmentDate, &createdAt,
+			&lineID, &workOrderID, &workOrderCode, &lineBundleID, &lineBundleNo, &lineColor, &lineSize, &lineQty,
+			&cuttingNo, &productName, &styleNo, &styleName); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "关联发货单不存在")
+			}
+			return err
+		}
+		docType = "发货单"
+		docNo = shipmentNo
+		fields = []detailField{
+			{Label: "发货单号", Value: shipmentNo}, {Label: "状态", Value: status},
+			{Label: "发货日期", Value: shipmentDate}, {Label: "项目", Value: projectCode},
+			{Label: "客户", Value: customer}, {Label: "创建时间", Value: createdAt},
+		}
+		lines = append(lines, map[string]any{"id": lineID, "work_order_id": workOrderID, "work_order_code": workOrderCode,
+			"bundle_id": lineBundleID, "bundle_no": lineBundleNo, "color": lineColor, "size": lineSize, "qty": lineQty,
+			"cutting_no": cuttingNo, "product_name": productName, "style_no": styleNo, "style_name": styleName})
+	case "shipment_return":
+		var returnNo, shipmentNo, status, reason, operatorName, projectCode, workOrderCode, lineBundleID, lineBundleNo, lineColor, lineSize string
+		var qty, createdAt int64
+		if err := api.DB.QueryRow(r.Context(), `SELECT sr.return_no,COALESCE(s.shipment_no,''),sr.status,sr.reason,COALESCE(e.name,''),
+			COALESCE(pj.project_code,''),COALESCE(wo.work_order_code,''),sr.bundle_id,COALESCE(b.bundle_no,''),COALESCE(b.color,''),COALESCE(b.size,''),sr.qty,sr.created_at
+			FROM shipment_return sr
+			JOIN shipment s ON s.tenant_id=sr.tenant_id AND s.id=sr.shipment_id
+			LEFT JOIN employee e ON e.tenant_id=sr.tenant_id AND e.id=sr.operator_employee_id
+			LEFT JOIN project pj ON pj.tenant_id=sr.tenant_id AND pj.id=sr.project_id
+			LEFT JOIN work_order wo ON wo.tenant_id=sr.tenant_id AND wo.id=sr.work_order_id
+			LEFT JOIN bundle b ON b.tenant_id=sr.tenant_id AND b.id=sr.bundle_id
+			WHERE sr.tenant_id=$1 AND sr.id=$2`, p.TenantID, sourceID).Scan(
+			&returnNo, &shipmentNo, &status, &reason, &operatorName, &projectCode, &workOrderCode,
+			&lineBundleID, &lineBundleNo, &lineColor, &lineSize, &qty, &createdAt); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return httpapi.Error(http.StatusNotFound, "NOT_FOUND", "关联退货单不存在")
+			}
+			return err
+		}
+		docType = "出货退货单"
+		docNo = returnNo
+		fields = []detailField{
+			{Label: "退货单号", Value: returnNo}, {Label: "原发货单", Value: shipmentNo}, {Label: "状态", Value: status},
+			{Label: "项目", Value: projectCode}, {Label: "工单", Value: workOrderCode},
+			{Label: "操作人", Value: operatorName}, {Label: "退货原因", Value: reason}, {Label: "创建时间", Value: createdAt},
+		}
+		lines = append(lines, map[string]any{"bundle_id": lineBundleID, "bundle_no": lineBundleNo,
+			"color": lineColor, "size": lineSize, "qty": qty})
+	}
+	ledger["doc_no"] = docNo
+	return httpapi.JSON(w, http.StatusOK, map[string]any{
+		"ledger": ledger,
+		"document": map[string]any{"type": docType, "no": docNo, "fields": fields, "lines": lines},
+	})
 }

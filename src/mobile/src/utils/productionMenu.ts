@@ -19,8 +19,9 @@ export const productionMenuItems: ProductionMenuItem[] = [
   { path: "/reports/D06?tab=review", label: "审核报工", permission: "report:read" },
   { path: "/quality/process-inspections", label: "线检", permission: "work_order:read" },
   { path: "/quality/E01", label: "总检", permission: "work_order:read" },
+  { path: "/rework/E03", label: "返工复检", permission: "work_order:read" },
   { path: "/finished-receipts", label: "成品入库", permission: "work_order:read" },
   { path: "/shipments/E04", label: "发货", permission: "shipment:read" },
-  { path: "/rework/E03", label: "返工复检", permission: "work_order:read" },
   { path: "/outsource/orders", label: "外协管理", permission: "outsource:read" },
+  { path: "/live", label: "生产直播", permission: "video:view" },
 ];
