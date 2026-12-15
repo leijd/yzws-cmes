@@ -66,13 +66,19 @@ func kickSRSStream(sessionID string) {
 	}
 }
 
-func (s *server) removeSessionFiles(tenantID, sessionID string, storageKeys []string) {
+func (s *server) removeSessionFiles(tenantID, sessionID string, storageKeys []string, evidenceClipID string) {
 	for _, k := range storageKeys {
 		if k != "" {
 			_ = os.Remove(filepath.Join(s.api.Config.AttachmentDir, filepath.FromSlash(k)))
 		}
 	}
+	// 场次媒体目录整体删除（含未登记的残留分片/照片）
 	_ = os.RemoveAll(filepath.Join(s.api.Config.AttachmentDir, "live", tenantID, sessionID))
+	// 该场封存证据文件联动删除（证据记录由调用方在同一事务内删除）
+	if evidenceClipID != "" {
+		_ = os.RemoveAll(filepath.Join(s.api.Config.AttachmentDir, "live-evidence", evidenceClipID))
+	}
+	// SRS 录制临时文件（含分段残留）
 	if dir := s.api.Config.LiveRecordingDir; dir != "" {
 		for _, pat := range []string{filepath.Join(dir, "live", sessionID+"*.mp4"), filepath.Join(dir, sessionID+"*.mp4")} {
 			matches, _ := filepath.Glob(pat)
@@ -134,6 +140,17 @@ func (s *server) deleteOneSession(r *http.Request, p auth.Principal, sessionID s
 	if _, err := tx.Exec(ctx, `DELETE FROM live_media WHERE tenant_id=$1 AND session_id=$2`, p.TenantID, sessionID); err != nil {
 		return wasLive, err
 	}
+	// 场次封存证据联动删除：导出票据 → 证据片段 → 场次（同一事务，避免残留孤儿记录）
+	if sr.EvidenceClipID != "" {
+		if _, err := tx.Exec(ctx, `DELETE FROM evidence_export_log WHERE tenant_id=$1 AND evidence_id=$2`,
+			p.TenantID, sr.EvidenceClipID); err != nil {
+			return wasLive, err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM evidence_clip WHERE tenant_id=$1 AND id=$2 AND storage_key LIKE 'live-evidence/%'`,
+			p.TenantID, sr.EvidenceClipID); err != nil {
+			return wasLive, err
+		}
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM live_session WHERE tenant_id=$1 AND id=$2`, p.TenantID, sessionID); err != nil {
 		return wasLive, err
 	}
@@ -149,11 +166,16 @@ func (s *server) deleteOneSession(r *http.Request, p auth.Principal, sessionID s
 		kickSRSStream(sessionID)
 	}
 	s.hub.Forget(p.TenantID, sessionID)
-	s.removeSessionFiles(p.TenantID, sessionID, keys)
+	s.removeSessionFiles(p.TenantID, sessionID, keys, sr.EvidenceClipID)
 	return wasLive, nil
 }
 
 func (s *server) registerDeleteSessions(api *httpapi.API) {
+	/* 存储概览：已用 / 1GB 上限 / 剩余（前端展示进度条） */
+	api.Handle("GET /api/v1/live/storage", "video:view", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		return httpapi.JSON(w, http.StatusOK, s.storageView(r.Context(), p.TenantID))
+	})
+
 	api.Handle("DELETE /api/v1/live/sessions/{id}", "video:view", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		if _, err := s.deleteOneSession(r, p, r.PathValue("id")); err != nil {
 			return err

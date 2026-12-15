@@ -389,7 +389,7 @@ async function finishLogin(
   tenantName: string,
   entryToken?: string
 ) {
-  setToken(res.access_token);
+  setToken(res.access_token, res.refresh_token);
   const nextEntryToken = res.entry_token || entryToken;
   if (nextEntryToken) {
     const session: TrialSession = {

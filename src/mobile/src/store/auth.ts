@@ -40,7 +40,7 @@ export const auth = reactive({
     if (result.account_type !== "tenant") {
       throw new Error("平台管理账号请使用网页端登录");
     }
-    setToken(result.access_token);
+    setToken(result.access_token, result.refresh_token);
     await Promise.all([this.fetchMe(), this.fetchPermissions()]);
   },
 

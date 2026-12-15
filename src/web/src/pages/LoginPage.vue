@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import NetworkBackground from '../components/NetworkBackground.vue'
 import {
-  TRIAL_RESEND_MS, clearTrialSession, formatCountdown, isValidPhone, maskPhone,
+  TRIAL_RESEND_MS, TRIAL_SESSION_TTL_MS, clearTrialSession, formatCountdown, isValidPhone, maskPhone,
   phoneLogin, readTrialSession, saveTrialSession, sendTrialCode, verifyTrialCode, workspaceHome,
   type TrialTenantEntry, type TrialVia,
 } from '../trial'
@@ -207,7 +207,7 @@ async function enterByEntry(entry: TrialTenantEntry, ticket: string) {
     saveTrialSession({
       phone: phone.value,
       ticket: ticket || `sms-${Date.now()}`,
-      expiresAt: entry.trial_ends_at ? Math.floor(entry.trial_ends_at / 1000) : Date.now() + 30 * 60 * 1000,
+      expiresAt: Date.now() + TRIAL_SESSION_TTL_MS,
       via: 'sms',
       displayName: entry.name,
       tenantCode: entry.code,

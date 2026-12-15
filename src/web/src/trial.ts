@@ -11,6 +11,9 @@ const SESSION_KEY = 'clothp_trial_session'
 
 export const TRIAL_CODE_TTL_MS = 3 * 60 * 1000
 export const TRIAL_RESEND_MS = 60 * 1000
+/* 本机体验会话有效期：与进入令牌（30 天）同寿，不能用体验订阅到期时间——
+ * 否则体验期一过会话就被 readTrialSession 丢弃，短信登录后连门户都进不去。 */
+export const TRIAL_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
 export interface TrialChallenge {
   phone: string
@@ -143,7 +146,7 @@ export async function startTrial(phone: string, smsCode: string): Promise<TrialS
   saveTrialSession({
     phone,
     ticket: 'trial-' + result.code,
-    expiresAt: Math.floor((result.trial_ends_at || Date.now() + 30 * 86400000) / 1000),
+    expiresAt: Date.now() + TRIAL_SESSION_TTL_MS,
     via: 'sms',
     displayName: result.name,
     tenantCode: result.code,

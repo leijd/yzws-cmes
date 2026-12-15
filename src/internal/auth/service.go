@@ -25,6 +25,10 @@ var ErrUnauthenticated = errors.New("unauthenticated")
 var ErrInvalidCredentials = errors.New("invalid credentials")
 var ErrForbidden = errors.New("forbidden")
 
+/* defaultAccessTokenCheckTTL 访问令牌活跃检测窗口：默认每 30 分钟检测一次，
+ * 窗口内有过用户操作（点击、打开页面、按钮等）则保持登录并续期；超过窗口无操作才注销会话。 */
+const defaultAccessTokenCheckTTL = 30 * time.Minute
+
 type Principal struct {
 	TenantID               string
 	UserID                 string
@@ -37,15 +41,19 @@ type Principal struct {
 	ClientType string
 	/* ClientScope 账号允许的终端范围（all/pc/mobile，设计 4.7）：每个请求都校验，防手机会话访问 PC API */
 	ClientScope string
+	/* RenewedAccessToken 访问令牌过期但检测窗口内有操作时签发的新令牌（响应头 X-Access-Token 下发给前端替换） */
+	RenewedAccessToken string
 }
 
 type Service struct {
-	db                *pgxpool.Pool
-	dbw               *dualwrite.PgxDB
-	secret            []byte
-	nodeID            string
-	accessTokenTTL    time.Duration
-	offlineSessionTTL time.Duration
+	db                      *pgxpool.Pool
+	dbw                     *dualwrite.PgxDB
+	secret                  []byte
+	nodeID                  string
+	accessTokenTTL          time.Duration
+	accessTokenExtensionTTL time.Duration
+	accessTokenCheckTTL     time.Duration
+	offlineSessionTTL       time.Duration
 }
 
 type claims struct {
@@ -65,7 +73,20 @@ type LoginInput struct {
 }
 
 func NewService(db *pgxpool.Pool, secret, nodeID string, accessTokenTTL, offlineSessionTTL time.Duration) *Service {
-	return &Service{db: db, dbw: dualwrite.NewPgxDB(db, nil), secret: []byte(secret), nodeID: nodeID, accessTokenTTL: accessTokenTTL, offlineSessionTTL: offlineSessionTTL}
+	return NewServiceWithExtension(db, secret, nodeID, accessTokenTTL, offlineSessionTTL, 30*time.Minute, defaultAccessTokenCheckTTL)
+}
+
+/* NewServiceWithExtension 支持配置访问令牌过期检测到活跃操作时的延长期限与检测间隔（默认均为 30 分钟）。 */
+func NewServiceWithExtension(db *pgxpool.Pool, secret, nodeID string, accessTokenTTL, offlineSessionTTL, accessTokenExtensionTTL, accessTokenCheckTTL time.Duration) *Service {
+	if accessTokenExtensionTTL <= 0 {
+		accessTokenExtensionTTL = 30 * time.Minute
+	}
+	if accessTokenCheckTTL <= 0 {
+		accessTokenCheckTTL = defaultAccessTokenCheckTTL
+	}
+	return &Service{db: db, dbw: dualwrite.NewPgxDB(db, nil), secret: []byte(secret), nodeID: nodeID,
+		accessTokenTTL: accessTokenTTL, offlineSessionTTL: offlineSessionTTL,
+		accessTokenExtensionTTL: accessTokenExtensionTTL, accessTokenCheckTTL: accessTokenCheckTTL}
 }
 
 func (s *Service) SetDualWrite(writer *dualwrite.Writer) { s.dbw.SetWriter(writer) }
@@ -501,8 +522,8 @@ func (s *Service) issueTokens(ctx context.Context, tenantID, userID, employeeID,
 	refreshToken := platform.Token(48)
 	expiresAt := time.Now().Add(s.accessTokenTTL)
 	offlineExpiresAt := time.Now().Add(s.offlineSessionTTL)
-	_, err := s.dbw.Exec(ctx, `INSERT INTO auth_session(tenant_id,id,user_id,node_id,refresh_token_hash,expires_at,offline_expires_at,created_at,login_phone)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''))`, tenantID, sessionID, userID, nodeID, platform.Hash([]byte(refreshToken)),
+	_, err := s.dbw.Exec(ctx, `INSERT INTO auth_session(tenant_id,id,user_id,node_id,refresh_token_hash,expires_at,offline_expires_at,created_at,login_phone,last_active_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),$8)`, tenantID, sessionID, userID, nodeID, platform.Hash([]byte(refreshToken)),
 		expiresAt.UnixMicro(), offlineExpiresAt.UnixMicro(), platform.Now(), strings.TrimSpace(loginPhone))
 	if err != nil {
 		return nil, err
@@ -559,6 +580,29 @@ func (s *Service) accessToken(tenantID, userID, sessionID, clientType string, ex
 	return token.SignedString(s.secret)
 }
 
+/* countsAsActivity 后台定时轮询不算用户操作；显式活动上报由 /auth/activity 强制刷新。 */
+func countsAsActivity(path string) bool {
+	switch path {
+	case "/api/v1/notifications", "/api/v1/workflow-badges", "/api/v1/auth/activity":
+		return false
+	}
+	return true
+}
+
+/* touchSession 记录会话最近操作时间：5 秒内已写过则跳过，降低高频接口写放大。 */
+func (s *Service) touchSession(ctx context.Context, tenantID, sessionID, userID string, now int64) {
+	_, _ = s.dbw.Exec(ctx, `UPDATE auth_session SET last_active_at=$1
+		WHERE tenant_id=$2 AND id=$3 AND user_id=$4 AND (last_active_at IS NULL OR last_active_at < $1 - 5000000)`,
+		now, tenantID, sessionID, userID)
+}
+
+/* TouchActivity 显式用户操作上报（点击菜单/按钮、打开页面等）：强制刷新最近操作时间。 */
+func (s *Service) TouchActivity(ctx context.Context, p Principal) error {
+	_, err := s.dbw.Exec(ctx, `UPDATE auth_session SET last_active_at=$1 WHERE tenant_id=$2 AND id=$3 AND user_id=$4`,
+		platform.Now(), p.TenantID, p.SessionID, p.UserID)
+	return err
+}
+
 func (s *Service) AuthenticateRequest(r *http.Request) (Principal, error) {
 	header := r.Header.Get("Authorization")
 	if !strings.HasPrefix(header, "Bearer ") {
@@ -570,16 +614,34 @@ func (s *Service) AuthenticateRequest(r *http.Request) (Principal, error) {
 		}
 		return s.secret, nil
 	})
-	if err != nil || !token.Valid {
-		return Principal{}, ErrUnauthenticated
+	tokenExpired := false
+	if err != nil {
+		/* 访问令牌到固定有效期时先不直接判失效：由下面的会话最近操作时间决定是否续期/换发 */
+		if !errors.Is(err, jwt.ErrTokenExpired) || token == nil {
+			return Principal{}, ErrUnauthenticated
+		}
+		tokenExpired = true
 	}
 	claims, ok := token.Claims.(*claims)
 	if !ok || claims.Platform {
 		return Principal{}, ErrUnauthenticated
 	}
 	var revokedAt *int64
-	err = s.db.QueryRow(r.Context(), `SELECT revoked_at FROM auth_session WHERE tenant_id=$1 AND id=$2 AND user_id=$3`, claims.TenantID, claims.SessionID, claims.UserID).Scan(&revokedAt)
+	var lastActive int64
+	err = s.db.QueryRow(r.Context(), `SELECT revoked_at, COALESCE(last_active_at,0) FROM auth_session WHERE tenant_id=$1 AND id=$2 AND user_id=$3`,
+		claims.TenantID, claims.SessionID, claims.UserID).Scan(&revokedAt, &lastActive)
 	if err != nil || revokedAt != nil {
+		return Principal{}, ErrUnauthenticated
+	}
+	now := platform.Now()
+	if lastActive <= 0 {
+		lastActive = now
+	}
+	/* 检测窗口（默认 30 分钟）内有操作：不注销，换发新访问令牌（过期期限延长可配置时长）；
+	 * 超过窗口无操作：吊销会话要求重新登录。 */
+	if now-lastActive > s.accessTokenCheckTTL.Microseconds() {
+		_, _ = s.dbw.Exec(r.Context(), `UPDATE auth_session SET revoked_at=$1,reason='idle_timeout'
+			WHERE tenant_id=$2 AND id=$3 AND revoked_at IS NULL`, now, claims.TenantID, claims.SessionID)
 		return Principal{}, ErrUnauthenticated
 	}
 	principal, err := s.loadPrincipal(r.Context(), claims.TenantID, claims.UserID, claims.SessionID)
@@ -598,6 +660,18 @@ func (s *Service) AuthenticateRequest(r *http.Request) (Principal, error) {
 		if principal.ClientType != "pc" {
 			return Principal{}, ErrClientForbidden
 		}
+	}
+	/* 访问令牌已过期但检测窗口内有操作：换发新令牌并延长会话过期期限，用户保持登录原有状态 */
+	if tokenExpired {
+		newExpiresAt := time.Now().Add(s.accessTokenExtensionTTL)
+		if renewed, err := s.accessToken(claims.TenantID, claims.UserID, claims.SessionID, claims.ClientType, newExpiresAt); err == nil {
+			principal.RenewedAccessToken = renewed
+			_, _ = s.dbw.Exec(r.Context(), `UPDATE auth_session SET expires_at=$1 WHERE tenant_id=$2 AND id=$3`,
+				newExpiresAt.UnixMicro(), claims.TenantID, claims.SessionID)
+		}
+	}
+	if countsAsActivity(r.URL.Path) {
+		s.touchSession(r.Context(), claims.TenantID, claims.SessionID, claims.UserID, now)
 	}
 	return principal, nil
 }
@@ -672,11 +746,20 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, nodeID, clientType 
 		attempt.ClientType = "pc"
 	}
 	var tenantID, sessionID, userID, employeeID, loginPhone string
-	err := s.db.QueryRow(ctx, `SELECT s.tenant_id,s.id,s.user_id,u.employee_id,COALESCE(s.login_phone,'') FROM auth_session s
+	var lastActive int64
+	nowMicro := platform.Now()
+	err := s.db.QueryRow(ctx, `SELECT s.tenant_id,s.id,s.user_id,u.employee_id,COALESCE(s.login_phone,''),COALESCE(s.last_active_at,0) FROM auth_session s
 		JOIN user_account u ON u.tenant_id=s.tenant_id AND u.id=s.user_id
-		WHERE s.refresh_token_hash=$1 AND s.revoked_at IS NULL AND s.offline_expires_at>$2`, hash, platform.Now()).Scan(&tenantID, &sessionID, &userID, &employeeID, &loginPhone)
+		WHERE s.refresh_token_hash=$1 AND s.revoked_at IS NULL AND s.offline_expires_at>$2`, hash, nowMicro).Scan(&tenantID, &sessionID, &userID, &employeeID, &loginPhone, &lastActive)
 	if err != nil {
 		attempt.Result, attempt.FailureCode, attempt.FailureReason = "failure", "SESSION_EXPIRED", "刷新令牌不存在或已过期"
+		s.writeLoginLog(ctx, attempt)
+		return nil, ErrUnauthenticated
+	}
+	/* 超过检测窗口无用户操作：刷新也拒绝并吊销会话，需重新登录 */
+	if lastActive > 0 && nowMicro-lastActive > s.accessTokenCheckTTL.Microseconds() {
+		_, _ = s.dbw.Exec(ctx, `UPDATE auth_session SET revoked_at=$1,reason='idle_timeout' WHERE tenant_id=$2 AND id=$3 AND revoked_at IS NULL`, nowMicro, tenantID, sessionID)
+		attempt.Result, attempt.FailureCode, attempt.FailureReason = "failure", "IDLE_TIMEOUT", fmt.Sprintf("超过%d分钟无操作，会话已失效", int(s.accessTokenCheckTTL.Minutes()))
 		s.writeLoginLog(ctx, attempt)
 		return nil, ErrUnauthenticated
 	}

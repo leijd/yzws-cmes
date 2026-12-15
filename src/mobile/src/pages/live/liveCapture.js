@@ -42,6 +42,20 @@ function startCapture(ownerInstance) {
       const ctx = c.getContext("2d");
       if (!ctx) return;
       ctx.drawImage(videoEl, 0, 0, c.width, c.height);
+      // 帧右上角叠加当前时间水印（与网页/移动 H5 开播截帧口径一致）
+      const now = new Date();
+      const p2 = function (n) { return String(n).padStart(2, "0"); };
+      const ts = now.getFullYear() + "-" + p2(now.getMonth() + 1) + "-" + p2(now.getDate()) + " " + p2(now.getHours()) + ":" + p2(now.getMinutes()) + ":" + p2(now.getSeconds());
+      const fontSize = Math.max(12, Math.round(c.width * 0.022));
+      ctx.font = "600 " + fontSize + "px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+      const padX = Math.round(fontSize * 0.6), padY = Math.round(fontSize * 0.35);
+      const boxW = ctx.measureText(ts).width + padX * 2, boxH = fontSize + padY * 2;
+      const boxX = Math.max(6, c.width - boxW - 10), boxY = 10;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.68)";
+      ctx.fillRect(boxX, boxY, boxW, boxH);
+      ctx.fillStyle = "#ffffff";
+      ctx.textBaseline = "top";
+      ctx.fillText(ts, boxX + padX, boxY + padY);
       const data = c.toDataURL("image/jpeg", 0.65);
       seq++;
       try { ownerInstance.callMethod("onCaptureFrame", { seq: seq, data: data }); } catch (e) { /* 上行由服务层处理 */ }

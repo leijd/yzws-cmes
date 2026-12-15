@@ -39,6 +39,8 @@ type platformBackupJob struct {
 	SizeBytes       int64   `json:"size_bytes"`
 	PlainSizeBytes  int64   `json:"plain_size_bytes"`
 	SecureSizeBytes int64   `json:"secure_size_bytes"`
+	KBSizeBytes     int64   `json:"kb_size_bytes"`
+	IncludesKB      bool    `json:"includes_kb"`
 }
 
 func platformBackupRoot(api *httpapi.API) string {
@@ -119,6 +121,8 @@ func listPlatformBackups(ctx context.Context, api *httpapi.API) ([]platformBacku
 			item.SizeBytes = dirSize(dir)
 			item.PlainSizeBytes = fileSize(filepath.Join(dir, "plain.dump"))
 			item.SecureSizeBytes = fileSize(filepath.Join(dir, "secure.dump"))
+			item.KBSizeBytes = fileSize(filepath.Join(dir, "kb-index.json"))
+			item.IncludesKB = item.KBSizeBytes > 0
 		}
 		items = append(items, item)
 	}
@@ -192,6 +196,9 @@ func runPlatformDump(ctx context.Context, api *httpapi.API, id string) (storageK
 
 	cmd := exec.CommandContext(ctx, "bash", script)
 	cmd.Env = append(os.Environ(), "BACKUP_ROOT="+root, "PLATFORM_BACKUP_JOB_ID="+id)
+	if kbPath := resolveKBIndexPath(api); kbPath != "" {
+		cmd.Env = append(cmd.Env, "KB_INDEX_FILE="+kbPath)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", "", fmt.Errorf("backupFull.sh 失败: %v: %s", err, strings.TrimSpace(string(out)))
@@ -224,6 +231,22 @@ func runPlatformDump(ctx context.Context, api *httpapi.API, id string) (storageK
 		return storageKey, "", err
 	}
 	return storageKey, sha, nil
+}
+
+// resolveKBIndexPath 返回知识库索引文件的绝对路径；相对路径按服务进程工作目录解析。
+func resolveKBIndexPath(api *httpapi.API) string {
+	p := strings.TrimSpace(api.Config.KBIndexFile)
+	if p == "" {
+		return ""
+	}
+	if filepath.IsAbs(p) {
+		return p
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return ""
+	}
+	return abs
 }
 
 func sha256File(path string) (string, error) {

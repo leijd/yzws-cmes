@@ -601,7 +601,7 @@ func registerOrders(api *httpapi.API) {
 		return createCutting(api, w, r, p)
 	})
 	api.Handle("GET /api/v1/cutting-orders", "cutting:read", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		rows, err := api.DBW.Query(r.Context(), `SELECT id,cutting_no,work_order_id,cut_qty,status,version FROM cutting_order WHERE tenant_id=$1 ORDER BY id DESC`, p.TenantID)
+		rows, err := api.DBW.Query(r.Context(), `SELECT id,cutting_no,COALESCE(work_order_id,''),cut_qty,status,version FROM cutting_order WHERE tenant_id=$1 ORDER BY id DESC`, p.TenantID)
 		if err != nil {
 			return err
 		}

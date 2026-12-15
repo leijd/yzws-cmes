@@ -20,6 +20,7 @@ import (
 	"clothp/internal/datatool"
 	"clothp/internal/dualwrite"
 	"clothp/internal/httpapi"
+	"clothp/internal/kb"
 	"clothp/internal/live"
 	"clothp/internal/masterdata"
 	"clothp/internal/orgapp"
@@ -187,7 +188,7 @@ func main() {
 	_ = writer
 	_ = cryptoSvc
 
-	authService := auth.NewService(db, cfg.JWTSecret, cfg.NodeID, cfg.AccessTokenTTL, cfg.OfflineSessionTTL)
+	authService := auth.NewServiceWithExtension(db, cfg.JWTSecret, cfg.NodeID, cfg.AccessTokenTTL, cfg.OfflineSessionTTL, cfg.AccessTokenExtensionTTL, cfg.AccessTokenCheckTTL)
 	authService.SetDualWrite(writer)
 	if err := authService.Bootstrap(ctx, cfg.BootstrapAdminPassword); err != nil {
 		log.Fatal(err)
@@ -217,6 +218,7 @@ func main() {
 	live.Register(api)
 	attendance.Register(api)
 	scenario.Register(api)
+	kb.Register(api)
 
 	server := &http.Server{Addr: cfg.Listen, Handler: api.Handler(), ReadHeaderTimeout: cfg.ReadHeaderTimeout}
 	go func() {

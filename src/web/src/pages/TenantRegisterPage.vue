@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
-import { readTrialSession, saveTrialSession } from '../trial'
+import { TRIAL_SESSION_TTL_MS, readTrialSession, saveTrialSession } from '../trial'
 
 const route = useRoute()
 const router = useRouter()
@@ -116,7 +116,8 @@ async function submit() {
       saveTrialSession({
         phone: form.contact_phone,
         ticket: 'trial-' + r.code,
-        expiresAt: Math.floor((Date.now() + (r.trial_days || 30) * 86400000) / 1000),
+        /* expiresAt 与 readTrialSession 一样按毫秒比较：此前误存秒，会话一保存即被判过期 */
+        expiresAt: Date.now() + TRIAL_SESSION_TTL_MS,
         via: 'sms',
         displayName: r.name,
         tenantCode: r.code,

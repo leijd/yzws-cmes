@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onLaunch, onShow, onHide } from "@dcloudio/uni-app";
-import { getToken } from "./utils/request";
+import { getToken, reportActivity } from "./utils/request";
 import { auth } from "./store/auth";
 /* 界面语言固定为简体中文：uni-app 内置的 picker（字典/日期/时间选择）、showModal、
  * showActionSheet 的按钮文案跟随系统语言，英文环境下会显示 Done / Cancel、OK / Cancel。
@@ -14,9 +14,21 @@ function lockChineseLocale() {
     /* 平台不支持时忽略：H5 有 UNI_LOCALE / manifest.locale 兜底 */
   }
 }
+/* H5 端监听用户操作（点击菜单/按钮、键盘、触摸）并上报，检测窗口（默认 30 分钟）内有操作不注销 */
+let activityBound = false;
+function bindActivityEvents() {
+  if (activityBound || typeof window === "undefined") return;
+  activityBound = true;
+  const handler = () => reportActivity();
+  window.addEventListener("pointerdown", handler, true);
+  window.addEventListener("keydown", handler, true);
+  window.addEventListener("touchstart", handler, true);
+}
 onLaunch(() => {
   lockChineseLocale();
   console.log("App Launch");
+  bindActivityEvents();
+  if (getToken()) reportActivity();
   /* 刷新/冷启动恢复会话：权限只存内存（reactive），登录时已拉取；
    * 这里对持有效令牌的用户补拉身份与权限，避免刷新后 hasPerm 全 false
    * （菜单/按钮按权限渲染的页面会因此空白或缺失）。 */
@@ -27,6 +39,7 @@ onLaunch(() => {
 });
 onShow(() => {
   console.log("App Show");
+  reportActivity();
 });
 onHide(() => {
   console.log("App Hide");

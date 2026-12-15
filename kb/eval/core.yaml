@@ -1,0 +1,33 @@
+# 核心评测集：用真实问题检查检索是否能把“答案所在文档”排进前 5。
+# expect 写期望命中的文档（任一即可），按“答案应该在哪”的先验选择，不按工具当前结果调整。
+# 运行：kb/bin/kb.exe eval -file kb/eval/core.yaml -v
+description: 平台知识库核心评测集（14 条）
+entries:
+  - question: 物料入库提示没有执行此操作的权限，需要检查什么？
+    expect: [src/web/src/help/permissionKnowledge.ts]
+  - question: 生产直播的存储配额上限是多少，怎么调整？
+    expect: [src/internal/live/storage.go]
+  - question: 租户事务隔离原则是什么？
+    expect: [doc/YZWS-MES-详细设计-v0.02-003.md]
+  - question: 双写事务如何保证两库一致性？
+    expect: [doc/YZWS-MES-详细设计-v0.02-003.md]
+  - question: 手机号盲索引如何保证唯一性？
+    expect: [doc/YZWS-MES-详细设计-v0.02-003.md]
+  - question: 敏感信息查看授权怎么审批？
+    expect: [doc/YZWS-MES-详细设计-v0.02-003.md]
+  - question: 取证直播的素材保留期和封存证据怎么处理？
+    expect: [req/取证直播-需求.md, doc/取证直播-详细设计.md]
+  - question: AI 代理如何通过 MCP 读取知识库？
+    expect: [doc/知识库设计方案.md]
+  - question: 知识库检索如何做租户权限过滤？
+    expect: [doc/知识库设计方案.md]
+  - question: 部署到云服务器的命令是什么？
+    expect: [AGENTS.md]
+  - question: SRS 推流地址怎么拼？
+    expect: [src/internal/live/srs.go]
+  - question: 工资单是怎么生成和结算的？
+    expect: [src/internal/production/payroll.go, doc/YZWS-MES-详细设计-v0.02-003.md]
+  - question: 外协管理有哪些接口？
+    expect: [doc/YZWS-MES-详细设计-v0.02-003.md]
+  - question: 扫码登录流程是怎样的？
+    expect: [doc/YZWS-MES-详细设计-v0.02-003.md]

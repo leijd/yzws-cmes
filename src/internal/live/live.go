@@ -8,8 +8,10 @@
 package live
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -176,5 +178,22 @@ func (s *server) sessionView(tenantID string, sr sessionRow) map[string]any {
 		"viewer_count": viewers, "publisher_online": sr.Status == "live" && hostOnline,
 		"last_frame_at": frameAt,
 	}
+	// 场次占用空间（视频+照片；含该场封存证据文件），单位 MB 便于前端直接展示
+	sizeBytes := s.sessionSizeBytes(tenantID, sr)
+	m["size_bytes"] = sizeBytes
+	m["size_mb"] = round1(sizeBytes)
 	return m
+}
+
+// sessionSizeBytes 场次内容占用：live_media 记录大小 + 该场封存证据文件实际大小。
+func (s *server) sessionSizeBytes(tenantID string, sr sessionRow) int64 {
+	var mediaBytes int64
+	_ = s.api.DB.QueryRow(context.Background(),
+		`SELECT COALESCE(SUM(size_bytes),0) FROM live_media WHERE tenant_id=$1 AND session_id=$2`,
+		tenantID, sr.ID).Scan(&mediaBytes)
+	var evidenceBytes int64
+	if sr.EvidenceClipID != "" {
+		evidenceBytes = dirSize(filepath.Join(s.api.Config.AttachmentDir, "live-evidence", sr.EvidenceClipID))
+	}
+	return mediaBytes + evidenceBytes
 }

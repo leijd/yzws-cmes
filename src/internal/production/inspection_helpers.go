@@ -116,17 +116,17 @@ func loadBundleReportedProcesses(ctx context.Context, api *httpapi.API, tenantID
 	return items, rows.Err()
 }
 
-func insertAutoRework(ctx context.Context, tx *dualwrite.Tx, api *httpapi.API, p auth.Principal, tenantID, inspectionID, processInspectionID, workOrderID, bundleID, processSnapshotID, processCode, processName, employeeID, reason string, qty int64) error {
+func insertAutoRework(ctx context.Context, tx *dualwrite.Tx, api *httpapi.API, p auth.Principal, tenantID, inspectionID, processInspectionID, workOrderID, bundleID, processSnapshotID, processCode, processName, employeeID, reason, pieceNo string, qty int64) error {
 	if qty <= 0 {
 		return nil
 	}
 	now := platform.Now()
 	no := "RW-" + platform.ShortID()
 	/* 找不到责任员工也生成返工单（employee_id 为空，状态仍为已分派，后续可在返工页面分派） */
-	_, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO rework_order(tenant_id,id,rework_no,inspection_id,process_inspection_id,work_order_id,bundle_id,process_snapshot_id,process_code,process_name,employee_id,qty,due_at,status,reason,created_at,version,updated_at,source_type,kind,origin_type,origin_id)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NULL,'assigned',$13,$14,1,$14,$15,'rework',$15,$16)`,
+	_, err := dualwrite.ExecBothResult(ctx, tx, `INSERT INTO rework_order(tenant_id,id,rework_no,inspection_id,process_inspection_id,work_order_id,bundle_id,process_snapshot_id,process_code,process_name,employee_id,qty,due_at,status,reason,piece_no,created_at,version,updated_at,source_type,kind,origin_type,origin_id)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NULL,'assigned',$13,$17,$14,1,$14,$15,'rework',$15,$16)`,
 		tenantID, platform.ID(), no, inspectionText(inspectionID), inspectionText(processInspectionID), inspectionText(workOrderID), inspectionText(bundleID), inspectionText(processSnapshotID),
-		inspectionText(processCode), inspectionText(processName), inspectionText(employeeID), qty, reason, now, mapSourceType(inspectionID, processInspectionID), mapOriginID(inspectionID, processInspectionID))
+		inspectionText(processCode), inspectionText(processName), inspectionText(employeeID), qty, reason, now, mapSourceType(inspectionID, processInspectionID), mapOriginID(inspectionID, processInspectionID), inspectionText(pieceNo))
 	return err
 }
 
@@ -164,7 +164,7 @@ func autoReworkProcessInspection(ctx context.Context, tx *dualwrite.Tx, api *htt
 	if err != nil && err != pgx.ErrNoRows {
 		return err
 	}
-	return insertAutoRework(ctx, tx, api, p, p.TenantID, "", inspectionID, workOrderID, bundleID, processSnapshotID, processCode, processName, employeeID, "线检不合格自动返工", qty)
+	return insertAutoRework(ctx, tx, api, p, p.TenantID, "", inspectionID, workOrderID, bundleID, processSnapshotID, processCode, processName, employeeID, "线检不合格自动返工", "", qty)
 }
 
 /* 总检确认后按逐工序不合格数返回给相关车工及相关审核报工人；
@@ -174,21 +174,50 @@ func autoReworkFinalInspection(ctx context.Context, tx *dualwrite.Tx, api *httpa
 	if qty <= 0 {
 		return nil
 	}
-	pieceRows, err := dwQ(tx).Query(ctx, `SELECT COALESCE(process_snapshot_id,''),process_code,process_name,reason,COALESCE(operator_employee_id,'') FROM final_inspection_piece WHERE tenant_id=$1 AND final_inspection_id=$2 AND disposal='rework' ORDER BY created_at,id`, p.TenantID, inspectionID)
+	pieceRows, err := dwQ(tx).Query(ctx, `SELECT piece_no,COALESCE(process_snapshot_id,''),process_code,process_name,reason,COALESCE(operator_employee_id,'') FROM final_inspection_piece WHERE tenant_id=$1 AND final_inspection_id=$2 AND disposal='rework' ORDER BY created_at,id`, p.TenantID, inspectionID)
 	if err != nil {
 		return err
 	}
 	type pieceRow struct {
-		snapshotID, code, name string
-		reason                 *string
-		operatorID             string
+		pieceNo, snapshotID, code, name string
+		reason                          *string
+		operatorID                      string
+		reasons                         []string
 	}
 	pieces := []pieceRow{}
+	pieceIndex := map[string]int{}
 	for pieceRows.Next() {
 		var row pieceRow
-		if err := pieceRows.Scan(&row.snapshotID, &row.code, &row.name, &row.reason, &row.operatorID); err != nil {
+		if err := pieceRows.Scan(&row.pieceNo, &row.snapshotID, &row.code, &row.name, &row.reason, &row.operatorID); err != nil {
 			pieceRows.Close()
 			return err
+		}
+		reasonText := ""
+		if row.reason != nil {
+			reasonText = strings.TrimSpace(*row.reason)
+		}
+		/* 同一问题件多个部位只生成一张按件返工单，复检时按件且同一件只做一次复检 */
+		row.pieceNo = normalizePieceNo(row.pieceNo)
+		if row.pieceNo != "" {
+			if idx, ok := pieceIndex[row.pieceNo]; ok {
+				if reasonText != "" {
+					exists := false
+					for _, existing := range pieces[idx].reasons {
+						if existing == reasonText {
+							exists = true
+							break
+						}
+					}
+					if !exists {
+						pieces[idx].reasons = append(pieces[idx].reasons, reasonText)
+					}
+				}
+				continue
+			}
+			pieceIndex[row.pieceNo] = len(pieces)
+		}
+		if reasonText != "" {
+			row.reasons = []string{reasonText}
 		}
 		pieces = append(pieces, row)
 	}
@@ -210,10 +239,10 @@ func autoReworkFinalInspection(ctx context.Context, tx *dualwrite.Tx, api *httpa
 				}
 			}
 			reason := "总检不合格自动返工"
-			if piece.reason != nil && strings.TrimSpace(*piece.reason) != "" {
-				reason = strings.TrimSpace(*piece.reason)
+			if len(piece.reasons) > 0 {
+				reason = strings.Join(piece.reasons, "；")
 			}
-			if err := insertAutoRework(ctx, tx, api, p, p.TenantID, inspectionID, "", "", bundleID, piece.snapshotID, piece.code, piece.name, employeeID, reason, 1); err != nil {
+			if err := insertAutoRework(ctx, tx, api, p, p.TenantID, inspectionID, "", "", bundleID, piece.snapshotID, piece.code, piece.name, employeeID, reason, piece.pieceNo, 1); err != nil {
 				return err
 			}
 		}
@@ -270,11 +299,11 @@ func autoReworkFinalInspection(ctx context.Context, tx *dualwrite.Tx, api *httpa
 		if err := dwQ(tx).QueryRow(ctx, reviewerQuery, reviewerArgs...).Scan(&reviewerID); err != nil && err != pgx.ErrNoRows {
 			return err
 		}
-		if err := insertAutoRework(ctx, tx, api, p, p.TenantID, inspectionID, "", "", bundleID, d.snapshotID, d.code, d.name, workerID, "总检不合格自动返工-车工", d.defectQty); err != nil {
+		if err := insertAutoRework(ctx, tx, api, p, p.TenantID, inspectionID, "", "", bundleID, d.snapshotID, d.code, d.name, workerID, "总检不合格自动返工-车工", "", d.defectQty); err != nil {
 			return err
 		}
 		if reviewerID != "" && reviewerID != workerID {
-			if err := insertAutoRework(ctx, tx, api, p, p.TenantID, inspectionID, "", "", bundleID, d.snapshotID, d.code, d.name, reviewerID, "总检不合格自动返工-审核报工人", d.defectQty); err != nil {
+			if err := insertAutoRework(ctx, tx, api, p, p.TenantID, inspectionID, "", "", bundleID, d.snapshotID, d.code, d.name, reviewerID, "总检不合格自动返工-审核报工人", "", d.defectQty); err != nil {
 				return err
 			}
 		}

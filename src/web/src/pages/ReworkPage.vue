@@ -6,6 +6,7 @@ import ModalDialog from '../components/ModalDialog.vue'
 import PageState from '../components/PageState.vue'
 import DatePicker from '../components/DatePicker.vue'
 import FilterSelect from '../components/FilterSelect.vue'
+import ReworkReinspectDialog from '../components/ReworkReinspectDialog.vue'
 
 const { has } = usePermissions()
 const canWrite = computed(() => has('work_order:write'))
@@ -22,7 +23,6 @@ const current = ref<any>(null)
 const form = reactive({ rework_no: '', inspection_id: '', qty: 1, due_date: '', reason: '' })
 const sourceType = ref<'final_inspection' | 'process_inspection'>('final_inspection')
 const assignForm = reactive({ employee_id: '', reason: '' })
-const reinspectForm = reactive({ inspected_qty: 0, passed_qty: 0, rework_qty: 0, scrapped_qty: 0, remark: '' })
 const reportForm = reactive({ qty: 0, remark: '' })
 
 const statusText: Record<string, string> = { pending: '待分派', assigned: '返工中', completed: '已完成', cancelled: '已取消' }
@@ -75,7 +75,6 @@ const autoReason = computed(() => problemPieces.value
     const label = p.piece_no && p.piece_no !== '—' ? `问题件 ${p.piece_no}` : '线检记录'
     return `${label}${process ? ` · ${process}` : ''}：${p.reason || '未填写返工原因'}`
   }).join('\n'))
-const reinspectTotal = computed(() => Number(reinspectForm.passed_qty || 0) + Number(reinspectForm.rework_qty || 0) + Number(reinspectForm.scrapped_qty || 0))
 
 function onInspectionChange() {
   if (!currentInspection.value) { form.qty = 1; form.reason = ''; return }
@@ -159,19 +158,20 @@ async function report() {
     modal.value = ''; notice.value = '返工报工已提交，请进行返工复检'; await load()
   } catch (e) { error.value = (e as Error).message } finally { saving.value = false }
 }
+function inspectionFor(item: any) {
+  const list = item?.source_type === 'process_inspection' ? processInspections.value : inspections.value
+  return list.find((i: any) => i.id === item?.inspection_id) || null
+}
 function openReinspect(item: any) {
   current.value = item
-  Object.assign(reinspectForm, { inspected_qty: item.qty, passed_qty: item.qty, rework_qty: 0, scrapped_qty: 0, remark: '' })
   error.value = ''; modal.value = 'reinspect'
 }
-async function reinspect() {
-  if (!current.value) return
-  if (Number(reinspectForm.inspected_qty) !== reinspectTotal.value) { error.value = '复检数量必须等于合格+返工+报废'; return }
-  saving.value = true; error.value = ''
-  try {
-    await api(`/rework-orders/${current.value.id}/reinspections`, { method: 'POST', body: JSON.stringify({ inspected_qty: Number(reinspectForm.inspected_qty), passed_qty: Number(reinspectForm.passed_qty), rework_qty: Number(reinspectForm.rework_qty), scrapped_qty: Number(reinspectForm.scrapped_qty), remark: reinspectForm.remark }) })
-    modal.value = ''; notice.value = '复检已记录，合格数已生成新的总检记录'; await load()
-  } catch (e) { error.value = (e as Error).message } finally { saving.value = false }
+async function onReinspectSaved(payload: { resultText: string; problemRecorded: boolean }) {
+  modal.value = ''; current.value = null
+  notice.value = payload.problemRecorded
+    ? '原工序复检已记录，新工序问题已作为返工单写入原总检单'
+    : `复检已记录${payload.resultText ? '：' + payload.resultText : ''}，合格数已生成新的总检记录`
+  await load()
 }
 onMounted(load)
 </script>
@@ -180,7 +180,7 @@ onMounted(load)
   <div class="page-header"><div><h1>返工与复检</h1><p>总检返工单分派、复检与合格回写</p></div><div class="header-actions"><button class="button secondary" @click="load">刷新</button><button v-if="canWrite" class="button" @click="openCreate">+ 返工单</button></div></div>
   <div v-if="error" class="notice error">{{ error }}</div><div v-if="notice" class="notice success">{{ notice }}</div>
   <section class="panel"><PageState :loading="loading"/>
-    <div v-if="!loading && orders.length" class="table-wrap"><table><thead><tr><th>返工单号</th><th>来源单</th><th>工单</th><th>工序</th><th>款号</th><th>扎号</th><th>颜色/尺码</th><th>返工数</th><th>已报工</th><th>返工人</th><th>状态</th><th>原因</th><th>操作</th></tr></thead><tbody><tr v-for="item in orders" :key="item.id"><td><strong>{{ item.rework_no }}</strong><span v-if="item.kind === 'remake'" class="status confirmed" style="margin-left:6px">补做</span></td><td>{{ item.inspection_no }}</td><td>{{ item.work_order_code }}</td><td>{{ item.process_code ? item.process_code + ' · ' + item.process_name : '—' }}</td><td>{{ item.style_no || '—' }}</td><td>{{ item.bundle_no }}</td><td>{{ item.color }}/{{ item.size }}</td><td>{{ item.qty }}</td><td>{{ item.reported_qty || 0 }}</td><td>{{ item.employee_name || '—' }}</td><td><span class="status" :class="item.status">{{ statusText[item.status] || item.status }}</span></td><td>{{ item.reason }}</td><td><button v-if="canWrite && item.status !== 'completed' && item.status !== 'cancelled'" class="button link" @click="openAssign(item)">分派</button><button v-if="canWrite && item.status !== 'completed' && item.status !== 'cancelled' && Number(item.reported_qty || 0) < Number(item.qty || 0)" class="button link" @click="openReport(item)">报工</button><button v-if="canWrite && item.status !== 'completed' && item.status !== 'cancelled' && Number(item.reported_qty || 0) > 0" class="button link" @click="openReinspect(item)">复检</button></td></tr></tbody></table></div>
+    <div v-if="!loading && orders.length" class="table-wrap"><table class="rework-table"><thead><tr><th>返工单号</th><th>来源单</th><th>工单</th><th>工序</th><th>款号</th><th>扎号</th><th>颜色/尺码</th><th>返工数</th><th>已报工</th><th>返工人</th><th>状态</th><th>原因</th><th class="action-col">操作</th></tr></thead><tbody><tr v-for="item in orders" :key="item.id"><td><strong>{{ item.rework_no }}</strong><span v-if="item.kind === 'remake'" class="status confirmed" style="margin-left:6px">补做</span></td><td>{{ item.inspection_no }}</td><td>{{ item.work_order_code }}</td><td>{{ item.process_code ? item.process_code + ' · ' + item.process_name : '—' }}</td><td>{{ item.style_no || '—' }}</td><td>{{ item.bundle_no }}</td><td>{{ item.color }}/{{ item.size }}</td><td>{{ item.qty }}</td><td>{{ item.reported_qty || 0 }}</td><td>{{ item.employee_name || '—' }}</td><td><span class="status" :class="item.status">{{ statusText[item.status] || item.status }}</span></td><td>{{ item.reason }}</td><td class="action-col"><button v-if="canWrite && item.status !== 'completed' && item.status !== 'cancelled'" class="button link" @click="openAssign(item)">分派</button><button v-if="canWrite && item.status !== 'completed' && item.status !== 'cancelled' && Number(item.reported_qty || 0) < Number(item.qty || 0)" class="button link" @click="openReport(item)">报工</button><button v-if="canWrite && item.status !== 'completed' && item.status !== 'cancelled' && Number(item.reinspected_qty || 0) < Number(item.qty || 0)" class="button link" @click="openReinspect(item)">复检</button></td></tr></tbody></table></div>
     <PageState v-if="!loading" :empty="!orders.length"/>
   </section>
 
@@ -234,13 +234,7 @@ onMounted(load)
     <template #footer><button class="button secondary" @click="modal = ''">取消</button><button class="button" :disabled="saving || Number(reportForm.qty) <= 0" @click="report">提交报工</button></template>
   </ModalDialog>
 
-  <ModalDialog v-if="modal === 'reinspect'" title="返工复检" @close="modal = ''">
-    <div v-if="error" class="notice error">{{ error }}</div>
-    <div class="quantity-summary"><span>返工数<strong>{{ current?.qty }}</strong></span><span>复检合计<strong>{{ reinspectTotal }}</strong></span></div>
-    <div class="form-grid"><div class="field"><label class="required">复检数量</label><input v-model.number="reinspectForm.inspected_qty" type="number" min="1"></div><div class="field"><label>合格</label><input v-model.number="reinspectForm.passed_qty" type="number" min="0"></div><div class="field"><label>继续返工</label><input v-model.number="reinspectForm.rework_qty" type="number" min="0"></div><div class="field"><label>报废</label><input v-model.number="reinspectForm.scrapped_qty" type="number" min="0"></div><div class="field full"><label>备注</label><textarea v-model="reinspectForm.remark" rows="2"></textarea></div></div>
-    <div class="notice">合格数量会生成新的总检记录（原总检不覆盖），并按可入余额参与成品入库。</div>
-    <template #footer><button class="button secondary" @click="modal = ''">取消</button><button class="button" :disabled="saving || Number(reinspectForm.inspected_qty) !== reinspectTotal" @click="reinspect">保存复检</button></template>
-  </ModalDialog>
+  <ReworkReinspectDialog v-if="modal === 'reinspect' && current" :order="current" :source-type="current.source_type" :inspection-id="current.inspection_id" :inspection="inspectionFor(current)" @close="modal = ''; current = null" @saved="onReinspectSaved" />
 </template>
 
 <style scoped>
@@ -252,4 +246,12 @@ onMounted(load)
 .hint { color: #8A9099; font-size: 12px; margin: 6px 0; }
 .form-grid select, .form-grid textarea { padding: 6px 8px; border: 1px solid #DDE3EE; border-radius: 6px; font-size: 12px; }
 .form-grid textarea { width: 100%; resize: vertical; }
+/* 操作栏固定右侧，横向滚动时始终可见 */
+.rework-table { width: 100%; border-collapse: separate; border-spacing: 0; }
+.rework-table th, .rework-table td { background: #fff; white-space: normal; word-break: break-word; }
+.rework-table thead th { background: #eaf3ff; }
+.rework-table .action-col { position: sticky; right: 0; z-index: 1; min-width: 150px; background: #fff; box-shadow: -1px 0 0 var(--border, #dbe4f0), -8px 0 12px -10px rgba(15,42,110,.3); }
+.rework-table thead .action-col { z-index: 3; background: #eaf3ff; }
+.rework-table tbody tr:hover .action-col { background: #f9fbff; }
+.rework-table .action-col button { margin: 2px 4px 2px 0; }
 </style>

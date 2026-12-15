@@ -95,6 +95,9 @@ func (a *API) Public(pattern string, handler func(http.ResponseWriter, *http.Req
 func (a *API) Handle(pattern, permission string, handler HandlerFunc) {
 	a.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		principal, err := a.Auth.AuthenticateRequest(r)
+		if err == nil && principal.RenewedAccessToken != "" {
+			w.Header().Set("X-Access-Token", principal.RenewedAccessToken)
+		}
 		if err == nil && principal.PasswordChangeRequired {
 			switch r.URL.Path {
 			case "/api/v1/auth/password/change", "/api/v1/me", "/api/v1/auth/logout":
@@ -129,6 +132,9 @@ func (a *API) Handle(pattern, permission string, handler HandlerFunc) {
 func (a *API) PlatformHandle(pattern string, handler func(http.ResponseWriter, *http.Request, auth.PlatformPrincipal) error) {
 	a.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		principal, err := a.Auth.AuthenticatePlatformRequest(r)
+		if err == nil && principal.RenewedAccessToken != "" {
+			w.Header().Set("X-Access-Token", principal.RenewedAccessToken)
+		}
 		if err == nil && principal.Role == "assistant" {
 			// 辅助人员按路由权限点放行；assistants.manage（平台人员管理）仅限超管
 			if perm := platformRoutePermission(r); perm != "" {
@@ -217,6 +223,7 @@ func (a *API) Handler() http.Handler {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization,Content-Type,Idempotency-Key,If-Match,X-Request-Id")
 		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Access-Token,X-Request-Id")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

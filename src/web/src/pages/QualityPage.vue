@@ -8,6 +8,7 @@ import FilterSelect from '../components/FilterSelect.vue'
 import EvidenceCapture from '../components/EvidenceCapture.vue'
 import BundleEntryPicker from '../components/BundleEntryPicker.vue'
 import RelatedOrdersDialog from '../components/RelatedOrdersDialog.vue'
+import ReworkReinspectDialog from '../components/ReworkReinspectDialog.vue'
 
 const bundleOptions = computed(() => bundles.value
   .filter(b => Number(b.final_available_qty || 0) > 0 || b.id === inspectionForm.bundle_id)
@@ -50,6 +51,99 @@ watch(visibleInspectionColumns, value => localStorage.setItem(inspectionColumnSt
 const inspectionColumnPanel = ref(false)
 const relatedDialog = ref<{ inspectionId: string; inspectionNo: string; kind: 'rework' | 'scrap' } | null>(null)
 function openRelated(item: any, kind: 'rework' | 'scrap') { relatedDialog.value = { inspectionId: item.id, inspectionNo: item.inspection_no, kind } }
+/* 返工复检 / 补件复检：按总检单在操作栏直接完成关联返工单或补做单的复检 */
+const reworkStatusText: Record<string, string> = { pending: '待分派', assigned: '返工中', reported: '已报工', completed: '已完成', cancelled: '已取消' }
+const reinspectDialog = ref<{ inspectionId: string; inspectionNo: string; kind: 'rework' | 'remake'; orders: any[]; loading: boolean } | null>(null)
+const reinspectOrderTarget = ref<any>(null)
+const reinspectError = ref('')
+const reinspectNotice = ref('')
+function reinspectRemaining(o: any) {
+  const reported = Number(o.reported_qty || 0)
+  const done = Number(o.reinspected_qty || 0)
+  /* 自动生成的按件返工/补做单未报工也可直接复检，按单量作为可复检上限 */
+  const cap = reported > 0 ? Math.min(reported, Number(o.qty || 0)) : Number(o.qty || 0)
+  return Math.max(0, cap - done)
+}
+function canReinspectOrder(o: any) {
+  return canWorkOrderWrite.value && o.status !== 'completed' && o.status !== 'cancelled' && reinspectRemaining(o) > 0
+}
+async function loadReinspectOrders(target: any) {
+  target.loading = true
+  try {
+    const res = await api<{ items: any[] }>('/rework-orders', {}, { silent: true })
+    target.orders = (res.items || []).filter((o: any) => o.inspection_id === target.inspectionId && o.kind === target.kind && o.status !== 'cancelled')
+  } catch (e) { reinspectError.value = (e as Error).message; target.orders = [] } finally { target.loading = false }
+}
+function openReinspectOrders(item: any, kind: 'rework' | 'remake') {
+  reinspectError.value = ''; reinspectNotice.value = ''
+  reinspectDialog.value = { inspectionId: item.id, inspectionNo: item.inspection_no, kind, orders: [], loading: true }
+  void loadReinspectOrders(reinspectDialog.value)
+}
+function openReinspectOrder(order: any) {
+  reinspectError.value = ''
+  reinspectOrderTarget.value = order
+}
+async function onInlineReinspectSaved(payload: { resultText: string; problemRecorded: boolean }) {
+  reinspectOrderTarget.value = null
+  reinspectNotice.value = payload.problemRecorded
+    ? '原工序复检已记录，新工序问题已作为返工单写入原总检单'
+    : `复检已记录${payload.resultText ? '：' + payload.resultText : ''}，合格数已生成新的总检记录`
+  const d = reinspectDialog.value
+  if (d) await loadReinspectOrders(d)
+  await load()
+}
+/* 复检情况：按问题件展示一次或多次复检历史 */
+const reinspectHistoryDialog = ref<{ inspectionNo: string; loading: boolean; items: any[]; error: string } | null>(null)
+const reinspectHistoryGroups = computed(() => {
+  const items = reinspectHistoryDialog.value?.items || []
+  const groups = new Map<string, any[]>()
+  for (const item of items) {
+    const key = item.piece_no || '未登记问题件'
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key)!.push(item)
+  }
+  return [...groups.entries()].map(([pieceNo, list]) => {
+    /* 已复检记录按时间排序，待复检记录排在最后作为重新复检项 */
+    const sorted = [...list].sort((a, b) => {
+      const pendingDiff = Number(!!a.pending) - Number(!!b.pending)
+      if (pendingDiff !== 0) return pendingDiff
+      return Number(a.created_at || 0) - Number(b.created_at || 0)
+    })
+    let round = 0
+    const rounds = sorted.map(item => item.pending ? { ...item, round: null } : { ...item, round: ++round })
+    return {
+      pieceNo,
+      rounds,
+      completedCount: rounds.filter(r => !r.pending).length,
+      pendingCount: rounds.filter(r => r.pending).length,
+    }
+  })
+})
+function reinspectHistoryResultText(item: any) {
+  if (item.pending) return '待复检'
+  if (Number(item.passed_qty || 0) > 0) return '合格'
+  if (Number(item.scrapped_qty || 0) > 0) return '报废'
+  if (Number(item.rework_qty || 0) > 0) return '继续返工'
+  return '—'
+}
+function reinspectHistoryResultClass(item: any) {
+  if (item.pending) return 'pending'
+  if (Number(item.passed_qty || 0) > 0) return 'confirmed'
+  if (Number(item.scrapped_qty || 0) > 0) return 'cancelled'
+  if (Number(item.rework_qty || 0) > 0) return 'pending'
+  return ''
+}
+async function openReinspectHistory(item: any) {
+  reinspectHistoryDialog.value = { inspectionNo: item.inspection_no, loading: true, items: [], error: '' }
+  try {
+    const res = await api<{ items: any[] }>(`/final-inspections/${item.id}/reinspections`, {}, { silent: true })
+    if (reinspectHistoryDialog.value) reinspectHistoryDialog.value.items = res.items || []
+  } catch (e) {
+    if (reinspectHistoryDialog.value) reinspectHistoryDialog.value.error = (e as Error).message
+  } finally {
+    if (reinspectHistoryDialog.value) reinspectHistoryDialog.value.loading = false
+  }
+}
 
 const { has } = usePermissions()
 const canMasterdataWrite = computed(() => has('masterdata:write'))
@@ -240,10 +334,70 @@ onMounted(load)
 <div class="page-header"><div><h1>总检</h1><p>按扎总检与逐工序不合格/报废记录</p></div><div class="header-actions"><button v-if="canWorkOrderWrite" class="button" @click="openInspection()">+ 总检</button></div></div><div v-if="error && !modal" class="notice error">{{error}}</div><div v-if="notice" class="notice success">{{notice}}</div>
 <section class="panel"><PageState :loading="loading"/>
 <div v-if="!loading&&tab==='inspections'" class="column-picker"><button class="button secondary" @click="inspectionColumnPanel = !inspectionColumnPanel">列显示</button><div v-if="inspectionColumnPanel" class="column-panel"><label v-for="col in inspectionColumnDefs" :key="col.key"><input type="checkbox" v-model="visibleInspectionColumns[col.key]"> {{ col.label }}</label><button class="button link" @click="inspectionColumnPanel = false">完成</button></div></div>
-<div v-if="!loading&&tab==='inspections'" class="table-wrap final-list-wrap"><table class="final-list-table"><thead><tr><th v-if="visibleInspectionColumns.inspection_no" class="fixed-col fixed-no">总检单号</th><th v-if="visibleInspectionColumns.cutting" class="cutting-col">裁床单号</th><th v-if="visibleInspectionColumns.product">产品名称/款号</th><th v-if="visibleInspectionColumns.style">款式</th><th v-if="visibleInspectionColumns.color">颜色</th><th v-if="visibleInspectionColumns.size">码数</th><th v-if="visibleInspectionColumns.bundle_no">扎号</th><th v-if="visibleInspectionColumns.inspected_qty">检验数</th><th v-if="visibleInspectionColumns.passed_qty">合格</th><th v-if="visibleInspectionColumns.rework_qty">返工</th><th v-if="visibleInspectionColumns.scrapped_qty">报废</th><th v-if="visibleInspectionColumns.inspector">总检人</th><th v-if="visibleInspectionColumns.status">状态</th><th class="action-col">操作</th></tr></thead><tbody><tr v-for="item in inspections"><td v-if="visibleInspectionColumns.inspection_no" class="fixed-col fixed-no"><strong>{{item.inspection_no}}</strong></td><td v-if="visibleInspectionColumns.cutting" class="cutting-col">{{item.cutting_no||'—'}}</td><td v-if="visibleInspectionColumns.product"><strong>{{item.style_no||item.product_code||'—'}}</strong><small class="text-muted" style="display:block">{{item.product_name||'—'}}</small></td><td v-if="visibleInspectionColumns.style">{{item.style_name||'—'}}</td><td v-if="visibleInspectionColumns.color">{{item.color||'—'}}</td><td v-if="visibleInspectionColumns.size">{{item.size||'—'}}</td><td v-if="visibleInspectionColumns.bundle_no">{{item.bundle_no||'—'}}</td><td v-if="visibleInspectionColumns.inspected_qty">{{item.inspected_qty}}</td><td v-if="visibleInspectionColumns.passed_qty">{{item.passed_qty}}</td><td v-if="visibleInspectionColumns.rework_qty">{{item.rework_qty}}</td><td v-if="visibleInspectionColumns.scrapped_qty">{{item.scrapped_qty}}</td><td v-if="visibleInspectionColumns.inspector">{{item.inspector_name||'—'}}</td><td v-if="visibleInspectionColumns.status"><span class="status" :class="item.status==='voided'?'cancelled':item.status">{{inspectionStatusText(item.status)}}</span><small v-if="item.status==='void_pending'" class="text-muted" style="display:block">待确认：{{voidConfirmText(item)}}</small></td><td class="action-col"><button v-if="canWorkOrderWrite&&(item.status==='pending'||item.status==='confirmed')" class="button link" @click="openEditInspection(item)">编辑</button><button v-if="item.status==='pending'" class="button link" @click="confirmInspection(item)">确认</button><button v-if="canWorkOrderWrite&&(item.status==='pending'||item.status==='confirmed')" class="button link text-danger" @click="voidInspection(item)">作废</button><button v-if="item.status==='void_pending'&&item.can_void_confirm" class="button link" @click="confirmVoid(item)">确认作废</button><button v-if="item.status==='void_pending'" class="button link" @click="cancelVoid(item)">取消作废</button><button class="button link" @click="openRelated(item, 'rework')">返工单</button><button class="button link" @click="openRelated(item, 'scrap')">报废单</button><button v-if="canWorkOrderWrite&&item.status==='confirmed'&&item.scrapped_qty>0" class="button link" @click="createFinalRemake(item)">生成补做单</button><button v-if="canWorkOrderWrite&&item.status==='confirmed'&&item.scrapped_qty>0" class="button link text-danger" @click="convertFinalShortage(item)">转缺件</button><EvidenceCapture biz-type="final_inspection" :biz-id="item.id" label="总检取证" /></td></tr></tbody></table><PageState :empty="!inspections.length"/></div>
+<div v-if="!loading&&tab==='inspections'" class="table-wrap final-list-wrap"><table class="final-list-table"><thead><tr><th v-if="visibleInspectionColumns.inspection_no" class="fixed-col fixed-no">总检单号</th><th v-if="visibleInspectionColumns.cutting" class="cutting-col">裁床单号</th><th v-if="visibleInspectionColumns.product">产品名称/款号</th><th v-if="visibleInspectionColumns.style">款式</th><th v-if="visibleInspectionColumns.color">颜色</th><th v-if="visibleInspectionColumns.size">码数</th><th v-if="visibleInspectionColumns.bundle_no">扎号</th><th v-if="visibleInspectionColumns.inspected_qty">检验数</th><th v-if="visibleInspectionColumns.passed_qty">合格</th><th v-if="visibleInspectionColumns.rework_qty">返工</th><th v-if="visibleInspectionColumns.scrapped_qty">报废</th><th v-if="visibleInspectionColumns.inspector">总检人</th><th v-if="visibleInspectionColumns.status">状态</th><th class="action-col">操作</th></tr></thead><tbody><tr v-for="item in inspections"><td v-if="visibleInspectionColumns.inspection_no" class="fixed-col fixed-no"><strong>{{item.inspection_no}}</strong></td><td v-if="visibleInspectionColumns.cutting" class="cutting-col">{{item.cutting_no||'—'}}</td><td v-if="visibleInspectionColumns.product"><strong>{{item.style_no||item.product_code||'—'}}</strong><small class="text-muted" style="display:block">{{item.product_name||'—'}}</small></td><td v-if="visibleInspectionColumns.style">{{item.style_name||'—'}}</td><td v-if="visibleInspectionColumns.color">{{item.color||'—'}}</td><td v-if="visibleInspectionColumns.size">{{item.size||'—'}}</td><td v-if="visibleInspectionColumns.bundle_no">{{item.bundle_no||'—'}}</td><td v-if="visibleInspectionColumns.inspected_qty">{{item.inspected_qty}}</td><td v-if="visibleInspectionColumns.passed_qty">{{item.passed_qty}}</td><td v-if="visibleInspectionColumns.rework_qty">{{item.rework_qty}}</td><td v-if="visibleInspectionColumns.scrapped_qty">{{item.scrapped_qty}}</td><td v-if="visibleInspectionColumns.inspector">{{item.inspector_name||'—'}}</td><td v-if="visibleInspectionColumns.status"><span class="status" :class="item.status==='voided'?'cancelled':item.status">{{inspectionStatusText(item.status)}}</span><small v-if="item.status==='void_pending'" class="text-muted" style="display:block">待确认：{{voidConfirmText(item)}}</small></td><td class="action-col"><button v-if="canWorkOrderWrite&&(item.status==='pending'||item.status==='confirmed')" class="button link" @click="openEditInspection(item)">编辑</button><button v-if="item.status==='pending'" class="button link" @click="confirmInspection(item)">确认</button><button v-if="canWorkOrderWrite&&(item.status==='pending'||item.status==='confirmed')" class="button link text-danger" @click="voidInspection(item)">作废</button><button v-if="item.status==='void_pending'&&item.can_void_confirm" class="button link" @click="confirmVoid(item)">确认作废</button><button v-if="item.status==='void_pending'" class="button link" @click="cancelVoid(item)">取消作废</button><button class="button link" @click="openRelated(item, 'rework')">返工复检</button><button v-if="item.status==='confirmed'&&item.rework_qty>0" class="button link" @click="openReinspectHistory(item)">复检情况</button><button class="button link" @click="openRelated(item, 'scrap')">报废单</button><button v-if="canWorkOrderWrite&&item.status==='confirmed'&&item.scrapped_qty>0" class="button link" @click="openReinspectOrders(item, 'remake')">补件复检</button><button v-if="canWorkOrderWrite&&item.status==='confirmed'&&item.scrapped_qty>0" class="button link" @click="createFinalRemake(item)">生成补做单</button><button v-if="canWorkOrderWrite&&item.status==='confirmed'&&item.scrapped_qty>0" class="button link text-danger" @click="convertFinalShortage(item)">转缺件</button><EvidenceCapture biz-type="final_inspection" :biz-id="item.id" label="总检取证" /></td></tr></tbody></table><PageState :empty="!inspections.length"/></div>
 </section>
 <ModalDialog v-if="modal==='inspection'" :title="editingInspectionId ? '编辑总检' : '录入总检'" width="80vw" @close="modal='';editingInspectionId=''"><BundleEntryPicker style="margin-bottom: 14px" @select="onInspectionEntryBundle"/><div class="form-grid"><div class="field"><label>总检单号</label><input v-model.trim="inspectionForm.inspection_no" placeholder="留空自动生成"></div><div class="field"><label class="required">生产扎</label><FilterSelect v-model="inspectionForm.bundle_id" :options="bundleOptions" wide placeholder="选择可总检的扎" @change="selectInspectionBundle"/></div><div class="field"><label>生产工单</label><input class="readonly-input" :value="selectedBundleSummary.workOrderCode" readonly></div><div class="field"><label>裁床单号</label><input class="readonly-input" :value="selectedBundleSummary.cuttingNo" readonly></div><div class="field"><label>产品名称/款号</label><input class="readonly-input" :value="selectedBundleSummary.product" readonly></div><div class="field"><label>颜色/规格/尺码</label><input class="readonly-input" :value="selectedBundleSummary.specColor" readonly></div><div class="field"><label>实际件数（最后工序已审）</label><input class="readonly-input" :value="inspectionDisplayQty" readonly></div><div class="field"><label>合格数（自动计算）</label><input class="readonly-input" :value="inspectionPassedQty" readonly></div><div class="field"><label>返工责任人（返修人）</label><FilterSelect v-model="inspectionForm.rework_employee_id" :options="employeeOptions" placeholder="非必填"/></div><div class="field"><label>总检人</label><input class="readonly-input" :value="currentInspector" readonly></div><div class="field full"><label>备注</label><input v-model.trim="inspectionForm.remark" placeholder="可选"></div></div><div class="field full"><div class="piece-head"><label>问题件登记（合格件不录入，只登记有问题的件）</label><button type="button" class="button secondary small" @click="addPieceRow">+ 添加问题件</button></div><div class="table-wrap"><table class="piece-grid"><thead><tr><th style="width:260px">问题件</th><th style="width:120px">处置方式</th><th style="min-width:200px">问题工序</th><th style="min-width:170px">返工原因</th><th style="min-width:190px">原工序报工人</th><th style="width:64px">操作</th></tr></thead><tbody><tr v-for="(row, index) in pieceRows" :key="index"><td><input v-model.trim="row.piece_no" placeholder="问题件 N"></td><td><select v-model="row.disposal"><option value="rework">返工</option><option value="scrapped">报废</option></select></td><td><FilterSelect v-model="row.process_snapshot_id" :options="processOptions" placeholder="选择工序（报废可空）" @change="onPieceProcessChange(row)"/></td><td><input v-model.trim="row.reason" placeholder="非必填，如 打折/浮线/破洞"></td><td><FilterSelect v-model="row.operator_employee_id" :options="employeeOptions" placeholder="自动带出，可手选"/></td><td><button type="button" class="button link text-danger" @click="removePieceRow(index)">删除</button></td></tr><tr v-if="!pieceRows.length"><td colspan="6" class="text-muted" style="text-align:center;padding:18px">暂无问题件，点击「+ 添加问题件」登记；同一件衣服多个部位返工时，新增多行、填同一个问题件号</td></tr></tbody><tfoot><tr><th>合计</th><th colspan="2">返工件数（按件号去重）{{ reworkPieceCount }}</th><th colspan="2">报废件数（按件号去重）{{ scrapPieceCount }}</th><th></th></tr></tfoot></table></div></div><div class="notice">总检资格只检查最后一道产品工序且审核报工通过；返工件数/报废件数按问题件号去重计（同一件多部位只算一件），合格数 = 实际件数 − 返工件数 − 报废件数；返工件数 + 报废件数 ≤ 实际件数。选问题工序后自动带出该扎该工序的报工人，查不到可手选。</div><template #footer><button class="button secondary" @click="modal='';editingInspectionId=''">取消</button><button class="button" :disabled="saving||inspectionDisplayQty<=0||reworkPieceCount+scrapPieceCount>inspectionDisplayQty" @click="createInspection">{{ editingInspectionId ? '保存修改' : '保存' }}</button></template></ModalDialog>
-<RelatedOrdersDialog v-if="relatedDialog" :source-type="'final_inspection'" :inspection-id="relatedDialog.inspectionId" :inspection-no="relatedDialog.inspectionNo" :kind="relatedDialog.kind" @close="relatedDialog=null" />
+<RelatedOrdersDialog v-if="relatedDialog" :source-type="'final_inspection'" :inspection-id="relatedDialog.inspectionId" :inspection-no="relatedDialog.inspectionNo" :kind="relatedDialog.kind" @close="relatedDialog=null" @changed="load" />
+<ModalDialog v-if="reinspectDialog" :title="`${reinspectDialog.kind === 'rework' ? '返工复检' : '补件复检'} · ${reinspectDialog.inspectionNo}`" width="min(1100px, 94vw)" @close="reinspectDialog=null">
+  <div v-if="reinspectError" class="notice error">{{reinspectError}}</div>
+  <div v-if="reinspectNotice" class="notice success">{{reinspectNotice}}</div>
+  <PageState :loading="reinspectDialog.loading" />
+  <div v-if="!reinspectDialog.loading" class="table-wrap">
+    <table class="reinspect-list-table">
+      <thead><tr><th>{{ reinspectDialog.kind === 'rework' ? '返工单号' : '补件单号' }}</th><th>数量</th><th>已报工</th><th>已复检</th><th>剩余可复检</th><th>返工人</th><th>状态</th><th>原因</th><th class="action-col">操作</th></tr></thead>
+      <tbody>
+        <tr v-for="o in reinspectDialog.orders" :key="o.id">
+          <td><strong>{{o.rework_no}}</strong></td><td>{{o.qty}}</td><td>{{o.reported_qty||0}}</td><td>{{o.reinspected_qty||0}}</td><td>{{reinspectRemaining(o)}}</td>
+          <td>{{o.employee_name||'—'}}</td><td><span class="status" :class="o.status">{{reworkStatusText[o.status]||o.status}}</span></td><td>{{o.reason||'—'}}</td>
+          <td class="action-col"><button v-if="canReinspectOrder(o)" class="button link" @click="openReinspectOrder(o)">复检</button><span v-else class="text-muted">{{ o.status === 'completed' ? '已完成' : o.status === 'cancelled' ? '已取消' : Number(o.reported_qty||0) <= 0 ? '待报工' : '—' }}</span></td>
+        </tr>
+        <tr v-if="!reinspectDialog.orders.length"><td colspan="9" class="empty-cell">该总检单暂无关联{{ reinspectDialog.kind === 'rework' ? '返工单' : '补件单' }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <template #footer><button class="button secondary" @click="reinspectDialog=null">关闭</button></template>
+</ModalDialog>
+<ReworkReinspectDialog v-if="reinspectOrderTarget" :order="reinspectOrderTarget" source-type="final_inspection" :inspection-id="reinspectDialog?.inspectionId" :inspection="inspections.find(i => i.id === reinspectDialog?.inspectionId)" @close="reinspectOrderTarget = null" @saved="onInlineReinspectSaved" />
+<ModalDialog v-if="reinspectHistoryDialog" :title="`复检情况 · ${reinspectHistoryDialog.inspectionNo}`" width="min(1180px, 94vw)" @close="reinspectHistoryDialog=null">
+  <div v-if="reinspectHistoryDialog.error" class="notice error">{{ reinspectHistoryDialog.error }}</div>
+  <PageState :loading="reinspectHistoryDialog.loading" />
+  <template v-if="!reinspectHistoryDialog.loading">
+    <div v-if="!reinspectHistoryGroups.length" class="notice" style="margin:0">该总检单暂无复检记录</div>
+    <div v-for="group in reinspectHistoryGroups" :key="group.pieceNo" class="history-group">
+      <div class="history-group-head">
+        <strong>问题件：{{ group.pieceNo }}</strong>
+        <span class="text-muted">共复检 {{ group.completedCount }} 次<span v-if="group.pendingCount"> · 待复检 {{ group.pendingCount }} 次</span></span>
+      </div>
+      <div class="table-wrap">
+        <table class="history-table">
+          <thead><tr><th>复检次数</th><th>返工单号</th><th>类型</th><th>原工序</th><th>复检结果</th><th>复检数</th><th>合格</th><th>继续返工</th><th>报废</th><th>复检人</th><th>复检时间</th><th>备注</th><th>工序问题</th></tr></thead>
+          <tbody>
+            <tr v-for="r in group.rounds" :key="r.id" :class="{ 'history-pending': r.pending }">
+              <td><strong>{{ r.pending ? '待复检' : '第 ' + r.round + ' 次' }}</strong></td>
+              <td><strong>{{ r.rework_no }}</strong></td>
+              <td>{{ r.kind === 'remake' ? '补做' : '返工' }}</td>
+              <td>{{ [r.process_code, r.process_name].filter(Boolean).join(' · ') || '—' }}</td>
+              <td><span class="status" :class="reinspectHistoryResultClass(r)">{{ reinspectHistoryResultText(r) }}</span></td>
+              <td>{{ r.pending ? '—' : r.inspected_qty }}</td><td>{{ r.pending ? '—' : r.passed_qty }}</td><td>{{ r.pending ? '—' : r.rework_qty }}</td><td>{{ r.pending ? '—' : r.scrapped_qty }}</td>
+              <td>{{ r.pending ? '—' : (r.inspector_name || '—') }}</td>
+              <td>{{ r.pending ? '待复检' : (r.created_at ? new Date(Number(r.created_at) / 1000).toLocaleString() : '—') }}</td>
+              <td>{{ r.pending ? (r.order_reason ? '新工序问题：' + r.order_reason : '待重新复检') : (r.remark || '—') }}</td>
+              <td>
+                <template v-if="r.problems && r.problems.length">
+                  <div v-for="(p, idx) in r.problems" :key="idx" class="history-problem">
+                    {{ [p.process_code, p.process_name].filter(Boolean).join(' · ') || '—' }}<span v-if="p.reason">：{{ p.reason }}</span><span v-if="p.operator_name" class="text-muted">（{{ p.operator_name }}）</span>
+                  </div>
+                </template>
+                <span v-else class="text-muted">{{ r.pending ? '待重新复检' : '—' }}</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </template>
+  <template #footer><button class="button secondary" @click="reinspectHistoryDialog=null">关闭</button></template>
+</ModalDialog>
 <ModalDialog v-if="errorDialog" title="提示" width="min(480px, calc(100vw - 60px))" @close="errorDialog=''"><div class="notice error" style="margin:0">{{errorDialog}}</div><template #footer><button class="button" @click="errorDialog=''">确定</button></template></ModalDialog>
 <ModalDialog v-if="voidDialog" title="作废总检单" width="min(520px, calc(100vw - 60px))" @close="voidDialog=null"><p style="margin-top:0">确定作废总检单 <strong>{{voidDialog.inspection_no}}</strong> 吗？</p><div v-if="voidDialog.status==='confirmed'" class="notice">该单已确认：作废申请提交后，有返工/报废的需所有涉及工人确认，无返工/报废的需经理/厂长确认，全部确认后作废生效。</div><div class="field"><label class="required">作废原因</label><input v-model.trim="voidReason" placeholder="请输入作废原因" @keyup.enter="submitVoid"></div><template #footer><button class="button secondary" @click="voidDialog=null">取消</button><button class="button" :disabled="!voidReason.trim()" @click="submitVoid">确认作废</button></template></ModalDialog>
 <ModalDialog v-if="confirmDialog" :title="confirmDialog.title" width="min(480px, calc(100vw - 60px))" @close="confirmDialog=null"><p style="margin:0">{{confirmDialog.text}}</p><template #footer><button class="button secondary" @click="confirmDialog=null">取消</button><button class="button" @click="runConfirmDialog">确定</button></template></ModalDialog>
@@ -262,17 +416,37 @@ onMounted(load)
 .column-panel input[type="checkbox"] { flex: 0 0 16px; width: 16px; min-width: 0; height: 16px; margin: 0; padding: 0; accent-color: var(--primary); cursor: pointer; }
 .column-panel .button.link { align-self: flex-end; margin-top: 6px; }
 .final-list-wrap { max-width: 100%; overflow: auto; border-top: 1px solid var(--border); }
-.final-list-table { width: max-content; min-width: 1120px; border-collapse: separate; border-spacing: 0; }
-.final-list-table th, .final-list-table td { padding: 10px 12px; vertical-align: middle; background: #fff; border-right: 1px solid #f1f5f9; }
+/* 表格宽度铺满页面，各列按内容自动分配，避免固定宽度造成右侧留白 */
+.final-list-table { width: 100%; min-width: 0; table-layout: auto; border-collapse: separate; border-spacing: 0; }
+.final-list-table th, .final-list-table td { padding: 10px 12px; vertical-align: middle; background: #fff; border-right: 1px solid #f1f5f9; white-space: normal; word-break: break-word; }
 .final-list-table thead th { position: sticky; top: 0; z-index: 5; background: #f8fafc; }
 .final-list-table .fixed-col { position: sticky; z-index: 3; }
 .final-list-table thead .fixed-col { z-index: 6; }
-.final-list-table .fixed-no { left: 0; width: 100px; min-width: 100px; max-width: 100px; white-space: normal; word-break: break-all; line-height: 1.25; }
-.cutting-col { width: 180px; min-width: 180px; max-width: 180px; white-space: normal; word-break: break-all; line-height: 1.25; }
-/* 操作栏固定右侧并加宽：横向滚动时始终可见 */
-.action-col { width: 240px; min-width: 240px; max-width: 240px; white-space: normal; position: sticky; right: 0; z-index: 3; background: #fff; box-shadow: -1px 0 0 var(--border, #dbe4f0), -8px 0 12px -10px rgba(15,42,110,.35); }
+.final-list-table .fixed-no { left: 0; min-width: 96px; white-space: normal; word-break: break-all; line-height: 1.25; }
+.cutting-col { min-width: 130px; white-space: normal; word-break: break-all; line-height: 1.25; }
+/* 操作栏固定右侧：横向滚动时始终可见，宽度随按钮内容自适应 */
+.action-col { min-width: 240px; white-space: normal; position: sticky; right: 0; z-index: 3; background: #fff; box-shadow: -1px 0 0 var(--border, #dbe4f0), -8px 0 12px -10px rgba(15,42,110,.35); }
 .final-list-table thead .action-col { z-index: 7; background: #f8fafc; }
 .final-list-table tbody tr:hover .action-col { background: #f8fafc; }
 .action-col button { margin: 2px 4px 2px 0; }
 .final-list-table tbody tr:hover .fixed-col { background: #f8fafc; }
+.empty-cell { text-align: center; color: var(--muted); padding: 18px; }
+/* 返工/补件复检列表：操作栏固定右侧 */
+.reinspect-list-table { width: 100%; border-collapse: separate; border-spacing: 0; }
+.reinspect-list-table th, .reinspect-list-table td { background: #fff; white-space: normal; word-break: break-word; }
+.reinspect-list-table thead th { background: #eaf3ff; }
+.reinspect-list-table .action-col { position: sticky; right: 0; z-index: 1; min-width: 76px; background: #fff; box-shadow: -1px 0 0 var(--border, #dbe4f0), -8px 0 12px -10px rgba(15,42,110,.3); }
+.reinspect-list-table thead .action-col { z-index: 3; background: #eaf3ff; }
+.reinspect-list-table tbody tr:hover .action-col { background: #f9fbff; }
+.history-group { margin-bottom: 16px; }
+.history-group:last-child { margin-bottom: 0; }
+.history-group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; padding: 8px 12px; border-radius: 8px; background: #f2f8ff; }
+.history-group-head strong { color: var(--ink); font-size: 14px; }
+.history-table { width: 100%; border-collapse: separate; border-spacing: 0; }
+.history-table th, .history-table td { background: #fff; white-space: normal; word-break: break-word; vertical-align: top; }
+.history-table thead th { background: #f8fafc; }
+.history-problem { line-height: 1.6; }
+.history-problem + .history-problem { margin-top: 4px; padding-top: 4px; border-top: 1px dashed #eef2f7; }
+.history-pending td { background: #fffbeb; }
+.history-pending:hover td { background: #fffbeb !important; }
 </style>

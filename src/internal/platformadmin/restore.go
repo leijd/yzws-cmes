@@ -13,19 +13,20 @@ import (
 
 	"clothp/internal/auth"
 	"clothp/internal/httpapi"
+	"clothp/internal/kb"
 	"clothp/internal/platform"
 )
 
 type platformRestoreJob struct {
-	ID                 string  `json:"id"`
-	SourceBackupID     string  `json:"source_backup_id"`
-	Status             string  `json:"status"`
-	PreBackupID        *string `json:"pre_backup_id"`
-	PreBackupSkipped   bool    `json:"pre_backup_skipped"`
-	StartedAt          int64   `json:"started_at"`
-	FinishedAt         *int64  `json:"finished_at"`
-	Error              *string `json:"error"`
-	CreatedBy          string  `json:"created_by"`
+	ID               string  `json:"id"`
+	SourceBackupID   string  `json:"source_backup_id"`
+	Status           string  `json:"status"`
+	PreBackupID      *string `json:"pre_backup_id"`
+	PreBackupSkipped bool    `json:"pre_backup_skipped"`
+	StartedAt        int64   `json:"started_at"`
+	FinishedAt       *int64  `json:"finished_at"`
+	Error            *string `json:"error"`
+	CreatedBy        string  `json:"created_by"`
 }
 
 func registerPlatformRestore(api *httpapi.API) {
@@ -116,6 +117,11 @@ func triggerRestore(w http.ResponseWriter, r *http.Request, api *httpapi.API, p 
 			_, _ = api.DBW.Exec(bg, `UPDATE platform_restore_job SET status='failed',error=$2,finished_at=$3 WHERE id=$1`, id, errMsg, platform.Now())
 			return
 		}
+		if err := kb.Reload(); err != nil {
+			log.Printf("[platform-restore] job=%s kb reload failed: %v", id, err)
+		} else {
+			log.Printf("[platform-restore] job=%s kb reloaded", id)
+		}
 		_, _ = api.DBW.Exec(bg, `UPDATE platform_restore_job SET status='success',finished_at=$2 WHERE id=$1`, id, platform.Now())
 		log.Printf("[platform-restore] job=%s success", id)
 	}()
@@ -179,6 +185,9 @@ func runRestore(ctx context.Context, api *httpapi.API, sourceDir string) error {
 	}
 	// --yes 自动确认；--keep-existing 用 pg_restore --clean 覆盖对象，避免 DROP DATABASE 导致服务连接中断
 	cmd := exec.CommandContext(ctx, "bash", script, "--yes", "--keep-existing", sourceDir)
+	if kbPath := resolveKBIndexPath(api); kbPath != "" {
+		cmd.Env = append(os.Environ(), "KB_INDEX_TARGET="+kbPath)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("restoryFull.sh 失败: %v: %s", err, strings.TrimSpace(string(out)))

@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"clothp/internal/sms"
@@ -24,12 +25,18 @@ type Config struct {
 	/* SRS 直播：录制文件目录（与 SRS 容器挂载同一宿主机目录）与推流服务器地址（host:port，拼 RTMP 推流/播放地址） */
 	LiveRecordingDir string
 	LiveRTMPServer   string
+	/* KBIndexFile 平台知识库索引文件（kb 工具生成、部署时上传）；文件不存在时知识库接口返回空结果。 */
+	KBIndexFile string
 	// PublicBaseURL 用于生成二维码中的扫码地址（例如 http://192.168.1.10:18379）。
 	// 为空时按请求的 Origin/Referer/Host 推导，适合局域网直接访问 Web 端。
-	PublicBaseURL     string
-	AccessTokenTTL    time.Duration
-	OfflineSessionTTL time.Duration
-	Database          Database
+	PublicBaseURL  string
+	AccessTokenTTL time.Duration
+	/* AccessTokenExtensionTTL 访问令牌过期但最近有操作时换发新令牌并延长的有效期（默认 30 分钟） */
+	AccessTokenExtensionTTL time.Duration
+	/* AccessTokenCheckTTL 访问令牌活跃检测窗口（默认 30 分钟）：窗口内有操作不注销，超过才吊销会话 */
+	AccessTokenCheckTTL time.Duration
+	OfflineSessionTTL   time.Duration
+	Database            Database
 	/* SecureDatabase 非空时启用双库（plain=Database，secure=SecureDatabase）；
 	 * 为空时保持单库行为，write_mode 强制 plain_only。 */
 	SecureDatabase *Database
@@ -37,6 +44,31 @@ type Config struct {
 	Crypto         CryptoConfig
 	SMS            sms.Settings
 	RateLimit      RateLimitConfig
+	AI             AIConfig
+}
+
+/* AIConfig AI 能力（知识库问答等）：OpenAI 兼容接口。
+ * base_url 为空或 chat_model 为空时 AI 功能不可用（接口返回 AI_NOT_CONFIGURED）。
+ * API Key 只从环境变量读取，不落配置文件。
+ * providers 非空时按配置顺序展开为模型链（可混合多家提供方，如 OpenRouter + 火山方舟），
+ * 此时 base_url/chat_model/fallback_models 不再使用。 */
+type AIConfig struct {
+	BaseURL        string
+	APIKeyEnv      string
+	ChatModel      string
+	FallbackModels []string // 主模型不可用时依次尝试
+	Providers      []AIProviderConfig
+	EmbedModel     string
+	TimeoutMS      int
+}
+
+/* AIProviderConfig 一家模型提供方（OpenAI 兼容 /chat/completions）：
+ * 接口地址、Key 环境变量名与按优先级排列的模型列表。 */
+type AIProviderConfig struct {
+	Name      string   // 提供方名称（仅用于文档/日志），如 openrouter、volc
+	BaseURL   string   // 如 https://ark.cn-beijing.volces.com/api/v3
+	APIKeyEnv string   // 如 ARK_API_KEY（支持 _2.._9 多 Key 自动发现）
+	Models    []string // 该提供方的模型 ID 列表（按优先级）
 }
 
 /* RateLimitConfig 服务端全局限流（当前云服务器单实例口径，进程内滚动窗口计数）：
@@ -119,8 +151,10 @@ type fileConfig struct {
 		RTMPServer   string `yaml:"rtmp_server"`
 	} `yaml:"live"`
 	Security struct {
-		AccessTokenMinutes  int `yaml:"access_token_minutes"`
-		OfflineSessionHours int `yaml:"offline_session_hours"`
+		AccessTokenMinutes          int `yaml:"access_token_minutes"`
+		AccessTokenExtensionMinutes int `yaml:"access_token_extension_minutes"`
+		AccessTokenCheckMinutes     int `yaml:"access_token_check_minutes"`
+		OfflineSessionHours         int `yaml:"offline_session_hours"`
 	} `yaml:"security"`
 	Database struct {
 		Host     string `yaml:"host"`
@@ -173,6 +207,20 @@ type fileConfig struct {
 		TenantWindowMinutes int `yaml:"tenant_window_minutes"`
 		TenantMaxRequests   int `yaml:"tenant_max_requests"`
 	} `yaml:"rate_limit"`
+	AI struct {
+		BaseURL        string   `yaml:"base_url"`
+		APIKeyEnv      string   `yaml:"api_key_env"`
+		ChatModel      string   `yaml:"chat_model"`
+		FallbackModels []string `yaml:"fallback_models"`
+		Providers      []struct {
+			Name      string   `yaml:"name"`
+			BaseURL   string   `yaml:"base_url"`
+			APIKeyEnv string   `yaml:"api_key_env"`
+			Models    []string `yaml:"models"`
+		} `yaml:"providers"`
+		EmbedModel string `yaml:"embed_model"`
+		TimeoutMS  int    `yaml:"timeout_ms"`
+	} `yaml:"ai"`
 }
 
 type fileDatabase struct {
@@ -192,7 +240,8 @@ func defaults() Config {
 		NodeID: "center-local", JWTSecret: "local-development-only-change-me",
 		BootstrapAdminPassword: "ChangeMe123!", BootstrapPlatformAdminPassword: "PlatformAdmin123!", AttachmentDir: "data/attachments",
 		LiveRecordingDir: "data/live-recordings",
-		AccessTokenTTL: 2 * time.Hour, OfflineSessionTTL: 7 * 24 * time.Hour,
+		KBIndexFile:      "kb-index.json",
+		AccessTokenTTL:   2 * time.Hour, AccessTokenExtensionTTL: 30 * time.Minute, AccessTokenCheckTTL: 30 * time.Minute, OfflineSessionTTL: 7 * 24 * time.Hour,
 		Database:  Database{Host: "localhost", Port: 5432, Name: "clothpm", User: "postgres", SSLMode: "disable", MaxConns: 20},
 		DataStore: DataStoreConfig{ReadSource: "secure", WriteMode: "both", ReconcileIntervalSeconds: 60},
 		Crypto: CryptoConfig{
@@ -208,6 +257,19 @@ func defaults() Config {
 			APIWindow: 5 * time.Minute, APIMaxRequests: 1000,
 			UserWindow: 30 * time.Minute, UserMaxRequests: 1,
 			TenantWindow: 30 * time.Minute, TenantMaxRequests: 1,
+		},
+		AI: AIConfig{
+			BaseURL:   "https://openrouter.ai/api/v1",
+			APIKeyEnv: "OPENROUTER_API_KEY",
+			ChatModel: "nvidia/nemotron-3-ultra-550b-a55b:free",
+			// 2026-12-15 从云服务器实测：以下模型均可用；GLM 为中文优化模型，上游限流时自动跳过。
+			FallbackModels: []string{
+				"z-ai/glm-5.3:free",
+				"nvidia/nemotron-3.5-lightning:free",
+				"recursive/flint-v1.1:free",
+				"liquid/lfm-3-1.7b:free",
+			},
+			TimeoutMS: 60000,
 		},
 	}
 }
@@ -308,6 +370,12 @@ func applyFile(cfg *Config, file fileConfig) {
 	}
 	if file.Security.AccessTokenMinutes > 0 {
 		cfg.AccessTokenTTL = time.Duration(file.Security.AccessTokenMinutes) * time.Minute
+	}
+	if file.Security.AccessTokenExtensionMinutes > 0 {
+		cfg.AccessTokenExtensionTTL = time.Duration(file.Security.AccessTokenExtensionMinutes) * time.Minute
+	}
+	if file.Security.AccessTokenCheckMinutes > 0 {
+		cfg.AccessTokenCheckTTL = time.Duration(file.Security.AccessTokenCheckMinutes) * time.Minute
 	}
 	if file.Security.OfflineSessionHours > 0 {
 		cfg.OfflineSessionTTL = time.Duration(file.Security.OfflineSessionHours) * time.Hour
@@ -435,6 +503,31 @@ func applyFile(cfg *Config, file fileConfig) {
 	if file.RateLimit.TenantMaxRequests > 0 {
 		cfg.RateLimit.TenantMaxRequests = file.RateLimit.TenantMaxRequests
 	}
+	if file.AI.BaseURL != "" {
+		cfg.AI.BaseURL = file.AI.BaseURL
+	}
+	if file.AI.APIKeyEnv != "" {
+		cfg.AI.APIKeyEnv = file.AI.APIKeyEnv
+	}
+	if file.AI.ChatModel != "" {
+		cfg.AI.ChatModel = file.AI.ChatModel
+	}
+	if len(file.AI.FallbackModels) > 0 {
+		cfg.AI.FallbackModels = file.AI.FallbackModels
+	}
+	if len(file.AI.Providers) > 0 {
+		providers := make([]AIProviderConfig, 0, len(file.AI.Providers))
+		for _, p := range file.AI.Providers {
+			providers = append(providers, AIProviderConfig{Name: p.Name, BaseURL: p.BaseURL, APIKeyEnv: p.APIKeyEnv, Models: p.Models})
+		}
+		cfg.AI.Providers = providers
+	}
+	if file.AI.EmbedModel != "" {
+		cfg.AI.EmbedModel = file.AI.EmbedModel
+	}
+	if file.AI.TimeoutMS > 0 {
+		cfg.AI.TimeoutMS = file.AI.TimeoutMS
+	}
 }
 
 /* applyDatabase 用文件中的数据库段覆盖目标配置；password_env 指定的环境变量优先。 */
@@ -472,12 +565,15 @@ func applyEnv(cfg *Config) {
 	cfg.AttachmentDir = env("CLOTHP_ATTACHMENT_DIR", cfg.AttachmentDir)
 	cfg.LiveRecordingDir = env("CLOTHP_LIVE_RECORDING_DIR", cfg.LiveRecordingDir)
 	cfg.LiveRTMPServer = env("CLOTHP_LIVE_RTMP_SERVER", cfg.LiveRTMPServer)
+	cfg.KBIndexFile = env("CLOTHP_KB_INDEX_FILE", cfg.KBIndexFile)
 	cfg.PublicBaseURL = env("CLOTHP_PUBLIC_BASE_URL", cfg.PublicBaseURL)
 	cfg.JWTSecret = env("CLOTHP_JWT_SECRET", cfg.JWTSecret)
 	cfg.BootstrapAdminPassword = env("CLOTHP_ADMIN_PASSWORD", cfg.BootstrapAdminPassword)
 	cfg.BootstrapPlatformAdminPassword = env("CLOTHP_PLATFORM_ADMIN_PASSWORD", cfg.BootstrapPlatformAdminPassword)
 	cfg.ReadHeaderTimeout = time.Duration(envInt("CLOTHP_READ_HEADER_TIMEOUT_MS", int(cfg.ReadHeaderTimeout.Milliseconds()))) * time.Millisecond
 	cfg.AccessTokenTTL = time.Duration(envInt("CLOTHP_ACCESS_TOKEN_MINUTES", int(cfg.AccessTokenTTL.Minutes()))) * time.Minute
+	cfg.AccessTokenExtensionTTL = time.Duration(envInt("CLOTHP_ACCESS_TOKEN_EXTENSION_MINUTES", int(cfg.AccessTokenExtensionTTL.Minutes()))) * time.Minute
+	cfg.AccessTokenCheckTTL = time.Duration(envInt("CLOTHP_ACCESS_TOKEN_CHECK_MINUTES", int(cfg.AccessTokenCheckTTL.Minutes()))) * time.Minute
 	cfg.OfflineSessionTTL = time.Duration(envInt("CLOTHP_OFFLINE_SESSION_HOURS", int(cfg.OfflineSessionTTL.Hours()))) * time.Hour
 	cfg.Database.Host = env("DB_HOST", cfg.Database.Host)
 	cfg.Database.Port = envInt("DB_PORT", cfg.Database.Port)
@@ -489,6 +585,14 @@ func applyEnv(cfg *Config) {
 	cfg.DataStore.WriteMode = env("CLOTHP_WRITE_MODE", cfg.DataStore.WriteMode)
 	cfg.Crypto.SoftHSM2.ServerURL = env("CLOTHP_HSM_SERVER_URL", cfg.Crypto.SoftHSM2.ServerURL)
 	cfg.Crypto.SoftHSM2.SSHTarget = env("CLOTHP_HSM_SSH_TARGET", cfg.Crypto.SoftHSM2.SSHTarget)
+	cfg.AI.BaseURL = env("CLOTHP_AI_BASE_URL", cfg.AI.BaseURL)
+	cfg.AI.APIKeyEnv = env("CLOTHP_AI_API_KEY_ENV", cfg.AI.APIKeyEnv)
+	cfg.AI.ChatModel = env("CLOTHP_AI_CHAT_MODEL", cfg.AI.ChatModel)
+	if v := os.Getenv("CLOTHP_AI_FALLBACK_MODELS"); v != "" {
+		cfg.AI.FallbackModels = splitList(v)
+	}
+	cfg.AI.EmbedModel = env("CLOTHP_AI_EMBED_MODEL", cfg.AI.EmbedModel)
+	cfg.AI.TimeoutMS = envInt("CLOTHP_AI_TIMEOUT_MS", cfg.AI.TimeoutMS)
 }
 
 func validate(cfg Config) error {
@@ -501,7 +605,7 @@ func validate(cfg Config) error {
 	if cfg.Database.Port < 1 || cfg.Database.Port > 65535 || cfg.Database.MaxConns < 1 {
 		return fmt.Errorf("config database port or max_conns is invalid")
 	}
-	if cfg.ReadHeaderTimeout <= 0 || cfg.AccessTokenTTL <= 0 || cfg.OfflineSessionTTL <= 0 {
+	if cfg.ReadHeaderTimeout <= 0 || cfg.AccessTokenTTL <= 0 || cfg.AccessTokenExtensionTTL <= 0 || cfg.AccessTokenCheckTTL <= 0 || cfg.OfflineSessionTTL <= 0 {
 		return fmt.Errorf("config timeouts and session durations must be positive")
 	}
 	if cfg.JWTSecret == "" || cfg.BootstrapAdminPassword == "" || cfg.BootstrapPlatformAdminPassword == "" {
@@ -568,4 +672,15 @@ func envInt(key string, fallback int) int {
 		return fallback
 	}
 	return value
+}
+
+// splitList 解析逗号分隔的列表（如 CLOTHP_AI_FALLBACK_MODELS）。
+func splitList(v string) []string {
+	var out []string
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

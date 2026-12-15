@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api, statusText } from '../api'
+import { api, listAllProducts, statusText } from '../api'
 import { sha256Hex } from '../utils/crypto'
 import { groupImportRows } from '../utils/importRows'
 import { usePermissions } from '../permissions'
@@ -264,11 +264,11 @@ async function uploadProductProcess(event: Event) {
 async function load() {
   loading.value = true; error.value = ''; productPage.value = 1
   try {
-    const [productData, processData] = await Promise.all([
-      api<{ items: any[] }>('/products'),
+    const [productItems, processData] = await Promise.all([
+      listAllProducts(),
       api<{ items: any[] }>('/process-definitions').catch(() => ({ items: [] as any[] })),
     ])
-    products.value = productData.items
+    products.value = productItems
     processes.value = processData.items
     if (!processData.items.length) notice.value = '当前账号暂无工序库读取权限，工序相关操作不可用。'
   } catch (e) {

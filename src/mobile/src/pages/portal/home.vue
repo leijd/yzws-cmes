@@ -364,12 +364,12 @@ async function chooseFactory(f: FactoryItem) {
   switching.value = true;
   uni.showLoading({ title: "切换中…", mask: true });
   try {
-    const r = await request<{ access_token: string; tenant_name?: string }>("/auth/switch-tenant", {
+    const r = await request<{ access_token: string; refresh_token?: string; tenant_name?: string }>("/auth/switch-tenant", {
       method: "POST",
       data: { tenant_code: f.code, node_id: "mobile-app" },
       silent: true,
     });
-    setToken(r.access_token);
+    setToken(r.access_token, r.refresh_token);
     await Promise.all([auth.fetchMe(), auth.fetchPermissions()]);
     factorySheet.value = false;
     await load();

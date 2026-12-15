@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, command, statusText } from '../api'
+import { api, command, listAllProducts, statusText } from '../api'
 import { sha256Hex } from '../utils/crypto'
 import { usePermissions } from '../permissions'
 import ModalDialog from '../components/ModalDialog.vue'
@@ -15,9 +15,7 @@ const router = useRouter()
 const { has, ready } = usePermissions()
 const canProjectRead = computed(() => has('project:read'))
 const canWorkOrderRead = computed(() => has('work_order:read'))
-const canCuttingRead = computed(() => has('cutting:read'))
 const canProjectWrite = computed(() => has('project:write'))
-const canCuttingWrite = computed(() => has('cutting:write'))
 const canReview = computed(() => has('work_order:review'))
 const canMonitor = computed(() => has('project:read') || has('progress:read'))
 
@@ -240,16 +238,14 @@ async function loadSection(path: string): Promise<{ items: any[] } | null> {
 async function load() {
   if (!ready.value) return
   loading.value = true; error.value = ''; orderPage.value = 1
-  const [projects, orders, cuttings, productData, customerData] = await Promise.all([
+  const [projects, orders, productData, customerData] = await Promise.all([
     canProjectRead.value ? loadSection('/projects') : Promise.resolve(null),
     canWorkOrderRead.value ? loadSection('/work-orders') : Promise.resolve(null),
-    canCuttingRead.value ? loadSection('/cutting-orders') : Promise.resolve(null),
-    loadSection('/products'),
+    listAllProducts({ silent: true }).then(items => ({ items })).catch(() => null),
     loadSection('/customers'),
   ])
   if (projects) data.projects = projects.items
   if (orders) data['work-orders'] = orders.items
-  if (cuttings) data['cutting-orders'] = cuttings.items
   if (productData) products.value = productData.items
   if (customerData) customers.value = customerData.items
   loading.value = false
@@ -307,11 +303,6 @@ async function createCutting() {
   const payload = { cutting_no: cuttingForm.cutting_no, work_order_id: cuttingForm.work_order_id, marker_id: cuttingForm.marker_id, cutting_date: Date.now() * 1000, fabric_layers: 1, cut_qty: Number(cuttingForm.cut_qty), details: [{ color: cuttingForm.color, size: cuttingForm.size, bundle_count: Number(cuttingForm.bundle_count), piece_qty: Number(cuttingForm.cut_qty), sort_no: 1 }] }
   try { await api('/cutting-orders', { method: 'POST', body: JSON.stringify(payload) }); modal.value = ''; notice.value = '裁床草稿已创建，请核对后确认'; await load() } catch (e) { error.value = (e as Error).message } finally { saving.value = false }
 }
-async function confirmCutting(item: any) {
-  if (!window.confirm(`确认裁床单 ${item.cutting_no}？将按配码生成扎和菲票。`)) return
-  error.value = ''
-  try { const result = await api<{ bundle_count: number }>(`/cutting-orders/${item.id}/confirm`, { method: 'POST', body: JSON.stringify({ version: item.version }) }); notice.value = `裁床已确认，生成 ${result.bundle_count} 个扎和菲票`; await load() } catch (e) { error.value = (e as Error).message }
-}
 async function removeProject(item: any) {
   if (!window.confirm(`确认删除项目 ${item.project_code}？只要后续任何环节（物料入库/裁床/唛架/工单/领料/巡检/汇报/出货/退货/委外等）已有数据就不能删除。`)) return
   error.value = ''
@@ -352,11 +343,6 @@ async function release(item: any) {
         <button class="button secondary" :disabled="orderPage >= orderPageCount" @click="changeOrderPage(1)">下一页</button>
       </div>
     </div>
-  </section>
-  <section class="panel" style="margin-top:16px">
-    <div class="panel-header"><h2>裁床单</h2><span class="text-muted">工单下发前需先确认裁床，确认后生成扎与菲票</span></div>
-    <PageState :loading="loading" />
-    <div v-if="!loading" class="table-wrap"><table><thead><tr><th>裁床单号</th><th>生产工单</th><th>裁片数</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="item in data['cutting-orders']" :key="item.id"><td><strong>{{ item.cutting_no }}</strong></td><td>{{ data['work-orders'].find((o: any) => o.id === item.work_order_id)?.work_order_code || '—' }}</td><td>{{ item.cut_qty }}</td><td><span class="status" :class="item.status">{{ statusText[item.status] || item.status }}</span></td><td><button v-if="canCuttingWrite && item.status === 'draft'" class="button link" @click="confirmCutting(item)">确认裁床</button><span v-else class="text-muted">—</span></td></tr></tbody></table><PageState :empty="!data['cutting-orders'].length" /></div>
   </section>
   <ModalDialog v-if="modal === 'project'" title="新建订单项目" wide width="min(1360px, 96vw)" @close="modal = ''">
     <div class="adjust-wrap">

@@ -44,7 +44,6 @@ const portalName = computed(() => portal.value?.name || '制衣厂')
 const portalLogo = computed(() => portal.value?.content?.logo_url || '')
 const heroTitle = computed(() => portal.value?.content?.welcome_title || content.value.welcome_title)
 const heroText = computed(() => portal.value?.content?.welcome_text || welcomeDesc.value)
-const entryLabel = computed(() => isPaid.value ? '进入工作' : '开始体验')
 const editionLabel = computed(() => isPaid.value ? '正式版' : '免费体验版')
 const portalStats = computed(() => {
   if (!isPaid.value || !portal.value) return stats.value
@@ -120,13 +119,15 @@ async function switchFactory(code: string) {
   }
 }
 
-/* 右侧悬浮按钮：体验用户=开始体验（换管理员会话进工作台）；注册用户=进入工作（直接进当前制衣厂工作台） */
+/* 右侧悬浮按钮：体验用户=开始体验（换管理员会话进工作台）；注册用户=进入工作（直接进当前制衣厂工作台）；
+ * 体验期已结束时改为申请延期，避免用户反复点“开始体验”只看到已结束提示。 */
 async function onPrimaryEntry() {
   if (isPaid.value) {
     if (!localStorage.getItem('clothp_access_token')) { void router.push('/login'); return }
     void router.push('/workbench/A03')
     return
   }
+  if (trialExpired.value) { openExtension(); return }
   await startExperience()
 }
 
@@ -157,6 +158,9 @@ const remainingDays = computed(() => {
   if (!trialEndsAt.value) return 30
   return Math.max(0, Math.ceil((trialEndsAt.value / 1000 - Date.now()) / 86400000))
 })
+/* 体验期已到期（trial_ends_at 为微秒时间戳）：入口改为申请延期，而不是反复弹“已结束” */
+const trialExpired = computed(() => trialEndsAt.value > 0 && trialEndsAt.value / 1000 <= Date.now())
+const entryLabel = computed(() => isPaid.value ? '进入工作' : trialExpired.value ? '申请延期' : '开始体验')
 const litCount = computed(() => features.value.filter(f => f.lit === 1).length)
 /* 体验进度：点亮比例驱动主页内容（进度条与文案随体验深入而更新） */
 const progressPct = computed(() => features.value.length ? Math.round(litCount.value / features.value.length * 100) : 0)
@@ -173,11 +177,10 @@ const welcomeDesc = computed(() => {
 })
 
 onMounted(async () => {
-  /* 门户页必须持凭证：登录令牌（账号登录）或本机体验会话（短信/扫码验证过）。
-   * 退出登录后本机凭证已被清空，此时直接输 /trial/home?tenant=厂编码 不再能进门户，
-   * 更不能用残留的进入令牌换上该厂工作台会话。 */
-  const loggedIn = !!localStorage.getItem('clothp_access_token')
-  if (!session && !loggedIn) { void router.replace('/portal'); return }
+  /* 门户页必须有厂可展示：本机体验会话（短信/扫码验证过）或 URL 上的 ?tenant=厂编码。
+   * 两者都没有时（会话过期/退出登录），直接回营销门户，避免留下空白页。
+   * 注意不能用 access_token 代替：残留令牌不代表知道要进哪家厂。 */
+  if (!session && !tenantCode.value) { void router.replace('/portal'); return }
   try {
     const r = await api<{ content: TrialContent }>('/public/trial-content', {}, { silent: true })
     if (r?.content) content.value = { ...content.value, ...r.content, pain_points: r.content.pain_points || [] }
@@ -276,7 +279,8 @@ async function startExperience() {
         setTimeout(() => { void router.push(registerLink.value) }, 900)
         break
       case 'TRIAL_EXPIRED':
-        show('体验期已结束，请联系管理员转为正式订阅后再进入工作台。')
+        show('体验期已结束：可申请延期，平台管理员审批通过后即可继续使用。')
+        openExtension()
         break
       case 'PASSWORD_REQUIRED':
         /* 该账号开通了密码验证：在页面底部密码条补录密码后重试 */
@@ -308,7 +312,13 @@ const extension = ref<TrialExtensionRequest | null>(null)
 const extendReason = ref('')
 const extendOpen = ref(false)
 const extendBusy = ref(false)
+const extendPending = computed(() => extension.value?.status === 'pending')
 const formatDate = (micros?: number | null) => formatMicros(micros)
+/* 申请延期入口（悬浮按钮/到期横幅/已结束提示共用）：展开表单并滚动到延期卡片 */
+function openExtension() {
+  if (!extendPending.value) extendOpen.value = true
+  setTimeout(() => document.getElementById('extend')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60)
+}
 const extensionText = computed(() => {
   const r = extension.value
   if (!r) return ''
@@ -453,6 +463,17 @@ function openModule(name: string) {
       </div>
     </section>
 
+    <!-- 体验期已结束：页面顶部直接给出延期入口（平台管理员审批通过后恢复体验） -->
+    <section v-if="tenantCode && !isPaid && trialExpired" class="th-expired">
+      <div class="th-expired-info">
+        <strong>体验期已结束</strong>
+        <span>截止 {{ formatDate(trialEndsAt) }}。可申请延期，平台管理员审批通过后即可继续使用。</span>
+      </div>
+      <button type="button" class="th-btn solid" :disabled="extendPending" @click="openExtension">
+        {{ extendPending ? '延期申请审核中…' : '申请延期' }}
+      </button>
+    </section>
+
     <!-- 第二段：功能介绍（点出痛点、强化痛处；平台后台可编辑） -->
     <section id="intro" class="th-section">
       <div class="th-section-head">
@@ -491,15 +512,18 @@ function openModule(name: string) {
         <template v-if="entryStatus === 'pending'">体验制衣厂「{{ session?.trialName || tenantCode }}」已提交，等待审核；通过后将以手机号 <strong>{{ session?.adminLogin || maskPhone(session?.phone || '') }}</strong> 作为该厂管理员账户。</template>
         <template v-else>体验厂管理员账户 <strong>{{ session?.adminLogin || maskPhone(session?.phone || '') }}</strong><template v-if="session?.adminPassword">，初始密码 <strong>{{ session.adminPassword }}</strong>（供本厂其他员工首次短信/微信登录使用）</template>。管理员本人使用手机号/微信登录，点击右侧“开始体验”即可进入工作台。</template>
       </p>
-      <!-- 申请延长体验：体验厂管理员提交，平台管理员审批并确定新的体验截止时间 -->
-      <div v-if="tenantCode && !isPaid && entryStatus !== 'pending'" class="th-extend">
+      <!-- 申请延长体验：体验厂管理员/成员提交，平台管理员审批并确定新的体验截止时间 -->
+      <div id="extend" v-if="tenantCode && !isPaid && entryStatus !== 'pending'" class="th-extend" :class="{ expired: trialExpired }">
         <div class="th-extend-info">
-          <strong>需要更多体验时间？</strong>
+          <strong>{{ trialExpired ? '体验期已结束，可申请延期' : '需要更多体验时间？' }}</strong>
           <span v-if="extensionText">{{ extensionText }}</span>
-          <span v-else>体验期 {{ formatDate(trialEndsAt) }} 结束，可申请延长（由管理员审批并确定新的截止时间）。</span>
+          <span v-else-if="trialExpired">平台管理员审批通过后将重新开启 30 天体验期（可通过功能体验区继续熟悉系统）。</span>
+          <span v-else>体验期 {{ formatDate(trialEndsAt) }} 结束，可申请延长（由平台管理员审批并确定新的截止时间）。</span>
         </div>
-        <button v-if="extension?.status !== 'pending' && extension?.status !== 'approved'" type="button"
-          class="th-btn soft" @click="extendOpen = !extendOpen">申请延长体验</button>
+        <button type="button" class="th-btn soft" :disabled="extendBusy" @click="loadExtension">刷新状态</button>
+        <button v-if="!extendPending" type="button" class="th-btn solid" @click="extendOpen = !extendOpen">
+          {{ extendOpen ? '收起' : '申请延长体验' }}
+        </button>
       </div>
       <div v-if="extendOpen" class="th-extend-form">
         <textarea v-model.trim="extendReason" rows="2" maxlength="200"
@@ -540,7 +564,7 @@ function openModule(name: string) {
       <span class="th-start-fab-icon" aria-hidden="true">▶</span>
       <span class="th-start-fab-text">
         <strong>{{ entering ? '正在进入…' : entryLabel }}</strong>
-        <small>{{ isPaid ? '打开本厂工作台' : '打开功能体验区' }}</small>
+        <small>{{ isPaid ? '打开本厂工作台' : trialExpired ? '平台审批后恢复体验' : '打开功能体验区' }}</small>
       </span>
     </button>
     <!-- 账号开通「密码验证」时：短信验证之外补录密码后进入本人工作页面 -->
@@ -616,6 +640,16 @@ function openModule(name: string) {
 .th-extend-form{margin-top:10px;max-width:760px;display:flex;gap:10px;align-items:flex-start}
 .th-extend-form textarea{flex:1;border:1px solid #cbd5e1;border-radius:10px;padding:10px 12px;font-size:13px;font-family:inherit;resize:vertical}
 .th-extend-form textarea:focus{outline:2px solid #bfdbfe;border-color:#2563eb}
+/* 体验期已结束：顶部横幅 + 延期卡片强调色 */
+.th-expired{max-width:1200px;margin:18px auto 0;padding:14px 20px;display:flex;align-items:center;gap:16px;justify-content:space-between;
+  background:#fff7ed;border:1px solid #fed7aa;border-radius:14px;box-shadow:0 8px 22px rgba(194,65,12,.08)}
+.th-expired-info{display:flex;flex-direction:column;gap:3px;font-size:13px;color:#9a3412}
+.th-expired-info strong{font-size:15px;color:#c2410c}
+.th-extend.expired{border-color:#fed7aa;background:#fffaf3}
+@media(max-width:600px){
+  .th-expired{flex-direction:column;align-items:flex-start;margin:14px 16px 0}
+  .th-extend{flex-wrap:wrap}
+}
 .th-progress-bar{height:8px;border-radius:999px;background:rgba(15,23,42,.12);overflow:hidden}
 .th-progress-bar span{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#2563eb,#06b6d4);transition:width .4s ease}
 .th-progress small{display:block;margin-top:6px;font-size:12px;color:#475569}

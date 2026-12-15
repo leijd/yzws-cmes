@@ -20,8 +20,10 @@ import (
  * 两个接口都要求持有本机进入令牌（entry_token，短信/微信验证通过后签发）。
  */
 
-/* 凭进入令牌校验身份，返回 (phone, tenantCode, tenantID, registrationStatus) */
-func trialIdentityByEntryToken(r *http.Request, api *httpapi.API, entryToken, tenantCode string) (string, string, string, string, error) {
+/* 凭进入令牌校验身份，返回 (phone, tenantCode, tenantID, registrationStatus)。
+ * allowMember=true：手机号是本厂任意启用账号的员工手机号/登录名也算本厂成员
+ * （体验延期申请与状态查询）；false 时仅限注册联系电话（注册信息修改、加急）。 */
+func trialIdentityByEntryToken(r *http.Request, api *httpapi.API, entryToken, tenantCode string, allowMember bool) (string, string, string, string, error) {
 	phone, tokenTenant, err := api.Auth.VerifyTrialEntryToken(r.Context(), entryToken)
 	if err != nil {
 		return "", "", "", "", httpapi.Error(http.StatusUnauthorized, "INVALID_ENTRY_TOKEN", "体验凭证已失效，请重新用手机验证码登录")
@@ -33,14 +35,53 @@ func trialIdentityByEntryToken(r *http.Request, api *httpapi.API, entryToken, te
 	 * 各写接口（修改/加急/延期）再按 registration_status 分别拦截。 */
 	var tenantID, regStatus string
 	err = api.DBW.QueryRow(r.Context(), `SELECT id,registration_status FROM tenant
-		WHERE code=$1 AND contact_phone=$2 AND customer_type='trial'
-		ORDER BY registered_at DESC LIMIT 1`, tokenTenant, phone).
+		WHERE code=$1 AND customer_type='trial'
+		ORDER BY registered_at DESC LIMIT 1`, tokenTenant).
 		Scan(&tenantID, &regStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", "", "", httpapi.Error(http.StatusNotFound, "NO_TRIAL_TENANT", "该手机号还没有体验制衣厂")
 	}
 	if err != nil {
 		return "", "", "", "", err
+	}
+	/* 身份核验：注册联系电话，或（允许时）本厂启用账号的员工手机号/登录名。
+	 * 密文库读模式下手机号列为密文，必须用盲索引 phone_hash 匹配（明文比较兜底历史行）。 */
+	crypto := api.Crypto
+	if crypto != nil && api.Config.DataStore.ReadSource == "plain" {
+		crypto = nil
+	}
+	member := false
+	if crypto != nil {
+		contactHash, herr := crypto.PhoneHash(r.Context(), tenantID, "tenant.contact_phone", phone)
+		if herr != nil {
+			return "", "", "", "", herr
+		}
+		_ = api.DBW.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM tenant WHERE id=$1 AND (contact_phone_hash=$2 OR contact_phone=$3))`,
+			tenantID, contactHash, phone).Scan(&member)
+		if !member && allowMember {
+			empHash, herr := crypto.PhoneHash(r.Context(), tenantID, "employee.phone", phone)
+			if herr != nil {
+				return "", "", "", "", herr
+			}
+			_ = api.DBW.QueryRow(r.Context(), `SELECT EXISTS(
+				SELECT 1 FROM user_account u
+				LEFT JOIN employee e ON e.tenant_id=u.tenant_id AND e.id=u.employee_id
+				WHERE u.tenant_id=$1 AND u.status='active' AND (e.phone_hash=$2 OR e.phone=$3 OR u.login_name=$3))`,
+				tenantID, empHash, phone).Scan(&member)
+		}
+	} else {
+		_ = api.DBW.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM tenant WHERE id=$1 AND contact_phone=$2)`,
+			tenantID, phone).Scan(&member)
+		if !member && allowMember {
+			_ = api.DBW.QueryRow(r.Context(), `SELECT EXISTS(
+				SELECT 1 FROM user_account u
+				LEFT JOIN employee e ON e.tenant_id=u.tenant_id AND e.id=u.employee_id
+				WHERE u.tenant_id=$1 AND u.status='active' AND (e.phone=$2 OR u.login_name=$2))`,
+				tenantID, phone).Scan(&member)
+		}
+	}
+	if !member {
+		return "", "", "", "", httpapi.Error(http.StatusForbidden, "NOT_TENANT_MEMBER", "该手机号不属于该体验厂，请用本厂管理员或员工手机号登录")
 	}
 	return phone, tokenTenant, tenantID, regStatus, nil
 }
@@ -50,7 +91,7 @@ func registerTrialExtras(api *httpapi.API) {
 	api.Public("GET /api/v1/public/trial-info", func(w http.ResponseWriter, r *http.Request) error {
 		entryToken := strings.TrimSpace(r.URL.Query().Get("entry_token"))
 		tenantCode := strings.TrimSpace(r.URL.Query().Get("tenant_code"))
-		_, _, tenantID, regStatus, err := trialIdentityByEntryToken(r, api, entryToken, tenantCode)
+		_, _, tenantID, regStatus, err := trialIdentityByEntryToken(r, api, entryToken, tenantCode, false)
 		if err != nil {
 			return err
 		}
@@ -88,7 +129,7 @@ func registerTrialExtras(api *httpapi.API) {
 		if err := httpapi.Decode(r, &in); err != nil {
 			return err
 		}
-		_, _, tenantID, regStatus, err := trialIdentityByEntryToken(r, api, in.EntryToken, in.TenantCode)
+		_, _, tenantID, regStatus, err := trialIdentityByEntryToken(r, api, in.EntryToken, in.TenantCode, false)
 		if err != nil {
 			return err
 		}
@@ -139,7 +180,7 @@ func registerTrialExtras(api *httpapi.API) {
 		if strings.TrimSpace(in.EntryToken) == "" {
 			return httpapi.Error(http.StatusUnauthorized, "MISSING_CREDENTIAL", "请先通过手机验证码登录")
 		}
-		_, _, tenantID, regStatus, err := trialIdentityByEntryToken(r, api, in.EntryToken, in.TenantCode)
+		_, _, tenantID, regStatus, err := trialIdentityByEntryToken(r, api, in.EntryToken, in.TenantCode, false)
 		if err != nil {
 			return err
 		}
@@ -173,7 +214,7 @@ func registerTrialExtras(api *httpapi.API) {
 		if strings.TrimSpace(in.EntryToken) == "" {
 			return httpapi.Error(http.StatusUnauthorized, "MISSING_CREDENTIAL", "请先通过手机验证码登录")
 		}
-		phone, _, tenantID, regStatus, err := trialIdentityByEntryToken(r, api, in.EntryToken, in.TenantCode)
+		phone, _, tenantID, regStatus, err := trialIdentityByEntryToken(r, api, in.EntryToken, in.TenantCode, true)
 		if err != nil {
 			return err
 		}
@@ -199,7 +240,7 @@ func registerTrialExtras(api *httpapi.API) {
 	api.Public("GET /api/v1/public/trial-extend/status", func(w http.ResponseWriter, r *http.Request) error {
 		entryToken := strings.TrimSpace(r.URL.Query().Get("entry_token"))
 		tenantCode := strings.TrimSpace(r.URL.Query().Get("tenant_code"))
-		_, _, tenantID, _, err := trialIdentityByEntryToken(r, api, entryToken, tenantCode)
+		_, _, tenantID, _, err := trialIdentityByEntryToken(r, api, entryToken, tenantCode, true)
 		if err != nil {
 			return err
 		}

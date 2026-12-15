@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { api } from '../api'
+import { api, listAllProducts } from '../api'
 import { usePermissions } from '../permissions'
 import PageState from '../components/PageState.vue'
 import ThreeStateTabs from '../components/ThreeStateTabs.vue'
@@ -31,10 +31,10 @@ async function load() {
   try {
     const [s, p, l] = await Promise.all([
       api<{ items: any[] }>('/process-standards', {}, { silent: true }),
-      api<{ items: any[] }>('/products', {}, { silent: true }),
+      listAllProducts({ silent: true }),
       api<{ items: any[] }>('/lines', {}, { silent: true }),
     ])
-    items.value = s.items || []; products.value = p.items || []; lines.value = l.items || []
+    items.value = s.items || []; products.value = p || []; lines.value = l.items || []
   } catch (e) { error.value = (e as Error).message } finally { loading.value = false }
 }
 function openCreate() { Object.assign(form, { name: '', product_id: '', line_id: '', remark: '' }); error.value = ''; modal.value = 'create' }

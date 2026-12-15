@@ -11,7 +11,7 @@
     <view class="qr-box">
       <image v-if="qrImage" :src="qrImage" class="qr-img" mode="aspectFit" />
       <view v-else class="empty">二维码生成中…</view>
-      <text v-if="expiresAt" class="muted">{{ remainSec }} 秒后失效 · 每 10 秒自动刷新</text>
+      <text v-if="expiresAt" class="muted">{{ remainSec }} 秒后失效</text>
     </view>
     <view class="hint">员工用手机「考勤 → 扫码打卡」扫描本二维码完成上下班登记。</view>
   </view>
@@ -65,10 +65,19 @@ async function refresh() {
 }
 function manualRefresh() { qrImage.value = ""; void refresh(); }
 
+async function ensureActive() {
+  if (!point.value.trim()) return;
+  try {
+    /* 票据仍有效就不刷新：避免自动刷新把员工刚扫的码置为 superseded */
+    const r = await request<{ active: boolean }>("/attendance/qr/current?point=" + encodeURIComponent(point.value.trim()), { silent: true });
+    if (!r.active) await refresh();
+  } catch { /* 静默，下个周期再试 */ }
+}
+
 onMounted(() => {
   void refresh();
-  /* 每 10 秒自动刷新（防过期/防截图复用） */
-  autoTimer = setInterval(() => { if (point.value.trim()) void refresh(); }, 10000);
+  /* 每 3 秒检查票据状态：过期或被使用后才刷新，保证 60 秒有效期内码不被自动作废 */
+  autoTimer = setInterval(() => void ensureActive(), 3000);
   countTimer = setInterval(() => {
     remainSec.value = Math.max(0, Math.floor((expiresAt.value - Date.now() * 1000) / 1e6));
   }, 500);

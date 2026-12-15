@@ -3,7 +3,7 @@
 # 依赖：postgresql-client（pg_dump/pg_restore/psql）或 docker（临时容器客户端，用于版本不兼容）。
 #
 # 用法： ./backupFull.sh
-# 输出： ${BACKUP_ROOT}/<YYYYmmdd-HHMMSS>/{plain.dump,secure.dump,manifest.txt,SHA256SUMS,backup.log}
+# 输出： ${BACKUP_ROOT}/<YYYYmmdd-HHMMSS>/{plain.dump,secure.dump,kb-index.json,manifest.txt,SHA256SUMS,backup.log}
 # 恢复： ./restoryFull.sh <备份目录>
 #
 # 连接参数优先级：环境变量 > backup/backup.env > <repo>/src/config.yaml > 内置默认。
@@ -11,6 +11,7 @@
 #   PLAIN_DB（默认 yzws-v1） SECURE_DB（默认 yzws-v1-sec）
 #   PLAIN_PGHOST/PLAIN_PGPORT/PLAIN_PGUSER/PLAIN_PGPASSWORD、SECURE_* 可单库覆盖
 #   BACKUP_ROOT（默认 <repo>/db-backup/full） BACKUP_KEEP（默认 14）
+#   KB_INDEX_FILE（默认自动探测 <repo>/kb-index.json 等）备份知识库索引 kb-index.json
 #   BACKUP_GLOBALS=1 额外导出 pg_dumpall --globals-only；PG_BIN 指定客户端目录
 #   BACKUP_CONFIG_YAML 指定配置文件；BACKUP_NO_CONFIG=1 不使用 config.yaml
 #   默认自动探测：宿主机 pg_dump 主版本低于服务端时，改用 docker run postgres:<服务端主版本> 的客户端；
@@ -117,6 +118,7 @@ HSM_PIN_FILE="${HSM_PIN_FILE:-}"
 HSM_BACKUP_PASSPHRASE="${HSM_BACKUP_PASSPHRASE:-}"
 HSM_BACKUP_PASSPHRASE_FILE="${HSM_BACKUP_PASSPHRASE_FILE:-}"
 HSM_KEYS=0; HSM_KEYS_FILE=""; HSM_KEYS_SHA=""; HSM_TENANTS_SHA=""
+KB_INDEX=0; KB_INDEX_NAME="kb-index.json"; KB_INDEX_SHA=""; KB_INDEX_BYTES=0
 
 STAMP="$(date '+%Y%m%d-%H%M%S')"
 TARGET="$BACKUP_ROOT/$STAMP"
@@ -233,6 +235,25 @@ dump() { # label db host port user pass outfile
   log "${label}库完成：$(du -h "$out" | awk '{print $1}')，耗时 $((SECONDS - t0)) 秒"
 }
 
+kb_backup() {
+  local src="${KB_INDEX_FILE:-}" c
+  if [[ -z "$src" ]]; then
+    for c in "$REPO/kb-index.json" "$REPO/src/kb-index.json" "$REPO/data/kb-index.json"; do
+      if [[ -s "$c" ]]; then src="$c"; break; fi
+    done
+  fi
+  if [[ -z "$src" || ! -s "$src" ]]; then
+    log "警告：未找到知识库索引 kb-index.json（可用 KB_INDEX_FILE 指定），备份包不含知识库"
+    return 0
+  fi
+  cp -p -- "$src" "$TARGET/$KB_INDEX_NAME" || die "复制知识库索引失败：$src"
+  [[ -s "$TARGET/$KB_INDEX_NAME" ]] || die "知识库索引为空：$src"
+  KB_INDEX=1
+  KB_INDEX_BYTES="$(stat -c %s "$TARGET/$KB_INDEX_NAME")"
+  KB_INDEX_SHA="$(sha256sum "$TARGET/$KB_INDEX_NAME" | awk '{print $1}')"
+  log "知识库索引已备份：$KB_INDEX_NAME（$(du -h "$TARGET/$KB_INDEX_NAME" | awk '{print $1}')，来源 $src）"
+}
+
 hsm_backup() {
   local enabled="$HSM_BACKUP" stage="" pass pin
   if [[ "$enabled" == "auto" ]]; then
@@ -343,6 +364,7 @@ if [[ "${BACKUP_GLOBALS:-0}" == "1" ]]; then
 fi
 
 hsm_backup
+kb_backup
 
 (
   cd "$TARGET"
@@ -350,6 +372,7 @@ hsm_backup
   [[ -f "${PLAIN_DUMP_NAME:-plain.dump}" ]] && SUM_FILES+=("${PLAIN_DUMP_NAME:-plain.dump}")
   [[ -f "${SECURE_DUMP_NAME:-secure.dump}" ]] && SUM_FILES+=("${SECURE_DUMP_NAME:-secure.dump}")
   [[ "$HSM_KEYS" == "1" && -f "$HSM_KEYS_FILE" ]] && SUM_FILES+=("$HSM_KEYS_FILE")
+  [[ "$KB_INDEX" == "1" && -f "$KB_INDEX_NAME" ]] && SUM_FILES+=("$KB_INDEX_NAME")
   ((${#SUM_FILES[@]} > 0)) || { echo "错误：没有可校验的文件" >&2; exit 1; }
   sha256sum "${SUM_FILES[@]}" > SHA256SUMS
 )
@@ -377,6 +400,10 @@ HSM_KEYS=$HSM_KEYS
 HSM_KEYS_FILE=$HSM_KEYS_FILE
 HSM_KEYS_SHA256=$HSM_KEYS_SHA
 HSM_TENANTS_SHA256=$HSM_TENANTS_SHA
+KB_INDEX=$KB_INDEX
+KB_INDEX_FILE=$KB_INDEX_NAME
+KB_INDEX_SHA256=$KB_INDEX_SHA
+KB_INDEX_BYTES=$KB_INDEX_BYTES
 CONSISTENCY=per-database MVCC snapshot; cross-database not atomic
 NOTE=secure dump needs HSM tenant keys to decrypt; HSM key archive is AES-256 encrypted
 EOF

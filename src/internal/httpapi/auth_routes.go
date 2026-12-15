@@ -75,6 +75,13 @@ func (a *API) RegisterAuthRoutes() {
 		}
 		return JSON(w, http.StatusOK, map[string]any{"revoked": true})
 	})
+	/* 用户操作上报（点击菜单/按钮、打开页面等）：3 分钟内有过操作则保持登录态不注销 */
+	a.Handle("POST /api/v1/auth/activity", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		if err := a.Auth.TouchActivity(r.Context(), p); err != nil {
+			return err
+		}
+		return JSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
 	a.Handle("GET /api/v1/me", "", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		var employeeName, personType *string
 		if p.EmployeeID != "" {

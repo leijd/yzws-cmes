@@ -32,6 +32,15 @@ async function refresh() {
   } catch { qrDataUrl.value = '' } finally { refreshing.value = false }
 }
 
+async function ensureActive() {
+  if (!point.value.trim()) return
+  try {
+    /* 票据仍有效就不刷新：避免自动刷新把员工刚扫的码置为 superseded */
+    const r = await api<{ active: boolean }>('/attendance/qr/current?point=' + encodeURIComponent(point.value.trim()), {}, { silent: true })
+    if (!r.active) await refresh()
+  } catch { /* 静默，下个周期再试 */ }
+}
+
 const recent = ref<any[]>([])
 async function loadRecent() {
   try {
@@ -43,13 +52,12 @@ async function loadRecent() {
 onMounted(() => {
   timer = setInterval(() => {
     remainSec.value = Math.max(0, Math.floor((expiresAt.value - Date.now() * 1000) / 1e6))
-    if (expiresAt.value && remainSec.value === 0) { qrDataUrl.value = ''; ticket.value = '' }
   }, 500)
   void loadRecent()
   recentTimer = setInterval(() => void loadRecent(), 10000)
-  /* 每 10 秒自动刷新二维码（防过期/防截图复用），也可点按钮手动刷新 */
+  /* 每 3 秒检查票据状态：过期或被使用后才刷新，保证 60 秒有效期内码不被自动作废 */
   if (point.value.trim()) void refresh()
-  autoTimer = setInterval(() => { if (point.value.trim()) void refresh() }, 10000)
+  autoTimer = setInterval(() => void ensureActive(), 3000)
 })
 onBeforeUnmount(() => { if (timer) clearInterval(timer); if (autoTimer) clearInterval(autoTimer); if (recentTimer) clearInterval(recentTimer) })
 </script>

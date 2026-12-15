@@ -1,0 +1,74 @@
+# 平台知识库语料清单（P0：文件索引）
+# 用法（仓库根目录）：
+#   kb/bin/kb.exe sync   -manifest kb/manifest.yaml
+#   kb/bin/kb.exe search "物料入库 没有权限"
+# 路径均相对仓库根目录；** 表示任意层级；同一文件命中多条规则时以靠前的规则为准。
+index: kb/.index/index.json
+
+exclude:
+  - "**/node_modules/**"
+  - "**/dist/**"
+  - "**/dist - 副本/**"
+  - "**/.git/**"
+  - "**/~$*"
+  - "src/config*.yaml"
+  - "backup/**"
+  - "db-backup/**"
+  # 旧版设计文档：已被 -003 取代，保留文件但不入库，避免检索到过时口径
+  - "doc/YZWS-MES-详细设计-v0.02.md"
+  - "doc/YZWS-MES-详细设计-v0.02-001.md"
+  - "doc/YZWS-MES-详细设计-v0.02-002.md"
+
+sources:
+  # ---- 设计 / 需求 / 测试文档 ----
+  - name: design
+    glob: "doc/*.md"
+    kind: design
+    audience: internal
+  # 全流程说明面向租户用户（说明书/知识库共用同一口径）
+  - name: flow-guide
+    glob: "doc/design/生产全流程说明.md"
+    kind: guide
+    audience: tenant
+  - name: design-tree
+    glob: "doc/design/**/*.md"
+    kind: design
+    audience: internal
+  - name: requirements
+    glob: "req/**"
+    kind: requirement
+    audience: internal
+  - name: test-docs
+    glob: "doc/test/*.md"
+    kind: testcase
+    audience: internal
+  - name: test-issues
+    glob: "wo/**"
+    kind: testcase
+    audience: internal
+
+  # ---- 产品内帮助（面向租户用户，P1 起迁入后端） ----
+  - name: web-help
+    glob: "src/web/src/help/*.ts"
+    kind: help
+    audience: tenant
+  - name: web-guides
+    glob: "src/web/src/guides.ts"
+    kind: guide
+    audience: tenant
+
+  # ---- 代码与数据库结构 ----
+  - name: backend-go
+    glob: "src/internal/**/*.go"
+    kind: code
+    audience: internal
+  - name: migrations
+    glob: "src/internal/database/migrations/*.sql"
+    kind: schema
+    audience: internal
+
+  # ---- 项目约定 ----
+  - name: agents
+    glob: "AGENTS.md"
+    kind: doc
+    audience: internal

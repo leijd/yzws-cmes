@@ -1571,8 +1571,9 @@ func createShipment(api *httpapi.API, w http.ResponseWriter, r *http.Request, p 
 			return err
 		}
 	}
+	/* 项目客户可为空（迁移 082 放开非空），shipment.customer_id 非空列用空串占位 */
 	var customer string
-	if err = dwQ(tx).QueryRow(r.Context(), "SELECT customer_id FROM project WHERE tenant_id=$1 AND id=$2", p.TenantID, in.ProjectID).Scan(&customer); err != nil {
+	if err = dwQ(tx).QueryRow(r.Context(), "SELECT COALESCE(customer_id,'') FROM project WHERE tenant_id=$1 AND id=$2", p.TenantID, in.ProjectID).Scan(&customer); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpapi.Error(400, "INVALID_PROJECT", "项目不存在")
 		}

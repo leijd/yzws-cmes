@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /* 外协管理（设计 4.25/5.14/6.8）：厂商档案、协作授权、委外单、受托加工、结算 五页签 */
 import { computed, onMounted, reactive, ref } from 'vue'
-import { api, formatTime } from '../api'
+import { api, formatTime, listAllProducts } from '../api'
 import { toastError, toastSuccess } from '../toast'
 import { usePermissions } from '../permissions'
 import { todayISO } from '../date'
@@ -35,9 +35,11 @@ function openPartner(item?: any) {
   partnerModal.value = true
 }
 async function savePartner() {
+  /* 按接口字段发送：POST 不接受 id/version，PATCH 不接受 code/partner_tenant_code（后端严格解码） */
+  const { id, version, code, name, partner_tenant_code, contact_name, contact_phone, address, qualification_note, remark } = partnerForm
   try {
-    if (partnerForm.id) await api(`/outsource/partners/${partnerForm.id}`, { method: 'PATCH', body: JSON.stringify(partnerForm) })
-    else await api('/outsource/partners', { method: 'POST', body: JSON.stringify(partnerForm) })
+    if (id) await api(`/outsource/partners/${id}`, { method: 'PATCH', body: JSON.stringify({ name, contact_name, contact_phone, address, qualification_note, remark, version }) })
+    else await api('/outsource/partners', { method: 'POST', body: JSON.stringify({ code, name, partner_tenant_code, contact_name, contact_phone, address, qualification_note, remark }) })
     toastSuccess('已保存'); partnerModal.value = false; await loadPartners()
   } catch { /* toast 已提示 */ }
 }
@@ -147,7 +149,7 @@ async function loadAssigned() { try { assigned.value = (await api<{ items: any[]
 async function loadIncoming() { try { incoming.value = (await api<{ items: any[] }>('/outsource/incoming')).items } catch { /* */ } }
 async function loadRefs() {
   try { customers.value = (await api<{ items: any[] }>('/customers')).items || [] } catch { customers.value = [] }
-  try { products.value = (await api<{ items: any[] }>('/products')).items || [] } catch { products.value = [] }
+  try { products.value = await listAllProducts() } catch { products.value = [] }
 }
 function openAccept(item: any) { Object.assign(acceptForm, { id: item.id, order_no: item.order_no, product_id: '', qty: item.total_qty, scope_note: '' }); acceptModal.value = true }
 async function doAccept() {

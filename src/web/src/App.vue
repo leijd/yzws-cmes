@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api } from './api'
+import { api, reportActivity } from './api'
 import { confirmLogout } from './session'
 import { setMoneyRegion } from './money'
 import { nav, defaultHiddenPaths } from './nav'
@@ -32,6 +32,20 @@ function toggleGroup(group: string) {
 }
 /* 导航中的权限问答 Bot：按当前登录角色给出对应知识库解答 */
 const helpBotOpen = ref(false)
+/* 合并助手（体验引导 + 问题助手）面板开关：由顶栏「助手」按钮控制 */
+const assistantOpen = ref(false)
+/* 体验助手隐藏状态：默认隐藏悬浮图标，从顶栏（桌面端）/ 右下角悬浮按钮（移动端）恢复。
+ * 键名带 v2：入口改为顶栏按钮后，旧版“显示悬浮球”的偏好不再沿用。 */
+const guideHiddenKey = 'clothp_assistant_hidden_v2'
+const guideAssistantHidden = ref(true)
+try {
+  // 未保存过偏好时保持默认隐藏；仅当用户明确打开过悬浮图标（存 '0'）才显示
+  const saved = localStorage.getItem(guideHiddenKey)
+  guideAssistantHidden.value = saved === null ? true : saved !== '0'
+} catch { /* ignore bad saved prefs */ }
+watch(guideAssistantHidden, value => {
+  try { localStorage.setItem(guideHiddenKey, value ? '1' : '0') } catch { /* ignore storage failure */ }
+})
 const isPlatformAdmin = computed(() => !!route.meta.platform || route.path.startsWith('/platform'))
 /* 仅平台管理页（/platform/tenants 等）提供浮动 Bot 入口；平台门户、登录页均不展示 */
 const showPlatformHelp = computed(() => !!route.meta.platform && !route.meta.public)
@@ -106,8 +120,6 @@ async function loadBranding() {
   }
 }
 
-watch(isLogin, () => { void loadPermissions(); void loadBranding(); void loadFactories(); void loadUiPrefs() }, { immediate: true })
-
 /* ===== 多制衣厂切换：名下多家厂时品牌区显示下拉，选择后换新会话并重载页面 ===== */
 const factories = ref<{ code: string; name: string; current?: boolean; kind?: string }[]>([])
 const currentFactoryCode = ref('')
@@ -120,14 +132,20 @@ async function loadFactories() {
     currentFactoryCode.value = factories.value.find(f => f.current)?.code || ''
   } catch { factories.value = [] }
 }
+/* 注意：immediate 会在 setup 期间同步执行回调，必须放在 factories 等被调用方引用的状态之后，
+ * 否则会在初始化前访问 const（ReferenceError: Cannot access 'factories' before initialization）。 */
+watch(isLogin, () => { void loadPermissions(); void loadBranding(); void loadFactories(); void loadUiPrefs() }, { immediate: true })
 const brandMenuOpen = ref(false)
 async function onFactoryChange(code: string) {
   brandMenuOpen.value = false
   if (!code || code === currentFactoryCode.value || switchingFactory.value) return
   switchingFactory.value = true
   try {
-    const r = await api<{ access_token: string }>('/auth/switch-tenant', { method: 'POST', body: JSON.stringify({ tenant_code: code, node_id: 'web-local' }) }, { silent: true })
+    const r = await api<{ access_token: string; refresh_token?: string }>('/auth/switch-tenant', { method: 'POST', body: JSON.stringify({ tenant_code: code, node_id: 'web-local' }) }, { silent: true })
     localStorage.setItem('clothp_access_token', r.access_token)
+    /* 新会话配套新的刷新令牌，沿用旧厂的刷新令牌会刷新回旧厂身份 */
+    if (r.refresh_token) localStorage.setItem('clothp_refresh_token', r.refresh_token)
+    else localStorage.removeItem('clothp_refresh_token')
     localStorage.removeItem('clothp_platform_access_token')
   } catch { /* 失败也重载，恢复原状 */ }
   location.reload()
@@ -187,15 +205,27 @@ function onReminderReviewed() { reminderDetailId.value = ''; void loadReminders(
 watch(isLogin, login => { if (!login) void loadReminders() })
 
 function onMaterialOutboundChanged() { void loadReminders() }
+/* 用户操作（点击菜单/按钮、键盘、触摸、滚动、切换页面）上报：检测窗口（默认 30 分钟）内有操作不注销 */
+function onUserActivity() { reportActivity() }
+watch(() => route.fullPath, () => { reportActivity() })
 onMounted(() => {
   window.addEventListener('clothp-branding-updated', onBrandingUpdated)
   window.addEventListener('clothp-material-outbound-changed', onMaterialOutboundChanged)
+  window.addEventListener('pointerdown', onUserActivity, true)
+  window.addEventListener('keydown', onUserActivity, true)
+  window.addEventListener('touchstart', onUserActivity, { capture: true, passive: true })
+  window.addEventListener('wheel', onUserActivity, { capture: true, passive: true })
+  reportActivity()
   void loadReminders()
   reminderTimer = setInterval(() => { void loadReminders() }, 30000)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('clothp-branding-updated', onBrandingUpdated)
   window.removeEventListener('clothp-material-outbound-changed', onMaterialOutboundChanged)
+  window.removeEventListener('pointerdown', onUserActivity, true)
+  window.removeEventListener('keydown', onUserActivity, true)
+  window.removeEventListener('touchstart', onUserActivity, true)
+  window.removeEventListener('wheel', onUserActivity, true)
   if (reminderTimer) clearInterval(reminderTimer)
 })
 </script>
@@ -231,26 +261,22 @@ onBeforeUnmount(() => {
           </RouterLink>
         </template>
       </nav>
-      <!-- 导航中的问题助手入口：平台管理员与制衣厂管理员排查「没有权限」 -->
-      <button class="help-bot-entry" title="问题助手" @click="helpBotOpen = !helpBotOpen">
-        <span class="hb-entry-icon">🤖</span><span v-if="!collapsed">问题助手</span>
-      </button>
     </aside>
     <header class="topbar">
       <button class="icon-button" @click="collapsed = !collapsed" aria-label="折叠菜单">☰</button>
       <div class="topbar-title">服装生产管理平台</div>
-      <div class="topbar-right"><span class="sync-dot"></span><span class="hide-mobile">中心节点 · 已连接</span><button class="reminder-button" title="查看提醒" @click="openReminders">✉ 提醒<span v-if="reminderUnread > 0" class="reminder-badge">{{ reminderUnread }}</span></button><button class="user-button" @click="logout" title="注销当前账号并返回登录页">{{ currentUserName || '当前用户' }} · 退出登录</button></div>
+      <div class="topbar-right"><span class="sync-dot"></span><span class="hide-mobile">中心节点 · 已连接</span><button class="icon-button assistant-toggle" title="助手" aria-label="打开助手" @click="assistantOpen = !assistantOpen">🤖</button><button class="reminder-button" title="查看提醒" @click="openReminders">✉ 提醒<span v-if="reminderUnread > 0" class="reminder-badge">{{ reminderUnread }}</span></button><button class="user-button" @click="logout" title="注销当前账号并返回登录页">{{ currentUserName || '当前用户' }} · 退出登录</button></div>
     </header>
     <main class="content" :class="{ 'fill-height': route.meta.fillHeight }"><router-view /></main>
     <nav class="mobile-nav">
       <RouterLink v-for="item in mobileNav" :key="item.path" :to="item.path" active-class="" exact-active-class="" :class="{ 'nav-active': isNavActive(item) }"><span>{{ item.icon }}</span>{{ item.label }}</RouterLink>
     </nav>
-    <!-- 体验助手：悬浮开关 + 分步操作引导（动画箭头），按当前用户权限过滤步骤 -->
-    <GuideAssistant :permissions="permissions" />
+    <!-- 合并助手（问题助手 + 体验引导）：入口为顶栏「助手」按钮，不再显示右下角悬浮图标 -->
+    <GuideAssistant v-model:hidden="guideAssistantHidden" v-model:open="assistantOpen" :permissions="permissions" :platform="isPlatformAdmin" :can-manage="canManageIdentity" />
   </div>
   <!-- 平台管理页为独立布局，单独提供右下角 Bot 入口；门户页/登录页不显示 -->
   <button v-if="showPlatformHelp && isLogin" class="help-bot-fab" title="问题助手" @click="helpBotOpen = !helpBotOpen">🤖 问题助手</button>
-  <HelpBot :open="helpBotOpen && (showPlatformHelp || !isLogin)" :platform="isPlatformAdmin" :can-manage="canManageIdentity" @close="helpBotOpen = false" />
+  <HelpBot :open="helpBotOpen && (showPlatformHelp || !isLogin)" :platform="isPlatformAdmin" :can-manage="canManageIdentity" @close="helpBotOpen = false" @navigate="p => { helpBotOpen = false; router.push(p) }" />
   <!-- 网页版提醒弹窗：点击顶栏「提醒」显示未读提醒列表，点详细查看请求信息 -->
   <ModalDialog v-if="reminderOpen" title="提醒消息" @close="reminderOpen = false">
     <div v-if="reminderError" class="notice error">{{ reminderError }}</div>
@@ -289,9 +315,11 @@ onBeforeUnmount(() => {
 .reminder-button{position:relative;border:1px solid #c7dcff;background:white;border-radius:8px;padding:6px 12px;color:#17255f;cursor:pointer;font-size:13px}
 .reminder-badge{display:inline-block;margin-left:6px;min-width:18px;padding:0 5px;border-radius:9px;background:#e11d48;color:#fff;font-size: 12px;line-height:18px;text-align:center}
 .nav-badge{display:inline-block;margin-left:auto;min-width:18px;padding:0 5px;border-radius:9px;background:#e11d48;color:#fff;font-size: 12px;line-height:18px;text-align:center}
-.help-bot-entry{position:sticky;bottom:0;width:100%;margin-top:18px;display:flex;align-items:center;gap:10px;border:1px solid rgba(255,255,255,.18);border-radius:10px;background:rgba(37,99,235,.28);color:#e8f0ff;padding:10px 12px;font-size:13px;text-align:left}
-.help-bot-entry:hover{background:rgba(37,99,235,.55)}
-.hb-entry-icon{font-size:16px;flex:none}
 .help-bot-fab{position:fixed;right:24px;bottom:24px;z-index:95;border:0;border-radius:999px;padding:11px 18px;background:linear-gradient(120deg,#102a56,#2563eb);color:#fff;font-size:13px;font-weight:600;box-shadow:0 10px 26px rgba(23,37,95,.28)}
 .help-bot-fab:hover{filter:brightness(1.1)}
+.guide-restore{font-size:16px}
+.guide-restore-fab{display:none}
+@media(max-width:760px){
+  .guide-restore-fab{display:grid;place-items:center;position:fixed;right:14px;bottom:76px;z-index:1200;width:44px;height:44px;border-radius:50%;border:1px solid #c7dcff;background:rgba(255,255,255,.92);box-shadow:0 8px 20px rgba(15,42,110,.18);font-size:19px}
+}
 </style>

@@ -355,7 +355,7 @@ onMounted(load)
     </div>
   </section>
 
-  <RelatedOrdersDialog v-if="relatedDialog" :source-type="'process_inspection'" :inspection-id="relatedDialog.inspectionId" :inspection-no="relatedDialog.inspectionNo" :kind="relatedDialog.kind" @close="relatedDialog=null" />
+  <RelatedOrdersDialog v-if="relatedDialog" :source-type="'process_inspection'" :inspection-id="relatedDialog.inspectionId" :inspection-no="relatedDialog.inspectionNo" :kind="relatedDialog.kind" @close="relatedDialog=null" @changed="load" />
 
   <ModalDialog v-if="modal" title="新增过程巡检" :width="modalWidth" bodyClass="inspection-modal" @close="modal = false">
     <div v-if="error" class="notice error">{{ error }}</div>

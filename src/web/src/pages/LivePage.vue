@@ -21,6 +21,14 @@ const orgOptions = ref<any[]>([])
 const employeeOptions = ref<{ value: string; label: string }[]>([])
 const selectedRoomID = ref('')
 
+/* 实时当前时间水印（每秒刷新，叠加在各直播/回放/开播视频通道画面上） */
+function formatClockNow(d = new Date()) {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+const nowClockText = ref(formatClockNow())
+let clockTimer: number | undefined
+
 async function loadRooms() {
   loading.value = true
   try {
@@ -87,10 +95,19 @@ const plainWatchers = computed(() => roomForm.watchers.filter(id => !employeeOpt
 /* ===== 场次列表 ===== */
 const sessions = ref<any[]>([])
 const selectedIDs = ref<string[]>([])
+const storage = ref<{ used_mb: number; quota_mb: number; percent: number; used_bytes: number; quota_bytes: number }>({ used_mb: 0, quota_mb: 1024, percent: 0, used_bytes: 0, quota_bytes: 0 })
+async function loadStorage() {
+  try { storage.value = await api<any>('/live/storage', {}, { silent: true }) } catch { /* */ }
+}
 async function loadSessions() {
   selectedIDs.value = []
+  void loadStorage()
   if (!selectedRoomID.value) { sessions.value = []; return }
   try { sessions.value = (await api<{ items: any[] }>(`/live/rooms/${selectedRoomID.value}/sessions`)).items } catch { sessions.value = [] }
+}
+function fmtMB(mb?: number) {
+  const v = Number(mb || 0)
+  return v >= 1 ? `${v.toFixed(1)} MB` : `${Math.round(v * 1024)} KB`
 }
 const allSelected = computed(() => sessions.value.length > 0 && selectedIDs.value.length >= sessions.value.length)
 function toggleSelectAll(e: Event) {
@@ -307,6 +324,19 @@ function canvasBlob(video: HTMLVideoElement, maxW: number, quality: number): Pro
     const ctx = canvas.getContext('2d')
     if (!ctx) { resolve(null); return }
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+    // 在推送帧/照片右上角叠加当前时间水印
+    const ts = formatClockNow()
+    const fontSize = Math.max(12, Math.round(canvas.width * 0.022))
+    ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`
+    const padX = Math.round(fontSize * 0.6), padY = Math.round(fontSize * 0.35)
+    const tw = ctx.measureText(ts).width
+    const boxW = tw + padX * 2, boxH = fontSize + padY * 2
+    const boxX = Math.max(6, canvas.width - boxW - 10), boxY = 10
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.68)'
+    ctx.fillRect(boxX, boxY, boxW, boxH)
+    ctx.fillStyle = '#ffffff'
+    ctx.textBaseline = 'top'
+    ctx.fillText(ts, boxX + padX, boxY + padY)
     canvas.toBlob(b => resolve(b), 'image/jpeg', quality)
   })
 }
@@ -390,8 +420,11 @@ async function endSessionNow(s: any) {
   try { await api(`/live/sessions/${s.id}/end`, { method: 'POST', body: JSON.stringify({ seal: false }) }); toastSuccess('已结束'); await loadRooms() } catch { /* */ }
 }
 
-onMounted(() => { void loadRooms(); void loadOrgs(); void loadEmployees() })
-onBeforeUnmount(() => { destroyFlv(); eventSource?.close(); window.clearInterval(mediaTimer); window.clearInterval(pubFrameTimer); pubStream?.getTracks().forEach(t => t.stop()) })
+onMounted(() => {
+  clockTimer = window.setInterval(() => { nowClockText.value = formatClockNow() }, 1000)
+  void loadRooms(); void loadOrgs(); void loadEmployees()
+})
+onBeforeUnmount(() => { window.clearInterval(clockTimer); destroyFlv(); eventSource?.close(); window.clearInterval(mediaTimer); window.clearInterval(pubFrameTimer); pubStream?.getTracks().forEach(t => t.stop()) })
 </script>
 
 <template>
@@ -405,8 +438,19 @@ onBeforeUnmount(() => { destroyFlv(); eventSource?.close(); window.clearInterval
       </div>
     </header>
 
-    <div class="live-layout">
-      <!-- 直播间列表 -->
+    <!-- 内容存储用量（视频+照片+封存证据，上限 1GB） -->
+    <div class="storage-bar">
+      <span class="storage-label">内容存储</span>
+      <div class="storage-track">
+        <div class="storage-fill" :class="{ warn: storage.percent >= 80, full: storage.percent >= 100 }" :style="{ width: Math.min(100, storage.percent) + '%' }"></div>
+      </div>
+      <span class="storage-text">
+        {{ fmtMB(storage.used_mb) }} / {{ Math.round(storage.quota_mb) }} MB（{{ storage.percent }}%）
+        <em v-if="storage.percent >= 80" class="storage-hint">接近上限，请删除历史场次释放空间</em>
+      </span>
+    </div>
+
+    <div class="live-layout"><!-- 直播间列表 -->
       <div class="card room-list">
         <FilterSelect v-model="selectedRoomID" :options="roomOptions" @update:model-value="loadSessions" />
         <div v-for="r in rooms" :key="r.id" class="room-item" :class="{ active: r.id === selectedRoomID }" @click="selectedRoomID = r.id; loadSessions()">
@@ -437,7 +481,7 @@ onBeforeUnmount(() => { destroyFlv(); eventSource?.close(); window.clearInterval
           <button class="button secondary text-danger" :disabled="!selectedIDs.length" @click="batchDeleteSessions">批量删除{{ selectedIDs.length ? ` (${selectedIDs.length})` : '' }}</button>
           <button class="button secondary" @click="loadSessions">刷新场次</button>
         </div>
-        <div class="table-wrap"><table><thead><tr><th style="width:36px"><input type="checkbox" :checked="allSelected" @change="toggleSelectAll" title="全选"></th><th>场次</th><th>主播</th><th>关联单据</th><th>开始时间</th><th>时长</th><th>状态</th><th>观众</th><th>操作</th></tr></thead>
+        <div class="table-wrap"><table><thead><tr><th style="width:36px"><input type="checkbox" :checked="allSelected" @change="toggleSelectAll" title="全选"></th><th>场次</th><th>主播</th><th>关联单据</th><th>开始时间</th><th>时长</th><th>占用空间</th><th>状态</th><th>观众</th><th>操作</th></tr></thead>
           <tbody><tr v-for="s in sessions" :key="s.id">
             <td><input type="checkbox" :checked="selectedIDs.includes(s.id)" @change="toggleSelectOne(s.id, ($event.target as HTMLInputElement).checked)"></td>
             <td><strong>{{ s.title || '—' }}</strong><div v-if="s.status === 'live' && s.publisher_online" class="text-muted">主播在线</div><div v-else-if="s.status === 'live'" class="text-muted">主播暂离线</div></td>
@@ -445,6 +489,7 @@ onBeforeUnmount(() => { destroyFlv(); eventSource?.close(); window.clearInterval
             <td>{{ s.biz_type ? `${s.biz_type}${s.biz_id ? ' · ' + s.biz_id : ''}` : '—' }}</td>
             <td>{{ formatTime(s.started_at) }}</td>
             <td>{{ sessionDuration(s) }}</td>
+            <td><strong>{{ fmtMB(s.size_mb) }}</strong><div v-if="s.evidence_clip_id" class="text-muted">含封存证据</div></td>
             <td><span class="status" :class="s.status === 'live' ? 'active' : 'disabled'">{{ s.status === 'live' ? '直播中' : '已结束' }}</span></td>
             <td>{{ s.viewer_count || 0 }}</td>
             <td>
@@ -492,17 +537,23 @@ onBeforeUnmount(() => { destroyFlv(); eventSource?.close(); window.clearInterval
       </div>
       <p v-if="watch.error" class="text-danger">{{ watch.error }}</p>
       <div class="watch-main">
-        <div class="watch-screen watch-screen-rel">
-          <video v-if="watch.flvUrl && watch.status === 'live' && !flvFailed" ref="flvVideoRef" class="live-img" muted autoplay playsinline controls @playing="onFlvPlaying" @canplay="onFlvPlaying" />
-          <div v-if="flvWaiting && watch.status === 'live'" class="flv-waiting">等待主播推送画面…（手机端推流开始后这里会出画面）</div>
-          <img v-else-if="watch.streamUrl && watch.status === 'live'" :src="watch.streamUrl" class="live-img" alt="直播画面">
-          <img v-else-if="watch.frameUrl" :src="watch.frameUrl" class="live-img" alt="直播画面（最后一帧）">
-          <div v-else class="live-placeholder">等待主播画面…</div>
+        <div class="watch-screen">
+          <div class="video-channel-wrap">
+            <span class="video-clock-osd">{{ nowClockText }}</span>
+            <video v-if="watch.flvUrl && watch.status === 'live' && !flvFailed" ref="flvVideoRef" class="live-img" muted autoplay playsinline controls @playing="onFlvPlaying" @canplay="onFlvPlaying" />
+            <div v-if="flvWaiting && watch.status === 'live'" class="flv-waiting">等待主播推送画面…（手机端推流开始后这里会出画面）</div>
+            <img v-else-if="watch.streamUrl && watch.status === 'live'" :src="watch.streamUrl" class="live-img" alt="直播画面">
+            <img v-else-if="watch.frameUrl" :src="watch.frameUrl" class="live-img" alt="直播画面（最后一帧）">
+            <div v-else class="live-placeholder">等待主播画面…</div>
+          </div>
           <div class="watch-segbar">
             <span>视频流回放（按分片顺序播放）</span>
             <button class="button secondary" :disabled="!segments.length" @click="segIndex = segments.length - 1">跳到最新分片</button>
           </div>
-          <video v-if="segSrc" :key="segKey" class="live-video" :src="segSrc" controls autoplay muted playsinline @ended="onSegmentEnded" />
+          <div v-if="segSrc" class="video-channel-wrap" style="margin-top:8px">
+            <span class="video-clock-osd">{{ nowClockText }}</span>
+            <video :key="segKey" class="live-video" style="margin-top:0" :src="segSrc" controls autoplay muted playsinline @ended="onSegmentEnded" />
+          </div>
           <p v-else class="text-muted">暂无视频分片（主播开播约 6 秒后出现第一片）</p>
         </div>
         <div class="watch-side">
@@ -532,7 +583,10 @@ onBeforeUnmount(() => { destroyFlv(); eventSource?.close(); window.clearInterval
         <div class="field full"><label style="display:flex;align-items:center;gap:6px"><input type="checkbox" v-model="pubForm.seal">结束时把视频分片拼接封存为证据</label></div>
       </div>
       <div class="pub-preview">
-        <video ref="pubVideo" class="pub-video" autoplay muted playsinline />
+        <div class="video-channel-wrap">
+          <span class="video-clock-osd">{{ nowClockText }}</span>
+          <video ref="pubVideo" class="pub-video" autoplay muted playsinline />
+        </div>
         <p class="text-muted">手机浏览器打开本页同样可开播（摄像头向后）。需 HTTPS 或 others 安全环境。</p>
       </div>
       <p v-if="pubStatus" class="pub-status">{{ pubStatus }}</p>
@@ -548,7 +602,14 @@ onBeforeUnmount(() => { destroyFlv(); eventSource?.close(); window.clearInterval
 
 <style scoped>
 .live-layout { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
-@media (max-width: 900px) { .live-layout { grid-template-columns: 1fr; } }
+.storage-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; padding: 10px 14px; background: #fff; border: 1px solid #e5e9f2; border-radius: 10px; }
+.storage-label { font-size: 13px; font-weight: 600; color: #334155; white-space: nowrap; }
+.storage-track { flex: 1; height: 8px; background: #eef2f7; border-radius: 999px; overflow: hidden; }
+.storage-fill { height: 100%; background: linear-gradient(90deg, #2f6bff, #06b6d4); transition: width .3s; }
+.storage-fill.warn { background: linear-gradient(90deg, #f59e0b, #f97316); }
+.storage-fill.full { background: linear-gradient(90deg, #dc2626, #ef4444); }
+.storage-text { font-size: 12px; color: #475569; white-space: nowrap; }
+.storage-hint { color: #dc2626; font-style: normal; margin-left: 6px; }@media (max-width: 900px) { .live-layout { grid-template-columns: 1fr; } }
 .room-list { display: flex; flex-direction: column; gap: 8px; }
 .room-item { border: 1px solid #e5e9f2; border-radius: 10px; padding: 10px 12px; cursor: pointer; }
 .room-item.active { border-color: #2f6bff; background: #f4f8ff; }
@@ -565,7 +626,8 @@ onBeforeUnmount(() => { destroyFlv(); eventSource?.close(); window.clearInterval
 .live-img { aspect-ratio: 16/9; object-fit: contain; }
 .live-video { margin-top: 8px; }
 .live-placeholder { aspect-ratio: 16/9; display: flex; align-items: center; justify-content: center; color: #94a3b8; background: #0f172a; border-radius: 10px; }
-.watch-screen-rel { position: relative; }
+.video-channel-wrap { position: relative; width: 100%; }
+.video-clock-osd { position: absolute; top: 10px; right: 12px; z-index: 5; padding: 3px 10px; border-radius: 6px; background: rgba(15, 23, 42, 0.72); color: #ffffff; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; font-weight: 600; letter-spacing: 0.5px; pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8); }
 .flv-waiting { position: absolute; left: 12px; right: 12px; bottom: 12px; background: rgba(15,23,42,.82); color: #e2e8f0; font-size: 13px; border-radius: 8px; padding: 8px 12px; pointer-events: none; }
 .watch-segbar { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 13px; }
 .photo-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 12px; }

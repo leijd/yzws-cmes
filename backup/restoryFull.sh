@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# restoryFull.sh —— 用 backupFull.sh 的备份包恢复明文库 + 密文库（Linux）。
+# restoryFull.sh —— 用 backupFull.sh 的备份包恢复明文库 + 密文库 + 知识库索引（Linux）。
 #
 # 用法：
 #   ./restoryFull.sh <备份目录>             # 目录含 manifest.txt/SHA256SUMS/*.dump
@@ -187,6 +187,9 @@ GLOBALS_MARK="$(mval GLOBALS)"
 HSM_KEYS_MARK="$(mval HSM_KEYS)"
 HSM_KEYS_FILE="$(mval HSM_KEYS_FILE)"
 HSM_KEYS_SHA_EXPECTED="$(mval HSM_KEYS_SHA256)"
+KB_INDEX_MARK="$(mval KB_INDEX)"
+KB_INDEX_FILE="$(mval KB_INDEX_FILE)"
+KB_INDEX_SHA_EXPECTED="$(mval KB_INDEX_SHA256)"
 [[ -n "$PLAIN_DB" && -n "$SECURE_DB" && -n "$PLAIN_DUMP" && -n "$SECURE_DUMP" ]] || die "manifest.txt 缺少必要字段"
 TARGET_PLAIN="${TARGET_PLAIN:-$PLAIN_DB}"
 TARGET_SECURE="${TARGET_SECURE:-$SECURE_DB}"
@@ -208,6 +211,16 @@ if [[ "$HSM_KEYS_MARK" == "1" ]]; then
   echo "HSM 密钥包 : $HSM_KEYS_FILE（已校验，需离线口令解密）"
 else
   echo "HSM 密钥包 : 缺失（警告：密文库历史数据无法独立解密）" >&2
+fi
+if [[ "$KB_INDEX_MARK" == "1" ]]; then
+  [[ -n "$KB_INDEX_FILE" && "$KB_INDEX_FILE" =~ ^[A-Za-z0-9._-]+$ && -f "$SRC/$KB_INDEX_FILE" ]] \
+    || die "manifest 声明知识库索引但文件缺失或名称非法"
+  KB_INDEX_SHA_ACTUAL="$(sha256sum "$SRC/$KB_INDEX_FILE" | awk '{print $1}')"
+  [[ -z "$KB_INDEX_SHA_EXPECTED" || "$KB_INDEX_SHA_EXPECTED" == "$KB_INDEX_SHA_ACTUAL" ]] \
+    || die "知识库索引 SHA-256 不匹配"
+  echo "知识库索引 : $KB_INDEX_FILE（已校验）"
+else
+  echo "知识库索引 : 未包含（跳过）"
 fi
 
 echo "------------------------------------------------------------"
@@ -277,12 +290,23 @@ echo "恢复后校验："
 check_db "$TARGET_PLAIN"
 check_db "$TARGET_SECURE"
 
+if [[ "$KB_INDEX_MARK" == "1" ]]; then
+  KB_TARGET="${KB_INDEX_TARGET:-$REPO/kb-index.json}"
+  mkdir -p "$(dirname "$KB_TARGET")"
+  tmp_kb="$KB_TARGET.tmp.$$"
+  cp -- "$SRC/$KB_INDEX_FILE" "$tmp_kb" || die "恢复知识库索引失败：$KB_TARGET"
+  chmod 644 "$tmp_kb" 2>/dev/null || true
+  mv -f -- "$tmp_kb" "$KB_TARGET" || { rm -f -- "$tmp_kb"; die "恢复知识库索引失败：$KB_TARGET"; }
+  echo "知识库索引已恢复：$KB_TARGET"
+fi
+
 cat >&2 <<'EOF'
 ------------------------------------------------------------
 恢复完成。密文库数据仍是密文，务必确认：
   1) HSM 服务已启动且可访问（/healthz、X-API-Key 有效）；
   2) 若备份包含 hsm-keys.tar.gz.enc，先用离线保管的口令解密并恢复
      tenants.json + token 目录 + PIN；否则密文字段无法解密，业务报 KEY_UNAVAILABLE。
-建议随后启动服务并做登录、员工档案解密、报工等冒烟验证。
+若恢复了知识库索引，在线平台恢复会自动重新加载；脚本恢复时请重启服务或调用重载。
+建议随后启动服务并做登录、员工档案解密、报工、知识库检索等冒烟验证。
 ------------------------------------------------------------
 EOF

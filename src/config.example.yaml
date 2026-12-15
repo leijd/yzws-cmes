@@ -21,6 +21,10 @@ storage:
 
 security:
   access_token_minutes: 120
+  # 访问令牌过期检测时，窗口内有过操作则换发新访问令牌并延长的有效期（分钟）
+  access_token_extension_minutes: 30
+  # 访问令牌活跃检测间隔（分钟，默认 30）：每次检测窗口内有过操作不注销，超过窗口无操作才注销
+  access_token_check_minutes: 30
   offline_session_hours: 168
 
 # ===== 全局限流（当前云服务器单实例口径：进程内滚动窗口计数，重启清零；健康检查豁免）=====
@@ -121,3 +125,22 @@ crypto:
 #       extra:
 #         sign_name: 一智万商
 #         template_code: SMS_123456
+
+# ===== AI（知识库问答 / 多提供方混合）=====
+# Key 只从环境变量读取，不要写在这里。
+# OPENROUTER_API_KEY（支持 _2.._9 多 Key 轮换）、ARK_API_KEY（火山方舟）
+# ai:
+#   timeout_ms: 60000
+#   api_key_env: OPENROUTER_API_KEY
+#   providers:                      # 顺序即优先级：前一个不可用时自动降级到下一个
+#     - name: openrouter
+#       base_url: https://openrouter.ai/api/v1
+#       api_key_env: OPENROUTER_API_KEY
+#       models:
+#         - nvidia/nemotron-3-ultra-550b-a55b:free
+#         - z-ai/glm-5.3:free
+#     - name: volc                    # 火山方舟（OpenAI 兼容）
+#       base_url: https://ark.cn-beijing.volces.com/api/v3
+#       api_key_env: ARK_API_KEY
+#       models:
+#         - glm-5-3-flash-260828

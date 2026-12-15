@@ -568,7 +568,7 @@ async function resumeTrialSession() {
       silent: true,
       skipAuthRedirect: true,
     });
-    await finishLogin(enter.access_token);
+    await finishLogin(enter.access_token, enter.refresh_token);
   } catch (e) {
     const err = e as Error & { code?: string };
     if (err.code === "PASSWORD_REQUIRED") {
@@ -593,8 +593,8 @@ async function resumeTrialSession() {
   }
 }
 
-async function finishLogin(accessToken: string) {
-  setToken(accessToken);
+async function finishLogin(accessToken: string, refreshToken?: string) {
+  setToken(accessToken, refreshToken);
   await Promise.all([auth.fetchMe(), auth.fetchPermissions()]);
   /* 与网页版一致：先落到「制衣厂门户」，再由门户进入工作台 */
   uni.reLaunch({ url: "/pages/portal/home" });
@@ -744,7 +744,7 @@ async function enterTenant(t: LoginTenant, pwd = "") {
         skipAuthRedirect: true,
       });
     }
-    await finishLogin(res.access_token);
+    await finishLogin(res.access_token, res.refresh_token);
   } catch (e) {
     const err = e as Error & { code?: string };
     if (err.code === "PASSWORD_REQUIRED") {

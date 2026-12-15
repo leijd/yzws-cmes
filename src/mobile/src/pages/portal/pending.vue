@@ -273,13 +273,13 @@ async function enter() {
   if (!s?.entry_token) return;
   uni.showLoading({ title: "进入工作台…", mask: true });
   try {
-    const res = await request<{ access_token: string; entry_token?: string }>("/public/trial-enter", {
+    const res = await request<{ access_token: string; refresh_token?: string; entry_token?: string }>("/public/trial-enter", {
       method: "POST",
       data: { entry_token: s.entry_token, node_id: "mobile-app" },
       silent: true,
       skipAuthRedirect: true,
     });
-    setToken(res.access_token);
+    setToken(res.access_token, res.refresh_token);
     if (res.entry_token) {
       uni.setStorageSync(SESSION_KEY, { ...s, entry_token: res.entry_token });
     }

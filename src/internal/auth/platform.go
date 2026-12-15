@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -17,6 +18,8 @@ type PlatformPrincipal struct {
 	// Role: super=平台管理员（全部权限）；assistant=辅助人员（按 Permissions 分配）
 	Role        string
 	Permissions map[string]bool
+	/* RenewedAccessToken 访问令牌过期但检测窗口内有操作时签发的新令牌（响应头 X-Access-Token 下发） */
+	RenewedAccessToken string
 }
 
 type PlatformLoginInput struct {
@@ -56,14 +59,10 @@ func (s *Service) PlatformLogin(ctx context.Context, input PlatformLoginInput) (
 	}
 	sessionID := platform.ID()
 	expiresAt := time.Now().Add(s.accessTokenTTL)
-	if _, err := s.dbw.Exec(ctx, "INSERT INTO platform_session(id,admin_id,expires_at,created_at) VALUES($1,$2,$3,$4)", sessionID, adminID, expiresAt.UnixMicro(), platform.Now()); err != nil {
+	if _, err := s.dbw.Exec(ctx, "INSERT INTO platform_session(id,admin_id,expires_at,created_at,last_active_at) VALUES($1,$2,$3,$4,$4)", sessionID, adminID, expiresAt.UnixMicro(), platform.Now()); err != nil {
 		return nil, err
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims{
-		SessionID: sessionID, Platform: true,
-		RegisteredClaims: jwt.RegisteredClaims{ID: platform.ID(), Issuer: "clothp-platform", Subject: adminID, ExpiresAt: jwt.NewNumericDate(expiresAt), IssuedAt: jwt.NewNumericDate(time.Now())},
-	})
-	accessToken, err := token.SignedString(s.secret)
+	accessToken, err := s.platformAccessToken(adminID, sessionID, expiresAt)
 	if err != nil {
 		return nil, err
 	}
@@ -73,6 +72,14 @@ func (s *Service) PlatformLogin(ctx context.Context, input PlatformLoginInput) (
 		"admin":   map[string]any{"id": adminID, "login_name": input.LoginName, "role": role, "name": name, "permissions": permissions},
 		"session": map[string]any{"id": sessionID},
 	}, nil
+}
+
+func (s *Service) platformAccessToken(adminID, sessionID string, expiresAt time.Time) (string, error) {
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims{
+		SessionID: sessionID, Platform: true,
+		RegisteredClaims: jwt.RegisteredClaims{ID: platform.ID(), Issuer: "clothp-platform", Subject: adminID, ExpiresAt: jwt.NewNumericDate(expiresAt), IssuedAt: jwt.NewNumericDate(time.Now())},
+	})
+	return token.SignedString(s.secret)
 }
 
 // loadPlatformPermissions：super 全量放行（返回空集，由网关按角色判断）；assistant 按分配权限点加载。
@@ -107,8 +114,13 @@ func (s *Service) AuthenticatePlatformRequest(r *http.Request) (PlatformPrincipa
 		}
 		return s.secret, nil
 	})
-	if err != nil || !token.Valid {
-		return PlatformPrincipal{}, ErrUnauthenticated
+	tokenExpired := false
+	if err != nil {
+		/* 访问令牌到固定有效期时先不直接判失效：由会话最近操作时间决定是否续期/换发 */
+		if !errors.Is(err, jwt.ErrTokenExpired) || token == nil {
+			return PlatformPrincipal{}, ErrUnauthenticated
+		}
+		tokenExpired = true
 	}
 	claims, ok := token.Claims.(*claims)
 	if !ok || !claims.Platform {
@@ -116,10 +128,29 @@ func (s *Service) AuthenticatePlatformRequest(r *http.Request) (PlatformPrincipa
 	}
 	var principal PlatformPrincipal
 	var revokedAt *int64
+	var lastActive int64
 	var status, role string
-	err = s.db.QueryRow(r.Context(), `SELECT a.id,a.login_name,a.status,a.role,s.revoked_at FROM platform_session s JOIN platform_admin a ON a.id=s.admin_id WHERE s.id=$1 AND a.id=$2`, claims.SessionID, claims.Subject).Scan(&principal.AdminID, &principal.LoginName, &status, &role, &revokedAt)
+	err = s.db.QueryRow(r.Context(), `SELECT a.id,a.login_name,a.status,a.role,s.revoked_at,COALESCE(s.last_active_at,0) FROM platform_session s JOIN platform_admin a ON a.id=s.admin_id WHERE s.id=$1 AND a.id=$2`, claims.SessionID, claims.Subject).Scan(&principal.AdminID, &principal.LoginName, &status, &role, &revokedAt, &lastActive)
 	if err != nil || revokedAt != nil || status != "active" {
 		return PlatformPrincipal{}, ErrUnauthenticated
+	}
+	now := platform.Now()
+	if lastActive <= 0 {
+		lastActive = now
+	}
+	if now-lastActive > s.accessTokenCheckTTL.Microseconds() {
+		_, _ = s.dbw.Exec(r.Context(), `UPDATE platform_session SET revoked_at=$1 WHERE id=$2 AND admin_id=$3 AND revoked_at IS NULL`, now, claims.SessionID, claims.Subject)
+		return PlatformPrincipal{}, ErrUnauthenticated
+	}
+	_, _ = s.dbw.Exec(r.Context(), `UPDATE platform_session SET last_active_at=$1 WHERE id=$2 AND admin_id=$3 AND (last_active_at IS NULL OR last_active_at < $1 - 5000000)`, now, claims.SessionID, claims.Subject)
+	/* 访问令牌已过期但检测窗口内有操作：换发新令牌并延长会话过期期限 */
+	if tokenExpired {
+		newExpiresAt := time.Now().Add(s.accessTokenExtensionTTL)
+		if renewed, err := s.platformAccessToken(principal.AdminID, claims.SessionID, newExpiresAt); err == nil {
+			principal.RenewedAccessToken = renewed
+			_, _ = s.dbw.Exec(r.Context(), `UPDATE platform_session SET expires_at=$1 WHERE id=$2 AND admin_id=$3`,
+				newExpiresAt.UnixMicro(), claims.SessionID, claims.Subject)
+		}
 	}
 	principal.SessionID = claims.SessionID
 	principal.Role = role

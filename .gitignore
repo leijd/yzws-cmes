@@ -6,6 +6,9 @@ src/web/tsconfig.tsbuildinfo
 src/mobile/node_modules/
 src/mobile/dist/
 src/mobile/dist-new/
+src/mobile/dist - 副本/
+src/mobile/.hbuilderx/
+export-rpt/
 src/server
 src/server.exe
 *.exe
@@ -52,6 +55,10 @@ req/~$*
 
 # ===== 本地下载的第三方 HSM 参考资料（含 PIN/压缩包，勿入库） =====
 softhsm-2.6-go/
+
+# ===== 知识库索引产物（可由 kb sync 重建） =====
+kb/.index/
+kb/bin/
 
 # ===== IDE / 系统 =====
 .codebuddy/

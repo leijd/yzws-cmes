@@ -9,10 +9,18 @@
       <text class="muted">主播 {{ hostName || '—' }} · {{ status === 'live' ? (publisherOnline ? '推流中' : '主播暂未推送画面') : '可观看分片回放' }}</text>
 
       <!-- 实时画面：App 端 .vue 的 <live-player> 是空壳，必须用 <video :is-live="true"> 调原生 VideoPlayer 播放 RTMP 直播流；失败回退帧轮询 -->
-      <video v-if="livePlayerUrl" class="live-frame" :src="livePlayerUrl" :is-live="true" :autoplay="true" :controls="true" @error="onLivePlayerError" />
-      <image v-else-if="frameSrc && frameOk" class="live-frame" :src="frameSrc" mode="aspectFit" @error="onFrameError" />
-      <view v-else class="live-placeholder">
-        <text>{{ status === 'live' ? '等待主播画面…' : '直播已结束，下方视频分片可回放' }}</text>
+      <view class="video-channel-wrap">
+        <video v-if="livePlayerUrl" class="live-frame" :src="livePlayerUrl" :is-live="true" :autoplay="true" :controls="true" @error="onLivePlayerError">
+          <cover-view class="video-clock-osd">{{ nowClockText }}</cover-view>
+        </video>
+        <view v-else-if="frameSrc && frameOk" class="frame-box">
+          <image class="live-frame" :src="frameSrc" mode="aspectFit" @error="onFrameError" />
+          <text class="video-clock-osd">{{ nowClockText }}</text>
+        </view>
+        <view v-else class="live-placeholder">
+          <text class="video-clock-osd">{{ nowClockText }}</text>
+          <text>{{ status === 'live' ? '等待主播画面…' : '直播已结束，下方视频分片可回放' }}</text>
+        </view>
       </view>
     </view>
 
@@ -21,7 +29,11 @@
         <text class="section-title" style="margin:0">视频回放（分片顺序播放）</text>
         <button class="btn btn-outline btn-sm" :disabled="!segments.length" @click="followLatest">跟到最新</button>
       </view>
-      <video v-if="currentVideoUrl" class="live-video" :src="currentVideoUrl" controls autoplay playsinline @ended="onVideoEnded" />
+      <view v-if="currentVideoUrl" class="video-channel-wrap">
+        <video class="live-video" :src="currentVideoUrl" controls autoplay playsinline @ended="onVideoEnded">
+          <cover-view class="video-clock-osd">{{ nowClockText }}</cover-view>
+        </video>
+      </view>
       <view v-else class="empty">暂无视频分片（主播开播约 6 秒后出现）</view>
       <view class="seg-row" v-if="segments.length">
         <text v-for="(sg, i) in segments" :key="sg.seq" class="seg-chip" :class="{ active: i === segIndex }" @click="segIndex = i">片{{ sg.seq }}</text>
@@ -68,6 +80,13 @@ const segIndex = ref(-1);
 
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let frameTimer: ReturnType<typeof setInterval> | undefined;
+let clockTimer: ReturnType<typeof setInterval> | undefined;
+
+function formatClockNow(d = new Date()) {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+const nowClockText = ref(formatClockNow());
 
 const livePlayerError = ref(false);
 /* SRS RTMP 直拉地址（仅直播中且未报错时使用；报错后回退到帧轮询） */
@@ -162,8 +181,12 @@ async function init() {
 onLoad((options: any) => {
   sessionID.value = options?.session_id || "";
 });
-onMounted(init);
+onMounted(() => {
+  clockTimer = setInterval(() => { nowClockText.value = formatClockNow(); }, 1000);
+  void init();
+});
 onUnmounted(() => {
+  if (clockTimer) clearInterval(clockTimer);
   if (pollTimer) clearInterval(pollTimer);
   if (frameTimer) clearInterval(frameTimer);
 });
@@ -181,9 +204,12 @@ onUnmounted(() => {
 .tag { font-size: 22rpx; padding: 4rpx 16rpx; border-radius: 999rpx; }
 .tag-red { background: #fee2e2; color: #dc2626; font-weight: 700; }
 .tag-gray { background: #f1f5f9; color: #64748b; }
-.live-frame { width: 100%; height: 420rpx; background: #0f172a; border-radius: 12rpx; margin-top: 16rpx; }
-.live-placeholder { height: 240rpx; display: flex; align-items: center; justify-content: center; color: #94a3b8; background: #0f172a; border-radius: 12rpx; margin-top: 16rpx; font-size: 26rpx; }
-.live-video { width: 100%; height: 420rpx; border-radius: 12rpx; margin-top: 16rpx; background: #000; }
+.live-frame { width: 100%; height: 420rpx; background: #0f172a; border-radius: 12rpx; margin-top: 16rpx; position: relative; }
+.live-placeholder { height: 240rpx; display: flex; align-items: center; justify-content: center; color: #94a3b8; background: #0f172a; border-radius: 12rpx; margin-top: 16rpx; font-size: 26rpx; position: relative; }
+.live-video { width: 100%; height: 420rpx; border-radius: 12rpx; margin-top: 16rpx; background: #000; position: relative; }
+.video-channel-wrap { position: relative; width: 100%; }
+.frame-box { position: relative; width: 100%; }
+.video-clock-osd { position: absolute; top: 28rpx; right: 20rpx; z-index: 9; padding: 6rpx 16rpx; border-radius: 8rpx; background: rgba(15, 23, 42, 0.72); color: #ffffff; font-size: 22rpx; font-weight: 600; }
 .seg-row { display: flex; flex-wrap: wrap; gap: 10rpx; margin-top: 14rpx; }
 .seg-chip { font-size: 22rpx; padding: 6rpx 16rpx; border-radius: 999rpx; background: #f1f5f9; color: #475569; }
 .seg-chip.active { background: #fee2e2; color: #dc2626; font-weight: 700; }

@@ -44,11 +44,15 @@
       </view>
 
       <!-- #ifdef H5 -->
-      <video id="livePublishVideo" class="preview" autoplay muted playsinline />
+      <view class="video-channel-wrap">
+        <text class="video-clock-osd">{{ nowClockText }}</text>
+        <video id="livePublishVideo" class="preview" autoplay muted playsinline />
+      </view>
       <!-- #endif -->
       <!-- #ifndef H5 -->
-      <!-- 方案 1（默认）：plus.video.createLivePusher 原生控件直接挂载在占位盒位置 -->
-      <view v-if="activeMode === 'plus-rtmp'" id="nativePusherSlot" class="preview preview-slot">
+      <!-- 方案 1（默认）：plus.video.createLivePusher 原生控件直接挂载在占位盒位置（原生控件会盖住同区域页面元素，时钟水印以观看端 OSD 为准，此处仅连接前可见） -->
+      <view v-if="activeMode === 'plus-rtmp'" id="nativePusherSlot" class="preview preview-slot video-channel-wrap">
+        <text class="video-clock-osd">{{ nowClockText }}</text>
         <text class="segment-tip-text">{{ pusherConnected ? "RTMP 推流中" : "正在打开摄像头并连接推流服务器…" }}</text>
       </view>
       <!-- 方案 2：<live-pusher> 组件（严格按 uni-app-view.umd.js 实际支持的 props：mode=SD、muted、无 autopush） -->
@@ -67,8 +71,11 @@
         @statechange="onCompState"
         @netstatus="onCompNetStatus"
         @error="onCompError"
-      />
-      <view v-else class="preview segment-tip">
+      >
+        <cover-view class="video-clock-osd">{{ nowClockText }}</cover-view>
+      </live-pusher>
+      <view v-else class="preview segment-tip video-channel-wrap">
+        <text class="video-clock-osd">{{ nowClockText }}</text>
         <text class="segment-tip-text">{{ modeHint }}</text>
       </view>
       <!-- #endif -->
@@ -132,6 +139,14 @@ const micOn = ref(true);
 const recording = ref(false);
 const pushUrl = ref("");
 let pushUrls: string[] = [];
+
+/* 实时当前时间水印（每秒刷新，叠加在开播预览画面上；观看端各通道亦有同款 OSD） */
+function formatClockNow(d = new Date()) {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+const nowClockText = ref(formatClockNow());
+let clockTimer: ReturnType<typeof setInterval> | undefined;
 const pusherConnected = ref(false);
 
 const isRTMP = computed(() => strategy.value === "plus-rtmp" || strategy.value === "comp-rtmp");
@@ -663,6 +678,19 @@ function canvasBlobFromVideo(video: HTMLVideoElement, maxW: number, quality: num
     const ctx = canvas.getContext("2d");
     if (!ctx) { resolve(null); return; }
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    // 在推送帧/照片右上角叠加当前时间水印（观众端帧回退画面与封存照片携带同一时刻）
+    const ts = formatClockNow();
+    const fontSize = Math.max(12, Math.round(canvas.width * 0.022));
+    ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+    const padX = Math.round(fontSize * 0.6), padY = Math.round(fontSize * 0.35);
+    const tw = ctx.measureText(ts).width;
+    const boxW = tw + padX * 2, boxH = fontSize + padY * 2;
+    const boxX = Math.max(6, canvas.width - boxW - 10), boxY = 10;
+    ctx.fillStyle = "rgba(15, 23, 42, 0.68)";
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.fillStyle = "#ffffff";
+    ctx.textBaseline = "top";
+    ctx.fillText(ts, boxX + padX, boxY + padY);
     canvas.toBlob((b) => resolve(b), "image/jpeg", quality);
   });
 }
@@ -820,8 +848,12 @@ onLoad((options: any) => {
   probeCapabilities();
   void loadRooms(options?.room_id || "");
 });
-onMounted(() => { if (!session.value) void loadRooms(); });
+onMounted(() => {
+  clockTimer = setInterval(() => { nowClockText.value = formatClockNow(); }, 1000);
+  if (!session.value) void loadRooms();
+});
 onUnmounted(() => {
+  if (clockTimer) clearInterval(clockTimer);
   loopStop = true;
   clearWatchdog();
   if (frameTimer) clearInterval(frameTimer);
@@ -848,6 +880,8 @@ onUnmounted(() => {
 .muted { display: block; color: #718096; font-size: 23rpx; margin-top: 6rpx; }
 .seal-row { margin-bottom: 20rpx; }
 .preview { width: 100%; height: 560rpx; border-radius: 16rpx; margin: 16rpx 0; background: #0f172a; }
+.video-channel-wrap { position: relative; }
+.video-clock-osd { position: absolute; top: 28rpx; right: 20rpx; z-index: 9; padding: 6rpx 16rpx; border-radius: 8rpx; background: rgba(15, 23, 42, 0.72); color: #ffffff; font-size: 22rpx; font-weight: 600; }
 .preview-slot { display: flex; align-items: center; justify-content: center; }
 .actions-col { display: flex; flex-direction: column; gap: 14rpx; }
 .btn { border-radius: 12rpx; padding: 20rpx 24rpx; font-size: 28rpx; }

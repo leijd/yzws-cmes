@@ -1,0 +1,2212 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>产品订单生产全流程图 · 交互演示</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-soft: #f8fafc;
+      --ink: #0f172a;
+      --muted: #64748b;
+      --line: #cbd5e1;
+      --module-border: #64748b;
+      --module-bg: rgba(239, 246, 255, 0.58);
+      --blue: #2563eb;
+      --green: #16a34a;
+      --orange: #ea580c;
+      --red: #dc2626;
+      --purple: #7c3aed;
+      --teal: #0d9488;
+      --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.10);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+
+    button {
+      font: inherit;
+      font-size: 12.5px;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      background: #fff;
+      color: var(--ink);
+      padding: 6px 11px;
+      cursor: pointer;
+      transition: background .16s, border-color .16s, color .16s, transform .12s;
+    }
+    button:hover:not(:disabled) { background: #eff6ff; border-color: var(--blue); color: var(--blue); }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+    button.primary:hover:not(:disabled) { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+    button:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+
+    /* Top control bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid #dbe3ef;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+    }
+    .topbar-inner {
+      max-width: 1420px;
+      margin: 0 auto;
+      padding: 12px 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand h1 { margin: 0; font-size: 18px; font-weight: 800; letter-spacing: .2px; }
+    .brand p { margin: 3px 0 0; font-size: 12px; color: var(--muted); }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .ctrl-sep { width: 1px; height: 22px; background: #e2e8f0; margin: 0 2px; }
+    .ctrl-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      color: #334155;
+      padding: 4px 8px;
+      border-radius: 7px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      cursor: pointer;
+      user-select: none;
+    }
+    .ctrl-speed {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      color: #334155;
+      padding: 4px 10px;
+      border-radius: 7px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+    }
+    .ctrl-speed input[type="range"] { width: 100px; accent-color: var(--blue); cursor: pointer; }
+    .ctrl-speed output { min-width: 34px; text-align: right; font-weight: 700; color: var(--blue); font-variant-numeric: tabular-nums; }
+
+    .step-bar {
+      max-width: 1420px;
+      margin: 0 auto;
+      padding: 0 22px 10px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .step-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: #eff6ff;
+      color: #1d4ed8;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .step-desc { color: #334155; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .progress-track { flex: 1; min-width: 120px; height: 6px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+    .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #2563eb, #0ea5e9); border-radius: 999px; transition: width .35s ease; }
+
+    /* Main stage */
+    main {
+      max-width: 1420px;
+      margin: 0 auto;
+      padding: 18px 22px 36px;
+      position: relative;
+    }
+
+    .scene {
+      display: none;
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity .52s ease, transform .52s ease;
+    }
+    .scene.active { display: block; opacity: 1; transform: translateY(0); }
+    .scene.leaving { display: block; opacity: 0; transform: scale(0.985); pointer-events: none; }
+
+    /* Scene 1: Multi-product orders table */
+    .orders-card {
+      background: #fff;
+      border: 1px solid #dbe3ef;
+      border-radius: 14px;
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+    .orders-head {
+      padding: 16px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 1px solid #e2e8f0;
+      background: #fcfdff;
+    }
+    .orders-head h2 { margin: 0; font-size: 17px; font-weight: 800; }
+    .orders-head p { margin: 3px 0 0; font-size: 12px; color: var(--muted); }
+    .orders-meta { font-size: 12px; color: var(--muted); }
+
+    .table-wrap { overflow-x: auto; }
+    .orders-table { width: 100%; border-collapse: collapse; min-width: 820px; }
+    .orders-table th {
+      padding: 10px 10px;
+      text-align: left;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #475569;
+      background: #f8fafc;
+      border-bottom: 1px solid #e2e8f0;
+      white-space: nowrap;
+    }
+    .orders-table td {
+      padding: 11px 10px;
+      font-size: 12.5px;
+      border-bottom: 1px solid #eef2f7;
+      vertical-align: middle;
+    }
+    .orders-table tbody tr { transition: background .22s ease, box-shadow .22s ease; }
+    .orders-table tbody tr:hover { background: #f8fbff; }
+    .orders-table tbody tr.row-target {
+      background: #eff6ff;
+      box-shadow: inset 4px 0 0 var(--blue);
+    }
+    .order-code { font-weight: 750; color: #1d4ed8; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .prod-cell { display: flex; align-items: center; gap: 8px; }
+    .prod-thumb {
+      width: 30px; height: 30px; border-radius: 7px; display: grid; place-items: center;
+      font-weight: 800; font-size: 12.5px; color: #fff; flex: 0 0 30px;
+    }
+    .prod-sub { display: block; font-size: 10.5px; color: var(--muted); margin-top: 1px; white-space: nowrap; }
+    .mini-bar { width: 68px; height: 5px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin-top: 4px; }
+    .mini-bar > i { display: block; height: 100%; background: linear-gradient(90deg, #2563eb, #06b6d4); }
+
+    .status-pill {
+      display: inline-block;
+      padding: 2.5px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .status-pill.in_production { background: #dcfce7; color: #15803d; }
+    .status-pill.pending_release { background: #ffedd5; color: #c2410c; }
+    .status-pill.completed { background: #e2e8f0; color: #475569; }
+
+    .row-actions { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+    .row-actions button { padding: 4px 7px; font-size: 11.5px; white-space: nowrap; }
+    .monitor-btn {
+      position: relative;
+      color: #1d4ed8;
+      border-color: #93c5fd;
+      background: #eff6ff;
+      font-weight: 700;
+    }
+    .monitor-btn.hovered, .monitor-btn:hover {
+      background: #dbeafe;
+      border-color: #2563eb;
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
+    }
+    .monitor-btn.clicked {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #fff;
+      transform: scale(0.95);
+    }
+    .click-ripple {
+      position: fixed;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 2.5px solid #2563eb;
+      pointer-events: none;
+      z-index: 9998;
+      transform: translate(-50%, -50%) scale(0.4);
+      opacity: 0;
+    }
+    .click-ripple.pop {
+      animation: ripplePop .55s ease-out forwards;
+    }
+    @keyframes ripplePop {
+      0% { transform: translate(-50%, -50%) scale(0.4); opacity: .95; }
+      100% { transform: translate(-50%, -50%) scale(3.4); opacity: 0; }
+    }
+
+    /* Animated SVG demo cursor */
+    .demo-cursor {
+      position: fixed;
+      left: 36px;
+      top: 130px;
+      width: 26px;
+      height: 26px;
+      z-index: 9999;
+      pointer-events: none;
+      opacity: 0;
+      transition: left .85s cubic-bezier(.22, 1, .36, 1), top .85s cubic-bezier(.22, 1, .36, 1), opacity .25s ease, transform .14s ease;
+      filter: drop-shadow(0 3px 5px rgba(15, 23, 42, 0.35));
+    }
+    .demo-cursor.show { opacity: 1; }
+    .demo-cursor.clicking { transform: scale(0.84) translate(-2px, -2px); }
+
+    /* Scene 2: Layered Flowchart */
+    .flow-banner {
+      background: #fff;
+      border: 1px solid #dbe3ef;
+      border-radius: 12px;
+      padding: 13px 18px;
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      box-shadow: var(--shadow-sm);
+    }
+    .flow-banner-main { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .flow-banner-title { font-size: 16px; font-weight: 800; color: var(--ink); }
+    .flow-kpis { display: flex; flex-wrap: wrap; gap: 10px; }
+    .kpi-chip {
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .kpi-chip strong { color: var(--ink); margin-left: 4px; }
+    .kpi-chip.warn strong { color: var(--orange); }
+    .kpi-chip.danger strong { color: var(--red); }
+
+    .legend-bar {
+      background: #fff;
+      border: 1px solid #dbe3ef;
+      border-radius: 10px;
+      padding: 9px 16px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      font-size: 12px;
+      color: #475569;
+    }
+    .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+    .swatch-box { width: 18px; height: 12px; border-radius: 3px; display: inline-block; }
+    .swatch-box.dashed { border: 2px dashed var(--module-border); background: var(--module-bg); }
+    .swatch-box.solid { border: 1.5px solid #94a3b8; background: #fff; }
+    .swatch-line { width: 22px; height: 0; border-top: 2.5px solid var(--blue); display: inline-block; }
+    .swatch-line.green { border-color: var(--green); }
+    .swatch-line.rework { border-color: var(--blue); border-top-style: dashed; }
+    .swatch-line.loop { border-color: var(--orange); border-top-style: dashed; }
+    .swatch-line.red { border-color: var(--red); }
+    .swatch-line.purple { border-color: var(--purple); }
+    .swatch-line.teal { border-color: var(--teal); }
+
+    /* Flowchart canvas */
+    .canvas-scroll {
+      overflow-x: auto;
+      border-radius: 14px;
+      border: 1px solid #dbe3ef;
+      background:
+        radial-gradient(circle at 1px 1px, #d8e2ee 1px, transparent 0) 0 0 / 22px 22px,
+        #f8fafc;
+      box-shadow: inset 0 1px 4px rgba(15, 23, 42, 0.04);
+    }
+    #flow-canvas {
+      position: relative;
+      width: max-content;
+      min-width: max(920px, 100%);
+      max-width: none;
+      margin: 0 auto;
+      /* Left corridor (116px) is reserved for layer tags + L4->L6 direct-pass green highway */
+      padding: 20px 18px 28px 116px;
+      display: flex;
+      flex-direction: column;
+      gap: 64px; /* Vertical corridors strictly for layer-to-layer arrows & pill labels */
+    }
+    #arrows {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      overflow: visible;
+      z-index: 6;
+    }
+
+    /* Every layer is strictly ONE horizontal row */
+    .layer {
+      position: relative;
+      display: flex;
+      flex-direction: row;
+      flex-wrap: nowrap;
+      align-items: stretch;
+      gap: 32px;
+      z-index: 2;
+    }
+    .layer-tag {
+      position: absolute;
+      left: -106px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 64px;
+      padding: 5px 4px;
+      border-radius: 8px;
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      text-align: center;
+      box-shadow: var(--shadow-sm);
+      opacity: 0;
+      transition: opacity .35s ease;
+    }
+    .layer-tag.visible { opacity: 1; }
+    .layer-tag b { display: block; font-size: 11px; color: var(--blue); }
+    .layer-tag span { display: block; font-size: 10px; color: #475569; margin-top: 2px; line-height: 1.2; }
+
+    /* Dashed business module */
+    .module {
+      flex: 1 1 auto;
+      min-width: max-content;
+      padding: 11px 13px 13px;
+      border: 2px dashed #64748b;
+      border-radius: 13px;
+      background: var(--module-bg);
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity .42s ease, transform .42s ease, box-shadow .22s ease;
+      display: flex;
+      flex-direction: column;
+    }
+    .module.visible { opacity: 1; transform: translateY(0); }
+    .module.quality-loop {
+      background: rgba(254, 242, 242, 0.35);
+      border-color: #94a3b8;
+      /* Reserved lower corridor strictly for reinspection->rework & reinspection->scrapped U-loops */
+      padding-bottom: 62px;
+    }
+    .module.w-38 { flex: 0 0 38%; }
+    .module.w-62 { flex: 1 1 0; }
+    .module.w-50 { flex: 1 1 0; }
+
+    .module-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+      padding-bottom: 7px;
+      border-bottom: 1px dashed #cbd5e1;
+    }
+    .module-title-wrap { display: flex; align-items: baseline; gap: 7px; min-width: 0; flex-wrap: wrap; }
+    .module-name { margin: 0; font-size: 14px; font-weight: 800; color: #0f172a; }
+    .module-code { font-size: 10.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .btn-detail {
+      padding: 2.5px 8px;
+      font-size: 11px;
+      color: #1d4ed8;
+      border-color: #bfdbfe;
+      background: #fff;
+      font-weight: 600;
+      flex: 0 0 auto;
+    }
+    .btn-detail:hover { background: #dbeafe; border-color: #2563eb; }
+
+    /* Submodules inside each module stay strictly in ONE horizontal row */
+    .sub-row {
+      display: flex;
+      flex-direction: row;
+      flex-wrap: nowrap;
+      align-items: stretch;
+      gap: 36px; /* Clean horizontal corridor for neighbor arrows + labels */
+      flex: 1;
+    }
+    .sub-row.tight { gap: 28px; }
+    .sub-row.loop-5 { gap: 30px; }
+
+    /* Solid submodule box */
+    .submodule {
+      flex: 1 0 260px;
+      min-width: 260px;
+      padding: 9px 9px;
+      border: 1.5px solid #94a3b8;
+      border-radius: 9px;
+      background: #fff;
+      box-shadow: var(--shadow-sm);
+      opacity: 0;
+      transform: scale(0.96);
+      transition: opacity .36s ease, transform .36s ease, border-color .2s ease, box-shadow .2s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .submodule.visible { opacity: 1; transform: scale(1); }
+    .submodule:hover { border-color: var(--blue); box-shadow: var(--shadow-md); }
+    .submodule.tone-rework { border-color: #60a5fa; background: #fbfdff; }
+    .submodule.tone-scrapped { border-color: #f87171; background: #fffafa; }
+    .submodule.tone-remake { border-color: #a78bfa; background: #fcfaff; }
+    .submodule.tone-shortage { border-color: #2dd4bf; background: #f8fffe; }
+    .submodule.tone-reinspect { border-color: #34d399; background: #f8fffb; }
+
+    .sub-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .sub-name { margin: 0; font-size: 13px; font-weight: 750; color: #0f172a; line-height: 1.25; }
+    .sub-tag {
+      font-size: 10px;
+      padding: 1.5px 6px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: #475569;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .sub-tag.ok { background: #dcfce7; color: #15803d; }
+    .sub-tag.warn { background: #ffedd5; color: #c2410c; }
+    .sub-tag.danger { background: #fee2e2; color: #b91c1c; }
+    .sub-tag.info { background: #dbeafe; color: #1d4ed8; }
+    .sub-tag.purple { background: #ede9fe; color: #6d28d9; }
+    .sub-tag.teal { background: #ccfbf1; color: #0f766e; }
+
+    .summary { list-style: none; margin: 0; padding: 0; font-size: 11px; line-height: 1.45; }
+    .summary li {
+      display: flex;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 2.5px 0;
+      border-bottom: 1px dotted #e2e8f0;
+    }
+    .summary li:last-child { border-bottom: 0; }
+    .summary span { color: var(--muted); white-space: nowrap; }
+    .summary strong { color: var(--ink); font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+    .summary strong.danger { color: var(--red); }
+    .summary strong.warn { color: var(--orange); }
+    .summary strong.ok { color: var(--green); }
+    .summary strong.purple { color: var(--purple); }
+    .summary strong.teal { color: var(--teal); }
+
+    .sub-foot { margin-top: auto; padding-top: 4px; display: flex; justify-content: flex-end; }
+
+    /* SVG edges & flow animation */
+    .edge-path {
+      fill: none;
+      stroke: var(--blue);
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      opacity: 0;
+      transition: opacity .35s ease;
+    }
+    .edge-path.visible { opacity: .92; }
+    .edge-path.flow { stroke: var(--blue); marker-end: url(#arr-blue); }
+    .edge-path.pass { stroke: var(--green); stroke-width: 2.3; marker-end: url(#arr-green); }
+    .edge-path.rework { stroke: var(--blue); stroke-dasharray: 6 4; marker-end: url(#arr-blue); }
+    .edge-path.loop { stroke: var(--orange); stroke-dasharray: 6 4; marker-end: url(#arr-orange); }
+    .edge-path.scrapped { stroke: var(--red); marker-end: url(#arr-red); }
+    .edge-path.scrapped-dash { stroke: var(--red); stroke-dasharray: 6 4; marker-end: url(#arr-red); }
+    .edge-path.remake { stroke: var(--purple); marker-end: url(#arr-purple); }
+    .edge-path.shortage { stroke: var(--teal); stroke-dasharray: 6 4; marker-end: url(#arr-teal); }
+
+    .edge-flow-overlay {
+      fill: none;
+      stroke: #ffffff;
+      stroke-opacity: 0.75;
+      stroke-width: 2;
+      stroke-dasharray: 4 14;
+      animation: flowDash 1.4s linear infinite;
+      opacity: 0;
+      transition: opacity .4s ease;
+    }
+    .edge-flow-overlay.visible { opacity: 0.85; }
+    @keyframes flowDash {
+      from { stroke-dashoffset: 36; }
+      to { stroke-dashoffset: 0; }
+    }
+
+    .edge-pill-rect {
+      fill: #ffffff;
+      stroke: #cbd5e1;
+      stroke-width: 1;
+      rx: 9;
+      ry: 9;
+      opacity: 0;
+      transition: opacity .35s ease;
+    }
+    .edge-pill-rect.visible { opacity: .96; }
+    .edge-pill-text {
+      font-size: 10.5px;
+      font-weight: 700;
+      fill: #334155;
+      text-anchor: middle;
+      dominant-baseline: central;
+      opacity: 0;
+      transition: opacity .35s ease;
+    }
+    .edge-pill-text.visible { opacity: 1; }
+    .edge-pill-text.pass { fill: #15803d; }
+    .edge-pill-text.rework { fill: #1d4ed8; }
+    .edge-pill-text.loop { fill: #c2410c; }
+    .edge-pill-text.scrapped, .edge-pill-text.scrapped-dash { fill: #b91c1c; }
+    .edge-pill-text.remake { fill: #6d28d9; }
+    .edge-pill-text.shortage { fill: #0f766e; }
+
+    /* Recursive detail dialog */
+    dialog {
+      width: min(880px, calc(100vw - 32px));
+      max-height: min(82vh, 780px);
+      padding: 0;
+      border: 1px solid #cbd5e1;
+      border-radius: 14px;
+      box-shadow: 0 24px 80px rgba(15, 23, 42, 0.32);
+      overflow: hidden;
+    }
+    dialog::backdrop { background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(2px); }
+    .dlg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 20px;
+      background: #f8fafc;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .dlg-head h2 { margin: 0; font-size: 17px; font-weight: 800; }
+    .dlg-close { padding: 4px 10px; font-size: 16px; line-height: 1; }
+    .dlg-body { padding: 16px 20px 22px; overflow-y: auto; max-height: calc(82vh - 58px); }
+
+    .crumbs {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+      margin-bottom: 14px;
+      padding: 8px 11px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      font-size: 12px;
+    }
+    .crumbs button { border: 0; padding: 2px 6px; background: transparent; color: var(--blue); font-weight: 600; }
+    .crumbs button:hover { background: #dbeafe; }
+    .crumbs .cur { font-weight: 800; color: var(--ink); padding: 2px 4px; }
+    .crumbs .sep { color: #94a3b8; }
+    .crumbs .back-btn { margin-left: auto; border: 1px solid #cbd5e1; background: #fff; color: #334155; padding: 3px 9px; }
+
+    .dlg-note { margin: 0 0 14px; padding: 9px 12px; border-radius: 8px; background: #eff6ff; color: #1e40af; font-size: 12.5px; line-height: 1.55; }
+    .dlg-section { margin-top: 16px; }
+    .dlg-section:first-child { margin-top: 0; }
+    .dlg-section h3 { margin: 0 0 9px; font-size: 13.5px; font-weight: 800; color: #334155; }
+
+    .kv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .kv-card { padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; }
+    .kv-card .k { display: block; font-size: 11px; color: var(--muted); }
+    .kv-card .v { display: block; margin-top: 3px; font-size: 13.5px; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
+
+    .dlg-table { width: 100%; border-collapse: collapse; font-size: 12px; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; }
+    .dlg-table th { background: #f8fafc; padding: 7px 10px; text-align: left; color: #475569; border-bottom: 1px solid #e2e8f0; }
+    .dlg-table td { padding: 7px 10px; border-bottom: 1px solid #eef2f7; }
+    .dlg-table tr:last-child td { border-bottom: 0; }
+
+    .drill-list { display: grid; gap: 8px; }
+    .drill-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border: 1px solid #e2e8f0;
+      border-radius: 9px;
+      background: #f8fafc;
+      transition: border-color .15s, background .15s;
+    }
+    .drill-row:hover { border-color: #93c5fd; background: #eff6ff; }
+    .drill-title { font-weight: 750; font-size: 13px; color: var(--ink); }
+    .drill-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+    @media (max-width: 780px) {
+      .kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1>产品订单生产全流程图 · 演示动画</h1>
+        <p>产品订单列表 → 点击「全流程监控」→ 页面渐隐切入分层全流程图（点击任意框「详细」可逐级下钻）</p>
+      </div>
+      <div class="controls">
+        <button id="btn-back-orders" type="button" style="display:none">← 返回订单列表</button>
+        <button id="btn-play" class="primary" type="button">暂停</button>
+        <button id="btn-prev" type="button">上一步</button>
+        <button id="btn-next" type="button">下一步</button>
+        <button id="btn-replay" type="button">重播</button>
+        <span class="ctrl-sep"></span>
+        <label class="ctrl-check"><input id="chk-manual" type="checkbox">人工逐步模式</label>
+        <label class="ctrl-speed">速度
+          <input id="rng-speed" type="range" min="0.25" max="4" step="0.25" value="1">
+          <output id="out-speed" for="rng-speed">1×</output>
+        </label>
+      </div>
+    </div>
+    <div class="step-bar">
+      <span id="step-badge" class="step-badge">0 / 14</span>
+      <span id="step-desc" class="step-desc">准备演示…</span>
+      <div class="progress-track"><div id="step-progress" class="progress-fill"></div></div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Scene 1: Multiple Product Orders -->
+    <section id="scene-orders" class="scene active" aria-label="产品订单列表">
+      <div class="orders-card">
+        <div class="orders-head">
+          <div>
+            <h2>产品订单管理</h2>
+            <p>支持直接点击任意一行的「全流程监控」打开对应订单的生产全流程图，或观看自动演示动画</p>
+          </div>
+          <span class="orders-meta">共 5 个产品订单 · 第 1 / 1 页</span>
+        </div>
+        <div class="table-wrap">
+          <table class="orders-table">
+            <thead>
+              <tr>
+                <th>订单号</th>
+                <th>产品 / 款号</th>
+                <th>客户</th>
+                <th>订单数</th>
+                <th>已入库 / 已出货</th>
+                <th>总体进度</th>
+                <th>交期</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="orders-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Scene 2: Layered Production Full-Process Flowchart -->
+    <section id="scene-flow" class="scene" aria-label="产品订单生产全流程图">
+      <div id="flow-banner" class="flow-banner"></div>
+
+      <div class="legend-bar">
+        <span class="legend-item"><i class="swatch-box dashed"></i>虚框：业务功能模块</span>
+        <span class="legend-item"><i class="swatch-box solid"></i>实线框：子模块</span>
+        <span class="legend-item"><i class="swatch-line"></i>正常流转</span>
+        <span class="legend-item"><i class="swatch-line green"></i>合格直通 / 复检回流</span>
+        <span class="legend-item"><i class="swatch-line rework"></i>返工 (rework)</span>
+        <span class="legend-item"><i class="swatch-line loop"></i>继续返工</span>
+        <span class="legend-item"><i class="swatch-line red"></i>报废 (scrapped)</span>
+        <span class="legend-item"><i class="swatch-line purple"></i>补做 (remake)</span>
+        <span class="legend-item"><i class="swatch-line teal"></i>转缺件 (shortage)</span>
+      </div>
+
+      <div class="canvas-scroll">
+        <div id="flow-canvas"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Animated pointer cursor + click ripple -->
+  <svg id="demo-cursor" class="demo-cursor" viewBox="0 0 28 28" aria-hidden="true">
+    <path d="M4 2 L4 22 L10 17 L14.5 25 L18 23.2 L13.5 15.2 L21 15.2 Z" fill="#0f172a" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+  </svg>
+  <div id="click-ripple" class="click-ripple" aria-hidden="true"></div>
+
+  <!-- Recursive drill-down modal -->
+  <dialog id="detail-dialog">
+    <div class="dlg-head">
+      <h2 id="dlg-title">详细</h2>
+      <button id="dlg-close" class="dlg-close" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="dlg-body">
+      <div id="dlg-crumbs" class="crumbs"></div>
+      <div id="dlg-content"></div>
+    </div>
+  </dialog>
+
+  <script>
+  'use strict';
+
+  /* ======================== 1. Multi-order dataset ======================== */
+  const ORDERS = [
+    {
+      id: 'QD20261209-001',
+      product: '秋季夹克',
+      styleNo: 'JK2026-001',
+      spec: 'S/M/L/XL',
+      color: '黑色',
+      thumbBg: '#2563eb',
+      thumbText: '夹',
+      customer: '广州衣品汇',
+      orderQty: 900,
+      cutQty: 900,
+      sewDone: 760,
+      pressDone: 650,
+      packDone: 560,
+      inspectQty: 812,
+      inspectPass: 731,
+      inspectRework: 49,
+      inspectScrap: 32,
+      finalQty: 540,
+      finalPass: 458,
+      finalRework: 55,
+      finalScrap: 27,
+      reworkTotal: 104,
+      reworkReported: 96,
+      scrapTotal: 59,
+      scrapRemaining: 12,
+      remakeTotal: 20,
+      remakeReported: 18,
+      shortageQty: 27,
+      reinspectTotal: 84,
+      reinspectPass: 72,
+      reinspectRework: 8,
+      reinspectScrap: 4,
+      receivedQty: 480,
+      shippedQty: 320,
+      dueDate: '2026-12-20',
+      remainingDays: 5,
+      status: 'in_production',
+      statusLabel: '生产中',
+      version: 'v3',
+      unitPrice: '68.50',
+      currentNode: '总检 / 返工补做闭环',
+    },
+    {
+      id: 'QD20261209-002',
+      product: '男装商务西裤',
+      styleNo: 'XK2026-008',
+      spec: '30/32/34/36',
+      color: '藏青',
+      thumbBg: '#0f766e',
+      thumbText: '裤',
+      customer: '深圳潮衣贸易',
+      orderQty: 1200,
+      cutQty: 1200,
+      sewDone: 980,
+      pressDone: 840,
+      packDone: 760,
+      inspectQty: 1020,
+      inspectPass: 965,
+      inspectRework: 40,
+      inspectScrap: 15,
+      finalQty: 740,
+      finalPass: 690,
+      finalRework: 36,
+      finalScrap: 14,
+      reworkTotal: 76,
+      reworkReported: 70,
+      scrapTotal: 29,
+      scrapRemaining: 5,
+      remakeTotal: 16,
+      remakeReported: 14,
+      shortageQty: 8,
+      reinspectTotal: 68,
+      reinspectPass: 62,
+      reinspectRework: 4,
+      reinspectScrap: 2,
+      receivedQty: 680,
+      shippedQty: 400,
+      dueDate: '2026-12-22',
+      remainingDays: 7,
+      status: 'in_production',
+      statusLabel: '生产中',
+      version: 'v2',
+      unitPrice: '42.00',
+      currentNode: '缝制 / 成品入库',
+    },
+    {
+      id: 'QD20261209-003',
+      product: '女童针织连衣裙',
+      styleNo: 'QZ2026-015',
+      spec: '110/120/130',
+      color: '浅粉',
+      thumbBg: '#db2777',
+      thumbText: '裙',
+      customer: '杭州童趣服饰',
+      orderQty: 600,
+      cutQty: 600,
+      sewDone: 180,
+      pressDone: 60,
+      packDone: 0,
+      inspectQty: 180,
+      inspectPass: 168,
+      inspectRework: 9,
+      inspectScrap: 3,
+      finalQty: 0,
+      finalPass: 0,
+      finalRework: 0,
+      finalScrap: 0,
+      reworkTotal: 9,
+      reworkReported: 6,
+      scrapTotal: 3,
+      scrapRemaining: 1,
+      remakeTotal: 2,
+      remakeReported: 1,
+      shortageQty: 0,
+      reinspectTotal: 6,
+      reinspectPass: 5,
+      reinspectRework: 1,
+      reinspectScrap: 0,
+      receivedQty: 0,
+      shippedQty: 0,
+      dueDate: '2026-12-24',
+      remainingDays: 9,
+      status: 'pending_release',
+      statusLabel: '首扎投产',
+      version: 'v1',
+      unitPrice: '35.00',
+      currentNode: '裁剪完成 / 前道缝制',
+    },
+    {
+      id: 'QD20261209-004',
+      product: '户外防风冲锋衣',
+      styleNo: 'WT2026-022',
+      spec: 'M/L/XL/2XL',
+      color: '军绿',
+      thumbBg: '#ea580c',
+      thumbText: '外',
+      customer: '成都山野户外',
+      orderQty: 1500,
+      cutQty: 1500,
+      sewDone: 1380,
+      pressDone: 1290,
+      packDone: 1180,
+      inspectQty: 1380,
+      inspectPass: 1310,
+      inspectRework: 50,
+      inspectScrap: 20,
+      finalQty: 1160,
+      finalPass: 1090,
+      finalRework: 48,
+      finalScrap: 22,
+      reworkTotal: 98,
+      reworkReported: 94,
+      scrapTotal: 42,
+      scrapRemaining: 6,
+      remakeTotal: 24,
+      remakeReported: 22,
+      shortageQty: 12,
+      reinspectTotal: 96,
+      reinspectPass: 88,
+      reinspectRework: 5,
+      reinspectScrap: 3,
+      receivedQty: 1120,
+      shippedQty: 850,
+      dueDate: '2026-12-18',
+      remainingDays: 3,
+      status: 'in_production',
+      statusLabel: '加急出货',
+      version: 'v4',
+      unitPrice: '96.00',
+      currentNode: '成品入库 / 分批发货',
+    },
+    {
+      id: 'QD20261209-005',
+      product: '冬季轻薄羽绒服',
+      styleNo: 'YR2026-003',
+      spec: 'S/M/L/XL',
+      color: '米白',
+      thumbBg: '#475569',
+      thumbText: '羽',
+      customer: '武汉优衣精选',
+      orderQty: 800,
+      cutQty: 800,
+      sewDone: 800,
+      pressDone: 800,
+      packDone: 800,
+      inspectQty: 800,
+      inspectPass: 782,
+      inspectRework: 14,
+      inspectScrap: 4,
+      finalQty: 796,
+      finalPass: 788,
+      finalRework: 6,
+      finalScrap: 2,
+      reworkTotal: 20,
+      reworkReported: 20,
+      scrapTotal: 6,
+      scrapRemaining: 0,
+      remakeTotal: 6,
+      remakeReported: 6,
+      shortageQty: 0,
+      reinspectTotal: 26,
+      reinspectPass: 26,
+      reinspectRework: 0,
+      reinspectScrap: 0,
+      receivedQty: 800,
+      shippedQty: 800,
+      dueDate: '2026-12-16',
+      remainingDays: 0,
+      status: 'completed',
+      statusLabel: '已完工',
+      version: 'v2',
+      unitPrice: '128.00',
+      currentNode: '全部交付完成',
+    },
+  ];
+
+  const pct = (a, b) => (b > 0 ? ((a / b) * 100).toFixed(1) + '%' : '0.0%');
+  const kv = (k, v, cls = '') => ({ k, v: v ?? '—', cls });
+  const detailNode = (name, fields = [], children = [], opts = {}) => ({
+    name,
+    fields,
+    children,
+    note: opts.note || '',
+    table: opts.table || null,
+  });
+
+  function buildOrderModel(o) {
+    const unshipped = Math.max(0, o.orderQty - o.shippedQty);
+    const wip = Math.max(0, o.cutQty - o.receivedQty - o.shortageQty);
+    const bundles = Math.max(10, Math.round(o.cutQty / 15));
+    const stockAvail = Math.max(0, o.receivedQty - o.shippedQty);
+
+    const nodes = {};
+    const reg = (id, node) => { nodes[id] = { id, ...node }; return nodes[id]; };
+
+    /* Layer 1: Order */
+    reg('m-order', {
+      kind: 'module', name: '产品订单模块', code: 'project / work_order',
+      detail: detailNode('产品订单模块 · 总览', [
+        kv('订单号', o.id), kv('客户', o.customer), kv('产品名称', o.product),
+        kv('款号', o.styleNo), kv('订单数', `${o.orderQty} 件`), kv('状态', o.statusLabel),
+        kv('交期', o.dueDate), kv('当前节点', o.currentNode), kv('理论工价', `¥${o.unitPrice}`),
+      ], [
+        detailNode('工单拆分列表 (3 张工单)', [
+          kv('工单总数', '3 张'), kv('计划合计', `${o.orderQty} 件`), kv('产品版本', o.version),
+        ], [
+          detailNode('工单 WO-001', [kv('计划数', `${Math.round(o.orderQty * 0.35)} 件`), kv('状态', '已完工'), kv('产线', '一车间 1 组')]),
+          detailNode('工单 WO-002', [kv('计划数', `${Math.round(o.orderQty * 0.35)} 件`), kv('状态', '生产中'), kv('产线', '一车间 2 组')], [
+            detailNode('工单 WO-002 工序快照 v1', [kv('工序数', '4 道主工序'), kv('串行/并行', 'DAG 快照固化'), kv('未开扎版本', 'v1')]),
+          ]),
+          detailNode('工单 WO-003', [kv('计划数', `${o.orderQty - 2 * Math.round(o.orderQty * 0.35)} 件`), kv('状态', o.status === 'completed' ? '已完工' : '生产中'), kv('产线', '二车间 1 组')]),
+        ], {
+          table: {
+            cols: ['工单号', '计划件数', '快照版本', '产线', '状态'],
+            rows: [
+              ['WO-001', Math.round(o.orderQty * 0.35), 'v1', '一车间 1 组', '已完工'],
+              ['WO-002', Math.round(o.orderQty * 0.35), 'v1', '一车间 2 组', '生产中'],
+              ['WO-003', o.orderQty - 2 * Math.round(o.orderQty * 0.35), 'v1', '二车间 1 组', o.status === 'completed' ? '已完工' : '生产中'],
+            ],
+          },
+        }),
+      ], { note: '产品订单对应系统 project 表，下辖多张生产工单 (work_order) 与产品工序快照。' }),
+    });
+
+    reg('s-order-info', {
+      kind: 'submodule', name: '订单信息', tag: o.statusLabel, tagCls: o.status === 'completed' ? 'ok' : 'info',
+      summary: [kv('订单号', o.id), kv('客户', o.customer), kv('订单数', `${o.orderQty} 件`), kv('交期', o.dueDate)],
+      detail: detailNode('订单信息明细', [
+        kv('订单号', o.id), kv('客户名称', o.customer), kv('订单数量', `${o.orderQty} 件`),
+        kv('已出货', `${o.shippedQty} 件`), kv('未出货', `${unshipped} 件`), kv('要求交期', o.dueDate),
+        kv('剩余天数', `${o.remainingDays} 天`), kv('业务状态', o.statusLabel), kv('当前节点', o.currentNode),
+      ], [nodes['m-order'].detail.children[0]]),
+    });
+
+    reg('s-order-prod', {
+      kind: 'submodule', name: '产品资料', tag: o.version, tagCls: 'info',
+      summary: [kv('产品', o.product), kv('款号', o.styleNo), kv('规格', o.spec), kv('理论工价', `¥${o.unitPrice}`)],
+      detail: detailNode('产品资料与工艺路线', [
+        kv('产品名称', o.product), kv('款号', o.styleNo), kv('主色', o.color),
+        kv('尺码规格', o.spec), kv('当前版本', o.version), kv('理论工价', `¥${o.unitPrice}/件`),
+      ], [
+        detailNode('工艺路线快照 (DAG)', [kv('主工序数', '4 道'), kv('拓扑模式', 'prev_ids 前驱依赖')], [], {
+          table: {
+            cols: ['序号', '工序编码', '工序名称', '直接前驱', '单价(¥)', '标准工时(秒)'],
+            rows: [
+              ['1', 'PREP', '前道上机', '无（起点）', '6.50', '95'],
+              ['2', 'SEW', '核心缝制', 'PREP', '32.00', '420'],
+              ['3', 'PRESS', '整烫定型', 'SEW', '18.00', '210'],
+              ['4', 'PACK', '后道包装', 'PRESS', '12.00', '140'],
+            ],
+          },
+        }),
+      ]),
+    });
+
+    reg('s-order-prog', {
+      kind: 'submodule', name: '订单进度', tag: pct(o.receivedQty, o.orderQty), tagCls: o.receivedQty >= o.orderQty ? 'ok' : 'warn',
+      summary: [kv('裁片数', o.cutQty), kv('在制品 WIP', wip), kv('已入库', o.receivedQty, 'ok'), kv('完成率', pct(o.receivedQty, o.orderQty))],
+      detail: detailNode('订单进度投影 (style_progress_projection)', [
+        kv('order_qty', o.orderQty), kv('cut_qty', o.cutQty), kv('wip_qty', wip),
+        kv('received_qty', o.receivedQty), kv('shipped_qty', o.shippedQty), kv('入库完成率', pct(o.receivedQty, o.orderQty)),
+        kv('出货完成率', pct(o.shippedQty, o.orderQty)), kv('当前瓶颈', o.currentNode), kv('交期预警', o.remainingDays <= 3 ? '加急' : '正常'),
+      ], [], { note: '统一采用已审核成品入库口径计算整单完工率，避免未派工/未报工统计偏差。' }),
+    });
+
+    /* Layer 2: Material + Cutting (parallel on same row) */
+    reg('m-material', {
+      kind: 'module', name: '物料准备模块', code: 'material_receipt / issue',
+      detail: detailNode('物料准备模块', [
+        kv('主面料齐套', '100%'), kv('辅料齐套', '100%'), kv('领料单数', '4 张'),
+      ], [
+        detailNode('领料明细 (material_issue_line)', [kv('总领料批次', '4 批')], [], {
+          table: {
+            cols: ['出库单号', '物料名称', '规格/颜色', '领料量', '领料人', '状态'],
+            rows: [
+              ['MI-021', '高密斜纹主布', `${o.color} · 150cm`, `${Math.round(o.orderQty * 1.45)} 米`, '王线长', '已确认'],
+              ['MI-022', '涤纶里布', `${o.color} · 148cm`, `${Math.round(o.orderQty * 1.1)} 米`, '王线长', '已确认'],
+              ['MI-023', '树脂拉链/纽扣', '5# 定制', `${o.orderQty + 20} 套`, '李组长', '已确认'],
+            ],
+          },
+        }),
+      ]),
+    });
+
+    reg('s-mat-in', {
+      kind: 'submodule', name: '物料来料', tag: '已验收', tagCls: 'ok',
+      summary: [kv('来料批次', '3 批'), kv('IQC 合格', '100%', 'ok'), kv('仓库', '面辅料仓')],
+      detail: detailNode('物料来料验收 (material_receipt)', [
+        kv('入库单号', 'MR-20261202-01'), kv('合格率', '100%'), kv('拒收/让步', '0'), kv('验收仓库', '面辅料 1 号仓'),
+      ]),
+    });
+
+    reg('s-mat-out', {
+      kind: 'submodule', name: '生产领料', tag: '已发线', tagCls: 'ok',
+      summary: [kv('领料单', '4 张'), kv('主布领用', `${Math.round(o.orderQty * 1.45)}m`), kv('状态', '已确认')],
+      detail: detailNode('生产领料出库 (material_issue)', [
+        kv('出库单数', '4 张'), kv('主布领用', `${Math.round(o.orderQty * 1.45)} 米`), kv('辅料领用', `${o.orderQty + 20} 套`), kv('确认状态', '线长已确认扣库'),
+      ], [nodes['m-material'].detail.children[0]]),
+    });
+
+    reg('m-cutting', {
+      kind: 'module', name: '裁剪模块', code: 'marker / cutting / bundle',
+      detail: detailNode('裁剪模块 · 汇总', [
+        kv('唛架号', 'MK-021'), kv('裁床单号', 'CT-088'), kv('实裁总数', `${o.cutQty} 件`), kv('分扎总数', `${bundles} 扎`),
+      ], [
+        detailNode('按颜色尺码分扎表', [kv('颜色', o.color), kv('尺码', o.spec)], [], {
+          table: {
+            cols: ['颜色', '尺码', '扎数', '每扎件数', '合计件数'],
+            rows: [
+              [o.color, 'S', Math.round(bundles * 0.25), 15, Math.round(o.cutQty * 0.25)],
+              [o.color, 'M', Math.round(bundles * 0.25), 15, Math.round(o.cutQty * 0.25)],
+              [o.color, 'L', Math.round(bundles * 0.25), 15, Math.round(o.cutQty * 0.25)],
+              [o.color, 'XL', bundles - 3 * Math.round(bundles * 0.25), 15, o.cutQty - 3 * Math.round(o.cutQty * 0.25)],
+            ],
+          },
+        }),
+      ]),
+    });
+
+    reg('s-cut-marker', {
+      kind: 'submodule', name: '唛架', tag: '已审核', tagCls: 'ok',
+      summary: [kv('唛架号', 'MK-021'), kv('配码', o.spec), kv('单耗', '1.42 m/件')],
+      detail: detailNode('唛架审核信息', [kv('唛架号', 'MK-021'), kv('审核状态', 'approved'), kv('配码比例', '1 : 1 : 1 : 1'), kv('排料利用率', '87.4%')]),
+    });
+
+    reg('s-cut-sheet', {
+      kind: 'submodule', name: '裁床单', tag: '已确认', tagCls: 'ok',
+      summary: [kv('裁床号', 'CT-088'), kv('裁片数', `${o.cutQty} 件`), kv('布层数', `${Math.round(o.cutQty / 8)} 层`)],
+      detail: detailNode('裁床单详情 (cutting_order)', [
+        kv('裁床单号', 'CT-088'), kv('床次', 'B01 ~ B04'), kv('裁片总数', `${o.cutQty} 件`),
+        kv('裁剪人', '张师傅'), kv('复核人', '李师傅'), kv('状态', 'confirmed'),
+      ], [nodes['m-cutting'].detail.children[0]]),
+    });
+
+    reg('s-cut-bundle', {
+      kind: 'submodule', name: '扎号 / 菲票', tag: `${bundles} 扎`, tagCls: 'info',
+      summary: [kv('总扎数', `${bundles} 扎`), kv('颜色', o.color), kv('菲票打印', '已全部打印')],
+      detail: detailNode('扎号与质量分量台账 (bundle_quality_split)', [
+        kv('总扎数', `${bundles} 扎`), kv('单扎基准', '15 件/扎'), kv('缺件累计', `${o.shortageQty} 件`),
+      ], [
+        detailNode('示例扎 #12 质量分流明细', [
+          kv('扎号', '#12'), kv('原件数', '15 件'), kv('normal 合格在流', '10 件'),
+          kv('rework 返工中', '2 件'), kv('remake 补做中', '1 件'), kv('scrapped 报废待处', '1 件'), kv('shortage 转缺件', '1 件'),
+        ], [], { note: '恒等式：original_qty = normal + rework + remake + scrapped + shortage。' }),
+      ]),
+    });
+
+    /* Layer 3: Production Processes */
+    reg('m-prod', {
+      kind: 'module', name: '工序生产模块', code: 'process_progress_projection / work_report',
+      detail: detailNode('工序生产模块 · 汇总', [
+        kv('计划总量', `${o.orderQty} 件`), kv('缝制完成', `${o.sewDone} 件`), kv('整烫完成', `${o.pressDone} 件`), kv('包装完成', `${o.packDone} 件`),
+      ], [
+        detailNode('工序进度明细表', [kv('统计口径', '已审批良品 approved_good_qty')], [], {
+          table: {
+            cols: ['工序', '计划数', '审批良品', '待审数', '完成率', '作业人'],
+            rows: [
+              ['前道上机', o.orderQty, o.cutQty, 0, pct(o.cutQty, o.orderQty), '陈师傅、周师傅'],
+              ['核心缝制', o.orderQty, o.sewDone, Math.max(0, o.cutQty - o.sewDone), pct(o.sewDone, o.orderQty), '王师傅、赵师傅等 6 人'],
+              ['整烫定型', o.orderQty, o.pressDone, Math.max(0, o.sewDone - o.pressDone), pct(o.pressDone, o.orderQty), '刘师傅、孙师傅'],
+              ['后道包装', o.orderQty, o.packDone, Math.max(0, o.pressDone - o.packDone), pct(o.packDone, o.orderQty), '吴师傅、郑师傅'],
+            ],
+          },
+        }),
+      ]),
+    });
+
+    reg('s-proc-prep', {
+      kind: 'submodule', name: '1. 前道上机', tag: pct(o.cutQty, o.orderQty), tagCls: 'ok',
+      summary: [kv('计划', o.orderQty), kv('完成', o.cutQty, 'ok'), kv('在制扎', '0 扎'), kv('责任人', '陈师傅')],
+      detail: detailNode('前道上机 · 报工明细', [
+        kv('工序编码', 'PREP'), kv('计划量', o.orderQty), kv('审批良品', o.cutQty), kv('单价', '¥6.50'), kv('完成率', pct(o.cutQty, o.orderQty)),
+      ]),
+    });
+
+    reg('s-proc-sew', {
+      kind: 'submodule', name: '2. 核心缝制', tag: pct(o.sewDone, o.orderQty), tagCls: o.sewDone >= o.orderQty ? 'ok' : 'info',
+      summary: [kv('计划', o.orderQty), kv('完成', o.sewDone), kv('返工/报废', `${o.inspectRework}/${o.inspectScrap}`, 'warn'), kv('作业人', '6 人')],
+      detail: detailNode('核心缝制 · 工序监控', [
+        kv('工序编码', 'SEW'), kv('计划量', o.orderQty), kv('审批良品', o.sewDone),
+        kv('过程巡检返工', o.inspectRework), kv('过程巡检报废', o.inspectScrap), kv('单价', '¥32.00'),
+      ], [
+        detailNode('报工记录分类 (work_report)', [
+          kv('正常报工 normal', `${Math.max(0, o.sewDone - 30)} 件`),
+          kv('返工补报 rework', `${Math.min(30, o.sewDone)} 件`),
+          kv('冲销 reversal', '已自动扣除不重计'),
+        ], [], {
+          table: {
+            cols: ['扎号', '车工', '报工类型', '良品', '不良', '审核状态'],
+            rows: [
+              ['#08', '王师傅', 'normal', 15, 0, '已通过'],
+              ['#12', '赵师傅', 'normal', 12, 3, '已通过'],
+              ['#12', '赵师傅', 'rework', 2, 0, '已通过'],
+              ['#19', '周师傅', 'normal', 15, 0, '待审核'],
+            ],
+          },
+        }),
+      ]),
+    });
+
+    reg('s-proc-press', {
+      kind: 'submodule', name: '3. 整烫定型', tag: pct(o.pressDone, o.orderQty), tagCls: o.pressDone >= o.orderQty ? 'ok' : 'info',
+      summary: [kv('计划', o.orderQty), kv('完成', o.pressDone), kv('待做', Math.max(0, o.orderQty - o.pressDone)), kv('作业人', '刘师傅')],
+      detail: detailNode('整烫定型 · 工序监控', [
+        kv('工序编码', 'PRESS'), kv('计划量', o.orderQty), kv('审批良品', o.pressDone), kv('单价', '¥18.00'), kv('完成率', pct(o.pressDone, o.orderQty)),
+      ]),
+    });
+
+    reg('s-proc-pack', {
+      kind: 'submodule', name: '4. 后道包装', tag: pct(o.packDone, o.orderQty), tagCls: o.packDone >= o.orderQty ? 'ok' : 'warn',
+      summary: [kv('计划', o.orderQty), kv('完成', o.packDone), kv('待包装', Math.max(0, o.pressDone - o.packDone)), kv('作业人', '吴师傅')],
+      detail: detailNode('后道包装 · 工序监控', [
+        kv('工序编码', 'PACK'), kv('计划量', o.orderQty), kv('审批良品', o.packDone), kv('单价', '¥12.00'), kv('完成率', pct(o.packDone, o.orderQty)),
+      ]),
+    });
+
+    /* Layer 4: Quality Inspection */
+    reg('m-qc', {
+      kind: 'module', name: '质量检验模块', code: 'process_inspection / final_inspection',
+      detail: detailNode('质量检验模块 · 汇总', [
+        kv('巡检总数', `${o.inspectQty} 件`), kv('总检总数', `${o.finalQty} 件`),
+        kv('一次合格率', pct(o.finalPass, o.finalQty || 1)), kv('累计返工', `${o.reworkTotal} 件`), kv('累计报废', `${o.scrapTotal} 件`),
+      ], [
+        detailNode('总检问题件明细 (按件号去重)', [kv('数据表', 'final_inspection_piece')], [], {
+          table: {
+            cols: ['问题件号', '处置方式', '责任工序', '问题原因', '原报工人'],
+            rows: [
+              ['P-1001', '返工 (rework)', '核心缝制', '袖口打折 / 浮线', '赵师傅'],
+              ['P-1002', '报废 (scrapped)', '核心缝制', '裁片破洞不可修复', '赵师傅'],
+              ['P-1005', '返工 (rework)', '整烫定型', '前襟压痕', '刘师傅'],
+            ],
+          },
+        }),
+      ], { note: '质检确认后，不合格件自动写入返工分量 (rework)，报废件写入报废分量 (scrapped)；合格件直接放行入库。' }),
+    });
+
+    reg('s-qc-line', {
+      kind: 'submodule', name: '过程巡检（线检）', tag: pct(o.inspectPass, o.inspectQty || 1), tagCls: 'info',
+      summary: [
+        kv('巡检数', o.inspectQty), kv('合格', o.inspectPass, 'ok'),
+        kv('返工', o.inspectRework, 'warn'), kv('报废', o.inspectScrap, 'danger'),
+      ],
+      detail: detailNode('过程巡检明细 (process_inspection)', [
+        kv('巡检总数', o.inspectQty), kv('合格数', o.inspectPass), kv('次品返工', o.inspectRework),
+        kv('线检报废', o.inspectScrap), kv('状态', 'confirmed'), kv('质检员', '钱质检'),
+      ], [
+        detailNode('按工序巡检记录', [kv('涉及工序', '核心缝制 / 整烫')], [], {
+          table: {
+            cols: ['巡检单号', '工序', '扎号', '巡检', '合格', '返工', '报废'],
+            rows: [
+              ['PI-201', '核心缝制', '#12', 15, 11, 2, 2],
+              ['PI-202', '核心缝制', '#18', 15, 13, 2, 0],
+              ['PI-203', '整烫定型', '#09', 15, 14, 1, 0],
+            ],
+          },
+        }),
+      ]),
+    });
+
+    reg('s-qc-final', {
+      kind: 'submodule', name: '成品总检', tag: pct(o.finalPass, o.finalQty || 1), tagCls: 'ok',
+      summary: [
+        kv('总检数', o.finalQty), kv('一次合格', o.finalPass, 'ok'),
+        kv('总检返工', o.finalRework, 'warn'), kv('总检报废', o.finalScrap, 'danger'),
+      ],
+      detail: detailNode('成品总检明细 (final_inspection)', [
+        kv('总检总数', o.finalQty), kv('一次合格', o.finalPass), kv('返工件数 (件号去重)', o.finalRework),
+        kv('报废件数 (件号去重)', o.finalScrap), kv('直接可入库', `${o.finalPass} 件`), kv('质检员', '孙总检'),
+      ], [nodes['m-qc'].detail.children[0]]),
+    });
+
+    /* Layer 5: Quality Exception Closed-Loop (5 cards in optimal non-crossing order) */
+    reg('m-loop', {
+      kind: 'module', name: '返工 · 报废 · 补做 · 缺件闭环模块', code: 'rework_order / reinspection / bundle_quality_split',
+      detail: detailNode('质量异常闭环总账', [
+        kv('返工单 (rework)', `${o.reworkTotal} 件`), kv('累计报废 (scrapped)', `${o.scrapTotal} 件`),
+        kv('补做单 (remake)', `${o.remakeTotal} 件`), kv('转缺件 (shortage)', `${o.shortageQty} 件`),
+        kv('复检合格回流', `${o.reinspectPass} 件`), kv('报废待处理余额', `${o.scrapRemaining} 件`),
+      ], [
+        detailNode('质量分量台账流水 (bundle_quality_split)', [kv('口径', 'sum(in) - sum(out)')], [], {
+          table: {
+            cols: ['状态 (quality_state)', '流入 (in)', '流出 (out)', '当前余额', '说明'],
+            rows: [
+              ['rework (返工中)', o.reworkTotal + o.reinspectRework, o.reinspectPass - Math.min(o.remakeReported, 12), Math.max(0, o.reworkTotal - o.reworkReported + o.reinspectRework), '次品修复待复检'],
+              ['scrapped (报废待处)', o.scrapTotal + o.reinspectScrap, o.remakeTotal + o.shortageQty, o.scrapRemaining, '可转补做或转缺件'],
+              ['remake (补做中)', o.remakeTotal, Math.min(o.remakeReported, o.remakeTotal), Math.max(0, o.remakeTotal - o.remakeReported), '报废件重新投产'],
+              ['shortage (缺件核销)', o.shortageQty, 0, o.shortageQty, '主管确认转缺件，扎继续流转'],
+            ],
+          },
+        }),
+      ], { note: '明确区分返工 (rework)、报废 (scrapped)、补做 (remake)、转缺件 (shortage) 四类质量状态；复检合格后回流至成品入库。' }),
+    });
+
+    reg('s-loop-rework', {
+      kind: 'submodule', name: '返工单', tag: 'kind=rework', tagCls: 'info', tone: 'tone-rework',
+      summary: [
+        kv('返工总数', `${o.reworkTotal} 件`), kv('已报工', `${o.reworkReported} 件`),
+        kv('待处理', `${Math.max(0, o.reworkTotal - o.reworkReported)} 件`, 'warn'), kv('状态', o.reworkTotal > o.reworkReported ? '返工中' : '已完成'),
+      ],
+      detail: detailNode('返工单明细 (rework_order · kind=rework)', [
+        kv('返工总数', `${o.reworkTotal} 件`), kv('已报工数', `${o.reworkReported} 件`),
+        kv('来源', '过程巡检 + 成品总检'), kv('生命周期', 'pending → assigned → reported → reinspect'),
+      ], [
+        detailNode('返工单 RW-001 (总检来源)', [
+          kv('单号', 'RW-001'), kv('数量', `${o.finalRework} 件`), kv('责任工序', '核心缝制'),
+          kv('返工人', '赵师傅'), kv('状态', 'reported（待复检）'), kv('原因', '总检不合格自动返工'),
+        ]),
+        detailNode('返工单 RW-002 (线检来源)', [
+          kv('单号', 'RW-002'), kv('数量', `${o.inspectRework} 件`), kv('责任工序', '核心缝制'),
+          kv('返工人', '王师傅'), kv('状态', 'completed'), kv('原因', '线检跳针/打折'),
+        ]),
+      ], { note: '注意：reported_qty 仅表示车工已返工报工，是否合格必须以复检 (reinspection) 结果为准。' }),
+    });
+
+    reg('s-loop-reinspect', {
+      kind: 'submodule', name: '复检分流', tag: 'reinspection', tagCls: 'ok', tone: 'tone-reinspect',
+      summary: [
+        kv('复检总数', `${o.reinspectTotal} 件`), kv('合格回流', `${o.reinspectPass} 件`, 'ok'),
+        kv('继续返工', `${o.reinspectRework} 件`, 'warn'), kv('再报废', `${o.reinspectScrap} 件`, 'danger'),
+      ],
+      detail: detailNode('复检结果三路分流 (reinspection)', [
+        kv('复检总数', `${o.reinspectTotal} 件`), kv('合格 passed_qty', `${o.reinspectPass} 件`),
+        kv('继续返工 rework_qty', `${o.reinspectRework} 件`), kv('再报废 scrapped_qty', `${o.reinspectScrap} 件`),
+        kv('守恒校验', `${o.reinspectPass} + ${o.reinspectRework} + ${o.reinspectScrap} = ${o.reinspectTotal}`),
+      ], [
+        detailNode('分流 1：复检合格 → 正常回流', [kv('数量', `${o.reinspectPass} 件`), kv('台账动作', 'rework/remake out + normal in'), kv('下游动作', '生成新总检合格记录，可办理成品入库')]),
+        detailNode('分流 2：复检仍不合格 → 继续返工', [kv('数量', `${o.reinspectRework} 件`), kv('流向', '底部回环返回返工单继续修复')]),
+        detailNode('分流 3：复检不可修 → 再次报废', [kv('数量', `${o.reinspectScrap} 件`), kv('台账动作', 'rework/remake out + scrapped in')]),
+      ]),
+    });
+
+    reg('s-loop-remake', {
+      kind: 'submodule', name: '补做单', tag: 'kind=remake', tagCls: 'purple', tone: 'tone-remake',
+      summary: [
+        kv('补做总数', `${o.remakeTotal} 件`, 'purple'), kv('已报工', `${o.remakeReported} 件`),
+        kv('待补完', `${Math.max(0, o.remakeTotal - o.remakeReported)} 件`), kv('来源', '报废重做'),
+      ],
+      detail: detailNode('补做单明细 (rework_order · kind=remake)', [
+        kv('单号前缀', 'RM-'), kv('补做总数', `${o.remakeTotal} 件`), kv('已报工', `${o.remakeReported} 件`),
+        kv('质量台账', 'scrapped out + remake in'), kv('完成后去向', '送复检，合格后回流正常入库'),
+      ], [
+        detailNode('补做单 RM-001', [kv('数量', `${o.remakeTotal} 件`), kv('原因', '报废裁片重裁补缝'), kv('负责人', '李师傅'), kv('当前状态', o.remakeReported >= o.remakeTotal ? '已报工待复检' : '补做中')]),
+      ]),
+    });
+
+    reg('s-loop-scrap', {
+      kind: 'submodule', name: '报废登记', tag: 'scrapped', tagCls: 'danger', tone: 'tone-scrapped',
+      summary: [
+        kv('累计报废', `${o.scrapTotal} 件`, 'danger'), kv('待处余额', `${o.scrapRemaining} 件`, 'danger'),
+        kv('已转补做', `${o.remakeTotal} 件`, 'purple'), kv('已转缺件', `${o.shortageQty} 件`, 'teal'),
+      ],
+      detail: detailNode('报废台账与去向核销 (scrapped)', [
+        kv('巡检+总检报废', `${o.scrapTotal} 件`), kv('复检再报废', `${o.reinspectScrap} 件`),
+        kv('已转补做 (remake)', `${o.remakeTotal} 件`), kv('已转缺件 (shortage)', `${o.shortageQty} 件`),
+        kv('当前可处理余额', `${o.scrapRemaining} 件`),
+      ], [
+        detailNode('去向 1：生成补做单 (remake)', [kv('已转数量', `${o.remakeTotal} 件`), kv('校验规则', '补做数 ≤ 报废可补余额')]),
+        detailNode('去向 2：转缺件 (shortage)', [kv('已转数量', `${o.shortageQty} 件`), kv('校验规则', '主管级确认，无法补做时核销')]),
+        detailNode('去向 3：保留报废待处', [kv('当前余额', `${o.scrapRemaining} 件`), kv('待决定', '可继续选择补做或转缺件')]),
+      ]),
+    });
+
+    reg('s-loop-shortage', {
+      kind: 'submodule', name: '转缺件', tag: 'shortage', tagCls: 'teal', tone: 'tone-shortage',
+      summary: [
+        kv('缺件核销', `${o.shortageQty} 件`, 'teal'), kv('审批人', '生产主管'),
+        kv('原因', o.shortageQty > 0 ? '余料不足' : '无缺件'), kv('扎流转', '允许继续'),
+      ],
+      detail: detailNode('报废转缺件记录 (bundle.shortage_qty)', [
+        kv('累计缺件', `${o.shortageQty} 件`), kv('缺件原因', o.shortageQty > 0 ? '同缸号面料不足，无法补做' : '无'),
+        kv('台账动作', 'scrapped out + shortage in'), kv('扎号处理', '该扎按缺件核销，不阻塞整单发货与结案'),
+      ]),
+    });
+
+    /* Layer 6: Receipt + Shipment (2 modules in one horizontal row) */
+    reg('m-receipt', {
+      kind: 'module', name: '成品入库模块', code: 'finished_receipt / inventory',
+      detail: detailNode('成品入库模块 · 汇总', [
+        kv('累计入库', `${o.receivedQty} 件`), kv('当前成品库存', `${stockAvail} 件`), kv('入库完成率', pct(o.receivedQty, o.orderQty)),
+      ], [
+        detailNode('成品入库单列表', [kv('入库单数', '3 张')], [], {
+          table: {
+            cols: ['入库单号', '来源', '入库件数', '仓库', '审核状态'],
+            rows: [
+              ['FR-031', '一次总检合格', Math.round(o.receivedQty * 0.55), '成品 1 号仓', '已审核'],
+              ['FR-032', '一次总检合格', Math.round(o.receivedQty * 0.30), '成品 1 号仓', '已审核'],
+              ['FR-033', '复检合格回流', o.receivedQty - Math.round(o.receivedQty * 0.85), '成品 1 号仓', '已审核'],
+            ],
+          },
+        }),
+      ]),
+    });
+
+    reg('s-rec-order', {
+      kind: 'submodule', name: '成品入库单', tag: '已审核', tagCls: 'ok',
+      summary: [kv('累计入库', `${o.receivedQty} 件`, 'ok'), kv('入库单数', '3 张'), kv('仓库', '成品 1 仓')],
+      detail: detailNode('成品入库单明细', [kv('累计入库', `${o.receivedQty} 件`), kv('单据状态', 'approved'), kv('可入依据', '已确认总检 + 复检合格余额')], [nodes['m-receipt'].detail.children[0]]),
+    });
+
+    reg('s-rec-inv', {
+      kind: 'submodule', name: '成品库存', tag: `${stockAvail} 件可发`, tagCls: 'info',
+      summary: [kv('总入库', o.receivedQty), kv('已出库', o.shippedQty), kv('当前可发', stockAvail, 'ok')],
+      detail: detailNode('成品库存流水 (inventory_ledger)', [kv('库存类型', 'finished'), kv('入库累计', `+${o.receivedQty}`), kv('发货扣减', `-${o.shippedQty}`), kv('当前结存', `${stockAvail} 件`)]),
+    });
+
+    reg('m-ship', {
+      kind: 'module', name: '发货交付模块', code: 'shipment / shipment_line',
+      detail: detailNode('发货交付模块 · 汇总', [
+        kv('订单数', `${o.orderQty} 件`), kv('已出货', `${o.shippedQty} 件`), kv('未出货', `${unshipped} 件`),
+        kv('缺件核销', `${o.shortageQty} 件`), kv('交付进度', pct(o.shippedQty, o.orderQty)),
+      ], [
+        detailNode('发货单明细', [kv('客户', o.customer)], [], {
+          table: {
+            cols: ['发货单号', '发货日期', '发货件数', '客户', '状态'],
+            rows: [
+              ['SH-1206-01', '2026-12-06', Math.round(o.shippedQty * 0.5), o.customer, '已确认'],
+              ['SH-1209-02', '2026-12-09', o.shippedQty - Math.round(o.shippedQty * 0.5), o.customer, '已确认'],
+            ],
+          },
+        }),
+      ]),
+    });
+
+    reg('s-ship-order', {
+      kind: 'submodule', name: '发货单', tag: o.shippedQty > 0 ? '已确认' : '待发货', tagCls: o.shippedQty > 0 ? 'ok' : 'warn',
+      summary: [kv('已出货', `${o.shippedQty} 件`, 'ok'), kv('发货批次', o.shippedQty > 0 ? '2 批' : '0 批'), kv('客户', o.customer)],
+      detail: detailNode('发货单记录 (shipment)', [kv('已出货数', `${o.shippedQty} 件`), kv('客户', o.customer), kv('退货扣减', '0 件')], [nodes['m-ship'].detail.children[0]]),
+    });
+
+    reg('s-ship-rem', {
+      kind: 'submodule', name: '交付 / 未出货', tag: pct(o.shippedQty, o.orderQty), tagCls: unshipped === 0 ? 'ok' : 'warn',
+      summary: [kv('订单数', o.orderQty), kv('未出货', unshipped, unshipped > 0 ? 'warn' : 'ok'), kv('缺件核销', o.shortageQty, 'teal')],
+      detail: detailNode('订单交付差异核算', [
+        kv('订单总数', `${o.orderQty} 件`), kv('已交付', `${o.shippedQty} 件`), kv('待交付余额', `${unshipped} 件`),
+        kv('其中缺件核销', `${o.shortageQty} 件`), kv('剩余交期', `${o.remainingDays} 天`),
+      ]),
+    });
+
+    return { order: o, nodes };
+  }
+
+  /* ======================== 2. Clean zero-crossing edge definitions ======================== */
+  const EDGES = [
+    /* L1 internal */
+    { id: 'e-o1', from: 's-order-info', to: 's-order-prod', type: 'h-direct', cls: 'flow', label: '' },
+    { id: 'e-o2', from: 's-order-prod', to: 's-order-prog', type: 'h-direct', cls: 'flow', label: '' },
+
+    /* L1 -> L2 split */
+    { id: 'e-12a', from: 'm-order', to: 'm-material', type: 'v-branch', cls: 'flow', fromX: 0.28, toX: 0.50, midY: 0.50, label: '备料指令' },
+    { id: 'e-12b', from: 'm-order', to: 'm-cutting',  type: 'v-branch', cls: 'flow', fromX: 0.72, toX: 0.50, midY: 0.50, label: '裁床指令' },
+
+    /* L2 internal */
+    { id: 'e-m1', from: 's-mat-in',     to: 's-mat-out',    type: 'h-direct', cls: 'flow', label: '' },
+    { id: 'e-c1', from: 's-cut-marker', to: 's-cut-sheet',  type: 'h-direct', cls: 'flow', label: '' },
+    { id: 'e-c2', from: 's-cut-sheet',  to: 's-cut-bundle', type: 'h-direct', cls: 'flow', label: '' },
+
+    /* L2 -> L3 merge */
+    { id: 'e-23a', from: 'm-material', to: 'm-prod', type: 'v-branch', cls: 'flow', fromX: 0.50, toX: 0.25, midY: 0.50, label: '发料到线' },
+    { id: 'e-23b', from: 'm-cutting',  to: 'm-prod', type: 'v-branch', cls: 'flow', fromX: 0.50, toX: 0.72, midY: 0.50, label: '扎号投产' },
+
+    /* L3 internal */
+    { id: 'e-p1', from: 's-proc-prep',  to: 's-proc-sew',   type: 'h-direct', cls: 'flow', label: '' },
+    { id: 'e-p2', from: 's-proc-sew',   to: 's-proc-press', type: 'h-direct', cls: 'flow', label: '' },
+    { id: 'e-p3', from: 's-proc-press', to: 's-proc-pack',  type: 'h-direct', cls: 'flow', label: '' },
+
+    /* L3 -> L4 */
+    { id: 'e-34a', from: 'm-prod', to: 's-qc-line',  type: 'v-branch', cls: 'flow', fromX: 0.30, toX: 0.50, midY: 0.50, corridor: [3, 4], label: '工序报工巡检' },
+    { id: 'e-34b', from: 'm-prod', to: 's-qc-final', type: 'v-branch', cls: 'flow', fromX: 0.70, toX: 0.50, midY: 0.50, corridor: [3, 4], label: '末道完工总检' },
+
+    /* L4 internal */
+    { id: 'e-q1', from: 's-qc-line', to: 's-qc-final', type: 'h-direct', cls: 'flow', label: '放行' },
+
+    /* L4 -> L5 quality exception entries */
+    { id: 'e-45-rw', from: 'm-qc', to: 's-loop-rework', type: 'v-branch', cls: 'rework',   fromX: 0.20, toX: 0.50, midY: 0.50, corridor: [4, 5], label: '次品返工 (rework)' },
+    { id: 'e-45-sc', from: 'm-qc', to: 's-loop-scrap',  type: 'v-branch', cls: 'scrapped', fromX: 0.80, toX: 0.50, midY: 0.50, corridor: [4, 5], label: '检验报废 (scrapped)' },
+
+    /* L5 internal (adjacent neighbor horizontal arrows — ZERO crossing) */
+    { id: 'e-l-rw2ri', from: 's-loop-rework', to: 's-loop-reinspect', type: 'h-direct', cls: 'rework',   label: '报工' },
+    { id: 'e-l-sc2rm', from: 's-loop-scrap',  to: 's-loop-remake',    type: 'h-direct', cls: 'remake',   label: '补做' },
+    { id: 'e-l-rm2ri', from: 's-loop-remake', to: 's-loop-reinspect', type: 'h-direct', cls: 'remake',   label: '报工' },
+    { id: 'e-l-sc2sh', from: 's-loop-scrap',  to: 's-loop-shortage',  type: 'h-direct', cls: 'shortage', label: '缺件' },
+
+    /* L5 reinspection U-loops strictly in L5 lower reserved corridor */
+    { id: 'e-l-loop-rw', from: 's-loop-reinspect', to: 's-loop-rework', type: 'u-bottom', cls: 'loop',          fromX: 0.26, toX: 0.55, drop: 24, label: '继续返工' },
+    { id: 'e-l-loop-sc', from: 's-loop-reinspect', to: 's-loop-scrap',  type: 'u-bottom', cls: 'scrapped-dash', fromX: 0.74, toX: 0.45, drop: 36, label: '复检再报废' },
+
+    /* L4 -> L6 left outer highway (direct pass bypassing L5 completely!) */
+    { id: 'e-46-pass', from: 'm-qc', to: 'm-receipt', type: 'left-highway', cls: 'pass', label: '检验合格 · 直接入库' },
+
+    /* L5 -> L6 */
+    { id: 'e-56-pass', from: 's-loop-reinspect', to: 'm-receipt', type: 'v-branch', cls: 'pass',     fromX: 0.50, toX: 0.58, midY: 0.50, corridor: [5, 6], label: '复检合格回流' },
+    { id: 'e-56-sh',   from: 's-loop-shortage',  to: 'm-ship',    type: 'v-branch', cls: 'shortage', fromX: 0.50, toX: 0.78, midY: 0.50, corridor: [5, 6], label: '缺件核销继续流转' },
+
+    /* L6 internal */
+    { id: 'e-r1', from: 's-rec-order',  to: 's-rec-inv',    type: 'h-direct', cls: 'flow', label: '' },
+    { id: 'e-6h', from: 'm-receipt',    to: 'm-ship',       type: 'h-direct', cls: 'flow', label: '发货' },
+    { id: 'e-s1', from: 's-ship-order', to: 's-ship-rem',   type: 'h-direct', cls: 'flow', label: '' },
+  ];
+
+  /* ======================== 3. DOM & rendering ======================== */
+  const sceneOrders = document.getElementById('scene-orders');
+  const sceneFlow = document.getElementById('scene-flow');
+  const ordersTbody = document.getElementById('orders-tbody');
+  const flowBanner = document.getElementById('flow-banner');
+  const flowCanvas = document.getElementById('flow-canvas');
+  const demoCursor = document.getElementById('demo-cursor');
+  const clickRipple = document.getElementById('click-ripple');
+
+  const btnBackOrders = document.getElementById('btn-back-orders');
+  const btnPlay = document.getElementById('btn-play');
+  const btnPrev = document.getElementById('btn-prev');
+  const btnNext = document.getElementById('btn-next');
+  const btnReplay = document.getElementById('btn-replay');
+  const chkManual = document.getElementById('chk-manual');
+  const rngSpeed = document.getElementById('rng-speed');
+  const outSpeed = document.getElementById('out-speed');
+  const stepBadge = document.getElementById('step-badge');
+  const stepDesc = document.getElementById('step-desc');
+  const stepProgress = document.getElementById('step-progress');
+
+  const detailDialog = document.getElementById('detail-dialog');
+  const dlgTitle = document.getElementById('dlg-title');
+  const dlgCrumbs = document.getElementById('dlg-crumbs');
+  const dlgContent = document.getElementById('dlg-content');
+
+  let activeOrder = ORDERS[0];
+  let activeModel = buildOrderModel(activeOrder);
+  let detailStack = [];
+
+  const esc = v => String(v ?? '—')
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+
+  function renderOrdersTable() {
+    ordersTbody.innerHTML = ORDERS.map(o => {
+      const ratio = o.orderQty > 0 ? Math.min(100, Math.round((o.receivedQty / o.orderQty) * 100)) : 0;
+      return `
+        <tr data-order-id="${esc(o.id)}">
+          <td class="order-code">${esc(o.id)}</td>
+          <td>
+            <div class="prod-cell">
+              <span class="prod-thumb" style="background:${esc(o.thumbBg)}">${esc(o.thumbText)}</span>
+              <div>
+                <strong>${esc(o.product)}</strong>
+                <span class="prod-sub">${esc(o.styleNo)} · ${esc(o.color)} · ${esc(o.spec)}</span>
+              </div>
+            </div>
+          </td>
+          <td>${esc(o.customer)}</td>
+          <td><strong>${o.orderQty}</strong> 件</td>
+          <td>${o.receivedQty} / <strong>${o.shippedQty}</strong></td>
+          <td>
+            <span style="font-size:12px;font-weight:700">${ratio}%</span>
+            <div class="mini-bar"><i style="width:${ratio}%"></i></div>
+          </td>
+          <td>${esc(o.dueDate)}</td>
+          <td><span class="status-pill ${esc(o.status)}">${esc(o.statusLabel)}</span></td>
+          <td>
+            <div class="row-actions">
+              <button type="button" disabled title="演示页只读">编辑</button>
+              <button class="monitor-btn" type="button" data-open-order="${esc(o.id)}">全流程监控</button>
+              <button type="button" disabled title="演示页只读">删除</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderSubmodule(id) {
+    const n = activeModel.nodes[id];
+    const items = (n.summary || []).map(x => `<li><span>${esc(x.k)}</span><strong class="${esc(x.cls)}">${esc(x.v)}</strong></li>`).join('');
+    return `
+      <article class="submodule ${esc(n.tone || '')}" data-id="${esc(n.id)}">
+        <div class="sub-head">
+          <h3 class="sub-name">${esc(n.name)}</h3>
+          ${n.tag ? `<span class="sub-tag ${esc(n.tagCls || '')}">${esc(n.tag)}</span>` : ''}
+        </div>
+        <ul class="summary">${items}</ul>
+        <div class="sub-foot">
+          <button class="btn-detail" type="button" data-detail="${esc(n.id)}">详细 →</button>
+        </div>
+      </article>
+    `;
+  }
+
+  function renderModule(id, subIds, extraCls = '', subRowCls = '') {
+    const m = activeModel.nodes[id];
+    return `
+      <section class="module ${extraCls}" data-id="${esc(m.id)}">
+        <div class="module-head">
+          <div class="module-title-wrap">
+            <h2 class="module-name">${esc(m.name)}</h2>
+            <span class="module-code">${esc(m.code || '')}</span>
+          </div>
+          <button class="btn-detail" type="button" data-detail="${esc(m.id)}">详细 →</button>
+        </div>
+        <div class="sub-row ${subRowCls}">${subIds.map(renderSubmodule).join('')}</div>
+      </section>
+    `;
+  }
+
+  function renderFlowchart(order) {
+    activeOrder = order;
+    activeModel = buildOrderModel(order);
+
+    const o = activeOrder;
+    const unshipped = Math.max(0, o.orderQty - o.shippedQty);
+    flowBanner.innerHTML = `
+      <div class="flow-banner-main">
+        <span class="prod-thumb" style="background:${esc(o.thumbBg)}">${esc(o.thumbText)}</span>
+        <div>
+          <div class="flow-banner-title">${esc(o.id)} · ${esc(o.product)}（${esc(o.styleNo)}）</div>
+          <div style="font-size:12px;color:#64748b;margin-top:2px">客户：${esc(o.customer)} · 交期：${esc(o.dueDate)} · 当前节点：${esc(o.currentNode)}</div>
+        </div>
+      </div>
+      <div class="flow-kpis">
+        <span class="kpi-chip">订单数<strong>${o.orderQty}</strong></span>
+        <span class="kpi-chip">入库<strong>${o.receivedQty}</strong></span>
+        <span class="kpi-chip">未出货<strong>${unshipped}</strong></span>
+        <span class="kpi-chip warn">返工<strong>${o.reworkTotal}</strong></span>
+        <span class="kpi-chip danger">报废<strong>${o.scrapTotal}</strong></span>
+        <span class="kpi-chip">补做<strong>${o.remakeTotal}</strong></span>
+        <span class="kpi-chip">缺件<strong>${o.shortageQty}</strong></span>
+      </div>
+    `;
+
+    const svgDefs = `
+      <svg id="arrows" aria-hidden="true">
+        <defs>
+          <marker id="arr-blue"   viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,1 L9,5 L0,9 z" fill="#2563eb"/></marker>
+          <marker id="arr-green"  viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,1 L9,5 L0,9 z" fill="#16a34a"/></marker>
+          <marker id="arr-orange" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,1 L9,5 L0,9 z" fill="#ea580c"/></marker>
+          <marker id="arr-red"    viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,1 L9,5 L0,9 z" fill="#dc2626"/></marker>
+          <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,1 L9,5 L0,9 z" fill="#7c3aed"/></marker>
+          <marker id="arr-teal"   viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,1 L9,5 L0,9 z" fill="#0d9488"/></marker>
+        </defs>
+        <g id="edge-layer"></g>
+      </svg>
+    `;
+
+    flowCanvas.innerHTML = svgDefs + `
+      <div class="layer" data-layer="1">
+        <div class="layer-tag" data-layer-tag="1"><b>L1</b><span>订单计划层</span></div>
+        ${renderModule('m-order', ['s-order-info', 's-order-prod', 's-order-prog'])}
+      </div>
+
+      <div class="layer" data-layer="2">
+        <div class="layer-tag" data-layer-tag="2"><b>L2</b><span>物料与裁剪</span></div>
+        ${renderModule('m-material', ['s-mat-in', 's-mat-out'], 'w-38', 'tight')}
+        ${renderModule('m-cutting', ['s-cut-marker', 's-cut-sheet', 's-cut-bundle'], 'w-62', 'tight')}
+      </div>
+
+      <div class="layer" data-layer="3">
+        <div class="layer-tag" data-layer-tag="3"><b>L3</b><span>工序生产层</span></div>
+        ${renderModule('m-prod', ['s-proc-prep', 's-proc-sew', 's-proc-press', 's-proc-pack'], '', 'tight')}
+      </div>
+
+      <div class="layer" data-layer="4">
+        <div class="layer-tag" data-layer-tag="4"><b>L4</b><span>质量检验层</span></div>
+        ${renderModule('m-qc', ['s-qc-line', 's-qc-final'])}
+      </div>
+
+      <div class="layer" data-layer="5">
+        <div class="layer-tag" data-layer-tag="5"><b>L5</b><span>异常闭环层</span></div>
+        ${renderModule('m-loop', ['s-loop-rework', 's-loop-reinspect', 's-loop-remake', 's-loop-scrap', 's-loop-shortage'], 'quality-loop', 'loop-5')}
+      </div>
+
+      <div class="layer" data-layer="6">
+        <div class="layer-tag" data-layer-tag="6"><b>L6</b><span>入库交付层</span></div>
+        ${renderModule('m-receipt', ['s-rec-order', 's-rec-inv'], 'w-50', 'tight')}
+        ${renderModule('m-ship', ['s-ship-order', 's-ship-rem'], 'w-50', 'tight')}
+      </div>
+    `;
+  }
+
+  /* ======================== 4. Zero-crossing orthogonal SVG router ======================== */
+  function roundedPolyline(pts, r = 10) {
+    if (pts.length < 2) return '';
+    let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const prev = pts[i - 1], curr = pts[i], next = pts[i + 1];
+      const v1x = curr.x - prev.x, v1y = curr.y - prev.y;
+      const v2x = next.x - curr.x, v2y = next.y - curr.y;
+      const len1 = Math.hypot(v1x, v1y), len2 = Math.hypot(v2x, v2y);
+      const rad = Math.min(r, len1 / 2, len2 / 2);
+      if (rad < 1) {
+        d += ` L ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`;
+        continue;
+      }
+      const p1x = curr.x - (v1x / len1) * rad;
+      const p1y = curr.y - (v1y / len1) * rad;
+      const p2x = curr.x + (v2x / len2) * rad;
+      const p2y = curr.y + (v2y / len2) * rad;
+      d += ` L ${p1x.toFixed(1)} ${p1y.toFixed(1)} Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${p2x.toFixed(1)} ${p2y.toFixed(1)}`;
+    }
+    const last = pts[pts.length - 1];
+    d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+    return d;
+  }
+
+  function boxOf(id, rootRect) {
+    const el = flowCanvas.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      el,
+      left: r.left - rootRect.left,
+      right: r.right - rootRect.left,
+      top: r.top - rootRect.top,
+      bottom: r.bottom - rootRect.top,
+      w: r.width,
+      h: r.height,
+      cx: r.left - rootRect.left + r.width / 2,
+      cy: r.top - rootRect.top + r.height / 2,
+    };
+  }
+
+  let visibleNodes = new Set();
+  let visibleEdges = new Set();
+
+  function drawEdges() {
+    const svg = document.getElementById('arrows');
+    const edgeLayer = document.getElementById('edge-layer');
+    if (!svg || !edgeLayer || !sceneFlow.classList.contains('active')) return;
+
+    const rootRect = flowCanvas.getBoundingClientRect();
+    const w = Math.max(1, rootRect.width);
+    const h = Math.max(1, rootRect.height);
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    svg.setAttribute('width', w);
+    svg.setAttribute('height', h);
+
+    let html = '';
+    const GAP = 4;
+
+    for (const e of EDGES) {
+      if (!visibleEdges.has(e.id)) continue;
+      if (!visibleNodes.has(e.from) || !visibleNodes.has(e.to)) continue;
+      const a = boxOf(e.from, rootRect);
+      const b = boxOf(e.to, rootRect);
+      if (!a || !b) continue;
+
+      let pts = [];
+      let labelPos = null;
+
+      if (e.type === 'h-direct') {
+        const goRight = b.cx >= a.cx;
+        const x1 = goRight ? a.right + GAP : a.left - GAP;
+        const x2 = goRight ? b.left - GAP : b.right + GAP;
+        const y = (a.cy + b.cy) / 2;
+        pts = [{ x: x1, y }, { x: x2, y }];
+        labelPos = { x: (x1 + x2) / 2, y: y - 16 };
+      } else if (e.type === 'v-branch') {
+        const x1 = a.left + a.w * (e.fromX ?? 0.5);
+        const y1 = a.bottom + GAP;
+        const x2 = b.left + b.w * (e.toX ?? 0.5);
+        const y2 = b.top - GAP;
+        let midY = y1 + (y2 - y1) * (e.midY ?? 0.5);
+        if (e.corridor) {
+          const l1 = flowCanvas.querySelector(`.layer[data-layer="${e.corridor[0]}"]`);
+          const l2 = flowCanvas.querySelector(`.layer[data-layer="${e.corridor[1]}"]`);
+          if (l1 && l2) {
+            const r1 = l1.getBoundingClientRect();
+            const r2 = l2.getBoundingClientRect();
+            const cTop = r1.bottom - rootRect.top;
+            const cBot = r2.top - rootRect.top;
+            midY = cTop + (cBot - cTop) * (e.midY ?? 0.5);
+          }
+        }
+        if (Math.abs(x1 - x2) < 4) {
+          pts = [{ x: x1, y: y1 }, { x: x2, y: y2 }];
+          labelPos = { x: x1, y: midY };
+        } else {
+          pts = [{ x: x1, y: y1 }, { x: x1, y: midY }, { x: x2, y: midY }, { x: x2, y: y2 }];
+          labelPos = { x: (x1 + x2) / 2, y: midY };
+        }
+      } else if (e.type === 'u-bottom') {
+        const x1 = a.left + a.w * (e.fromX ?? 0.5);
+        const y1 = a.bottom + GAP;
+        const x2 = b.left + b.w * (e.toX ?? 0.5);
+        const y2 = b.bottom + GAP;
+        const lowY = Math.max(y1, y2) + (e.drop ?? 24);
+        pts = [{ x: x1, y: y1 }, { x: x1, y: lowY }, { x: x2, y: lowY }, { x: x2, y: y2 }];
+        labelPos = { x: (x1 + x2) / 2, y: lowY };
+      } else if (e.type === 'left-highway') {
+        /* Clean outer left corridor between layer tags (x <= 74) and modules (x >= 116) */
+        const laneX = 93;
+        const x1 = a.left - GAP;
+        const y1 = a.cy;
+        const x2 = b.left - GAP;
+        const y2 = b.cy;
+        pts = [{ x: x1, y: y1 }, { x: laneX, y: y1 }, { x: laneX, y: y2 }, { x: x2, y: y2 }];
+        labelPos = { x: laneX, y: (y1 + y2) / 2, vertical: true };
+      }
+
+      const d = roundedPolyline(pts, 10);
+      html += `<path class="edge-path visible ${esc(e.cls)}" d="${d}"></path>`;
+      html += `<path class="edge-flow-overlay visible" d="${d}"></path>`;
+
+      if (e.label && labelPos) {
+        const text = esc(e.label);
+        if (labelPos.vertical) {
+          const pw = 24, ph = Math.max(96, e.label.length * 13 + 18);
+          html += `
+            <g transform="translate(${labelPos.x.toFixed(1)}, ${labelPos.y.toFixed(1)})">
+              <rect class="edge-pill-rect visible" x="${(-pw / 2).toFixed(1)}" y="${(-ph / 2).toFixed(1)}" width="${pw}" height="${ph}"></rect>
+              <text class="edge-pill-text visible ${esc(e.cls)}" transform="rotate(-90)" x="0" y="0">${text}</text>
+            </g>
+          `;
+        } else {
+          const charW = [...e.label].reduce((s, ch) => s + (ch.charCodeAt(0) > 127 ? 11.2 : 6.4), 0);
+          const pw = Math.max(38, charW + 16);
+          const ph = 20;
+          html += `
+            <rect class="edge-pill-rect visible" x="${(labelPos.x - pw / 2).toFixed(1)}" y="${(labelPos.y - ph / 2).toFixed(1)}" width="${pw.toFixed(1)}" height="${ph}"></rect>
+            <text class="edge-pill-text visible ${esc(e.cls)}" x="${labelPos.x.toFixed(1)}" y="${labelPos.y.toFixed(1)}">${text}</text>
+          `;
+        }
+      }
+    }
+
+    edgeLayer.innerHTML = html;
+  }
+
+  /* ======================== 5. Recursive drill-down modal ======================== */
+  function renderDialog() {
+    const cur = detailStack[detailStack.length - 1];
+    if (!cur) return;
+
+    dlgTitle.textContent = cur.name || '详细';
+    dlgCrumbs.innerHTML = detailStack.map((item, idx) => {
+      const last = idx === detailStack.length - 1;
+      return `${idx ? '<span class="sep">›</span>' : ''}${last
+        ? `<span class="cur">${esc(item.name)}</span>`
+        : `<button type="button" data-crumb="${idx}">${esc(item.name)}</button>`}`;
+    }).join('') + (detailStack.length > 1 ? '<button class="back-btn" type="button" data-back="1">← 返回上一级</button>' : '');
+
+    const fields = cur.fields || [];
+    const children = cur.children || [];
+    const table = cur.table;
+
+    dlgContent.innerHTML = `
+      ${cur.note ? `<p class="dlg-note">${esc(cur.note)}</p>` : ''}
+      ${fields.length ? `
+        <section class="dlg-section">
+          <h3>关键指标</h3>
+          <div class="kv-grid">
+            ${fields.map(f => `<div class="kv-card"><span class="k">${esc(f.k)}</span><span class="v">${esc(f.v)}</span></div>`).join('')}
+          </div>
+        </section>
+      ` : ''}
+      ${table ? `
+        <section class="dlg-section">
+          <h3>明细记录</h3>
+          <table class="dlg-table">
+            <thead><tr>${table.cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+            <tbody>${table.rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody>
+          </table>
+        </section>
+      ` : ''}
+      <section class="dlg-section">
+        <h3>下级明细（${children.length}）</h3>
+        ${children.length ? `
+          <div class="drill-list">
+            ${children.map((ch, idx) => `
+              <div class="drill-row">
+                <div>
+                  <div class="drill-title">${esc(ch.name)}</div>
+                  <div class="drill-sub">${esc((ch.fields || []).slice(0, 3).map(f => `${f.k}: ${f.v}`).join(' · ') || '点击进入查看')}</div>
+                </div>
+                <button class="btn-detail" type="button" data-drill="${idx}">进入详细 →</button>
+              </div>
+            `).join('')}
+          </div>
+        ` : '<p style="font-size:12px;color:#64748b;margin:0">已到达最底层明细。</p>'}
+      </section>
+    `;
+  }
+
+  function openDetail(nodeId) {
+    const node = activeModel.nodes[nodeId];
+    if (!node || !node.detail) return;
+    detailStack = [node.detail];
+    renderDialog();
+    if (!detailDialog.open) detailDialog.showModal();
+  }
+
+  /* ======================== 6. Step-based animation engine ======================== */
+  const STEPS = [
+    {
+      title: '多产品订单列表页',
+      delay: 1400,
+      scene: 'orders',
+      cursor: 'start',
+    },
+    {
+      title: '鼠标移动至目标订单行操作栏',
+      delay: 1300,
+      scene: 'orders',
+      cursor: 'move',
+    },
+    {
+      title: '悬停并点击「全流程监控」按钮',
+      delay: 1100,
+      scene: 'orders',
+      cursor: 'click',
+    },
+    {
+      title: '产品订单列表渐隐，切换至该产品全流程图',
+      delay: 950,
+      scene: 'transition',
+    },
+    {
+      title: 'L1 订单计划层：产品订单模块（同层一行）',
+      delay: 1300,
+      scene: 'flow',
+      layers: [1],
+      nodes: ['m-order', 's-order-info', 's-order-prod', 's-order-prog'],
+      edges: ['e-o1', 'e-o2'],
+    },
+    {
+      title: 'L2 产前准备层：物料准备 & 裁剪模块并行',
+      delay: 1400,
+      scene: 'flow',
+      layers: [2],
+      nodes: ['m-material', 's-mat-in', 's-mat-out', 'm-cutting', 's-cut-marker', 's-cut-sheet', 's-cut-bundle'],
+      edges: ['e-12a', 'e-12b', 'e-m1', 'e-c1', 'e-c2'],
+    },
+    {
+      title: 'L3 工序生产层：领料与扎号汇合投产',
+      delay: 1400,
+      scene: 'flow',
+      layers: [3],
+      nodes: ['m-prod', 's-proc-prep', 's-proc-sew', 's-proc-press', 's-proc-pack'],
+      edges: ['e-23a', 'e-23b', 'e-p1', 'e-p2', 'e-p3'],
+    },
+    {
+      title: 'L4 质量检验层：过程巡检 → 成品总检',
+      delay: 1300,
+      scene: 'flow',
+      layers: [4],
+      nodes: ['m-qc', 's-qc-line', 's-qc-final'],
+      edges: ['e-34a', 'e-34b', 'e-q1'],
+    },
+    {
+      title: 'L5 异常闭环（返工）：次品返工 → 返工单 → 复检',
+      delay: 1500,
+      scene: 'flow',
+      layers: [5],
+      nodes: ['m-loop', 's-loop-rework', 's-loop-reinspect'],
+      edges: ['e-45-rw', 'e-l-rw2ri'],
+    },
+    {
+      title: 'L5 异常闭环（报废与补做）：报废 → 补做单 → 复检',
+      delay: 1500,
+      scene: 'flow',
+      layers: [5],
+      nodes: ['s-loop-scrap', 's-loop-remake'],
+      edges: ['e-45-sc', 'e-l-sc2rm', 'e-l-rm2ri'],
+    },
+    {
+      title: 'L5 异常闭环（转缺件与复检回环）：转缺件 / 继续返工 / 再报废',
+      delay: 1600,
+      scene: 'flow',
+      layers: [5],
+      nodes: ['s-loop-shortage'],
+      edges: ['e-l-sc2sh', 'e-l-loop-rw', 'e-l-loop-sc'],
+    },
+    {
+      title: 'L6 入库交付层：一次合格直通 + 复检合格汇入成品入库',
+      delay: 1500,
+      scene: 'flow',
+      layers: [6],
+      nodes: ['m-receipt', 's-rec-order', 's-rec-inv'],
+      edges: ['e-46-pass', 'e-56-pass', 'e-r1'],
+    },
+    {
+      title: 'L6 入库交付层：出库发货 + 缺件核销汇入交付核算',
+      delay: 1500,
+      scene: 'flow',
+      layers: [6],
+      nodes: ['m-ship', 's-ship-order', 's-ship-rem'],
+      edges: ['e-6h', 'e-56-sh', 'e-s1'],
+    },
+    {
+      title: '全流程图演示完成 · 点击任意框「详细」可逐级下钻',
+      delay: 800,
+      scene: 'flow',
+    },
+  ];
+
+  let stepIdx = 0; // 1..STEPS.length when active
+  let playing = true;
+  let timer = null;
+
+  const speedVal = () => Math.max(0.25, Number(rngSpeed.value) || 1);
+  const clearTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
+
+  function updateToolbar() {
+    const manual = chkManual.checked;
+    outSpeed.textContent = `${speedVal()}×`;
+    btnPlay.textContent = playing && !manual ? '暂停' : '播放';
+    btnPlay.disabled = manual;
+    btnPrev.disabled = stepIdx <= 1;
+    btnNext.disabled = stepIdx >= STEPS.length;
+    stepBadge.textContent = `${stepIdx} / ${STEPS.length}`;
+    const cur = STEPS[Math.max(0, stepIdx - 1)];
+    stepDesc.textContent = cur ? cur.title : '准备就绪';
+    stepProgress.style.width = `${(stepIdx / STEPS.length) * 100}%`;
+    btnBackOrders.style.display = sceneFlow.classList.contains('active') ? '' : 'none';
+  }
+
+  function positionCursorOnTarget(isClick) {
+    const row = ordersTbody.querySelector(`tr[data-order-id="${CSS.escape(activeOrder.id)}"]`);
+    const btn = row?.querySelector('[data-open-order]');
+    ordersTbody.querySelectorAll('tr').forEach(r => r.classList.remove('row-target'));
+    ordersTbody.querySelectorAll('.monitor-btn').forEach(b => b.classList.remove('hovered', 'clicked'));
+    if (!btn) return;
+
+    row.classList.add('row-target');
+    const r = btn.getBoundingClientRect();
+    const x = r.left + r.width * 0.55;
+    const y = r.top + r.height * 0.55;
+    demoCursor.classList.add('show');
+    demoCursor.style.left = `${x}px`;
+    demoCursor.style.top = `${y}px`;
+
+    if (isClick) {
+      btn.classList.add('hovered', 'clicked');
+      demoCursor.classList.add('clicking');
+      clickRipple.style.left = `${x}px`;
+      clickRipple.style.top = `${y}px`;
+      clickRipple.classList.remove('pop');
+      void clickRipple.offsetWidth;
+      clickRipple.classList.add('pop');
+    } else {
+      btn.classList.add('hovered');
+      demoCursor.classList.remove('clicking');
+    }
+  }
+
+  function applyStepIndex(targetIdx) {
+    stepIdx = Math.max(1, Math.min(STEPS.length, targetIdx));
+    const cur = STEPS[stepIdx - 1];
+
+    /* Compute cumulative state up to stepIdx so Prev/Next jump accurately */
+    visibleNodes = new Set();
+    visibleEdges = new Set();
+    const visibleLayers = new Set();
+
+    for (let i = 0; i < stepIdx; i++) {
+      const s = STEPS[i];
+      (s.layers || []).forEach(l => visibleLayers.add(l));
+      (s.nodes || []).forEach(n => visibleNodes.add(n));
+      (s.edges || []).forEach(e => visibleEdges.add(e));
+    }
+
+    if (cur.scene === 'orders') {
+      sceneFlow.classList.remove('active', 'leaving');
+      sceneOrders.classList.remove('leaving');
+      sceneOrders.classList.add('active');
+
+      if (cur.cursor === 'start') {
+        ordersTbody.querySelectorAll('tr').forEach(r => r.classList.remove('row-target'));
+        ordersTbody.querySelectorAll('.monitor-btn').forEach(b => b.classList.remove('hovered', 'clicked'));
+        demoCursor.classList.add('show');
+        demoCursor.classList.remove('clicking');
+        demoCursor.style.left = '48px';
+        demoCursor.style.top = '150px';
+      } else if (cur.cursor === 'move') {
+        positionCursorOnTarget(false);
+      } else if (cur.cursor === 'click') {
+        positionCursorOnTarget(true);
+      }
+    } else if (cur.scene === 'transition') {
+      demoCursor.classList.remove('show', 'clicking');
+      sceneOrders.classList.remove('active');
+      sceneOrders.classList.add('leaving');
+      sceneFlow.classList.remove('active');
+    } else {
+      demoCursor.classList.remove('show', 'clicking');
+      sceneOrders.classList.remove('active', 'leaving');
+      sceneFlow.classList.add('active');
+
+      flowCanvas.querySelectorAll('[data-layer-tag]').forEach(el => {
+        el.classList.toggle('visible', visibleLayers.has(Number(el.dataset.layerTag)));
+      });
+      flowCanvas.querySelectorAll('[data-id]').forEach(el => {
+        el.classList.toggle('visible', visibleNodes.has(el.dataset.id));
+      });
+
+      requestAnimationFrame(() => {
+        drawEdges();
+        setTimeout(drawEdges, 380);
+      });
+    }
+
+    updateToolbar();
+  }
+
+  function scheduleNext() {
+    clearTimer();
+    if (!playing || chkManual.checked || stepIdx >= STEPS.length) return;
+    const delay = (STEPS[stepIdx - 1]?.delay || 1200) / speedVal();
+    timer = setTimeout(() => {
+      applyStepIndex(stepIdx + 1);
+      scheduleNext();
+    }, delay);
+  }
+
+  function startReplay(order = activeOrder) {
+    clearTimer();
+    if (detailDialog.open) detailDialog.close();
+    renderFlowchart(order);
+    playing = !chkManual.checked;
+    applyStepIndex(1);
+    scheduleNext();
+  }
+
+  function jumpDirectToOrderFlow(order) {
+    clearTimer();
+    renderFlowchart(order);
+    playing = !chkManual.checked;
+    /* Start from transition fade-out -> layer-by-layer reveal */
+    applyStepIndex(4);
+    scheduleNext();
+  }
+
+  /* ======================== 7. Event bindings ======================== */
+  btnReplay.addEventListener('click', () => startReplay(activeOrder));
+
+  btnPlay.addEventListener('click', () => {
+    if (chkManual.checked) return;
+    if (stepIdx >= STEPS.length) {
+      startReplay(activeOrder);
+      return;
+    }
+    playing = !playing;
+    updateToolbar();
+    if (playing) scheduleNext();
+    else clearTimer();
+  });
+
+  btnPrev.addEventListener('click', () => {
+    clearTimer();
+    playing = false;
+    applyStepIndex(stepIdx - 1);
+  });
+
+  btnNext.addEventListener('click', () => {
+    clearTimer();
+    if (!chkManual.checked) playing = false;
+    applyStepIndex(stepIdx + 1);
+  });
+
+  chkManual.addEventListener('change', () => {
+    clearTimer();
+    playing = !chkManual.checked;
+    updateToolbar();
+    if (playing && stepIdx < STEPS.length) scheduleNext();
+  });
+
+  rngSpeed.addEventListener('input', () => {
+    outSpeed.textContent = `${speedVal()}×`;
+    if (playing && !chkManual.checked) scheduleNext();
+  });
+
+  btnBackOrders.addEventListener('click', () => {
+    clearTimer();
+    playing = false;
+    applyStepIndex(1);
+  });
+
+  /* Direct click on ANY row's "全流程监控" button */
+  ordersTbody.addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-open-order]');
+    if (!btn) return;
+    const order = ORDERS.find(o => o.id === btn.dataset.openOrder);
+    if (!order) return;
+    jumpDirectToOrderFlow(order);
+  });
+
+  /* Click any box's "详细" button */
+  flowCanvas.addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-detail]');
+    if (!btn) return;
+    ev.stopPropagation();
+    openDetail(btn.dataset.detail);
+  });
+
+  /* Recursive drill-down modal interactions */
+  document.getElementById('dlg-close').addEventListener('click', () => detailDialog.close());
+  detailDialog.addEventListener('click', ev => {
+    if (ev.target === detailDialog) { detailDialog.close(); return; }
+    const drill = ev.target.closest('[data-drill]');
+    const crumb = ev.target.closest('[data-crumb]');
+    const back = ev.target.closest('[data-back]');
+    const cur = detailStack[detailStack.length - 1];
+    if (drill && cur) {
+      const next = (cur.children || [])[Number(drill.dataset.drill)];
+      if (next) { detailStack.push(next); renderDialog(); }
+    } else if (crumb) {
+      detailStack = detailStack.slice(0, Number(crumb.dataset.crumb) + 1);
+      renderDialog();
+    } else if (back) {
+      detailStack.pop();
+      renderDialog();
+    }
+  });
+
+  window.addEventListener('resize', () => requestAnimationFrame(drawEdges));
+
+  /* Boot */
+  renderOrdersTable();
+  startReplay(ORDERS[0]);
+  </script>
+</body>
+</html>

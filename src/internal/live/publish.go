@@ -114,6 +114,7 @@ func (s *server) registerPublish(api *httpapi.API) {
 		if len(frame) == 0 {
 			return httpapi.Error(http.StatusBadRequest, "FRAME_EMPTY", "画面帧为空")
 		}
+		// 画面帧只占内存不落盘，不计入 1GB 内容配额
 		seq := s.hub.PublishFrame(p.TenantID, r.PathValue("id"), frame)
 		return httpapi.JSON(w, http.StatusOK, map[string]any{"frame_seq": seq})
 	})
@@ -193,6 +194,10 @@ func (s *server) publishMedia(api *httpapi.API, w http.ResponseWriter, r *http.R
 	}
 	if len(body) == 0 {
 		return httpapi.Error(http.StatusBadRequest, "MEDIA_EMPTY", "内容为空")
+	}
+	// 1GB 内容配额预检：视频/照片落盘前先校验剩余空间
+	if err := s.ensureQuota(r.Context(), p.TenantID, int64(len(body))); err != nil {
+		return err
 	}
 	durationMS, _ := strconv.ParseInt(r.URL.Query().Get("duration_ms"), 10, 64)
 	requestedSeq, _ := strconv.Atoi(r.URL.Query().Get("seq")) // 0 = 服务端分配
